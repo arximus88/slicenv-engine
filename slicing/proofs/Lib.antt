@@ -1,0 +1,49 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use List, None, Some, [], ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌, take
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.slicing.crate.needs use extrusions-returns-clause-bound-goal
+from Rattle.slicing.specs use Floors, feeds, total, volume
+from native.List use get_elem?, get_or
+from native.Nat use div-mul-le_self, lt-div-mul-add
+from std.List use append-nil, append_assoc
+from std.Path use ap, subst, sym, ◌∙◌
+
+-- What `get_elem?` finds, `get_or` returns.
+pub get_or-of-found {ℓ} : {A : Type ℓ} (l : List A) (n : ℕ) (d v : A) → get_elem? l n ≡ Some v → get_or l n d ≡ v
+get_or-of-found [] n d v found = cc
+get_or-of-found (x ∷ xs) zero d v found = cc
+get_or-of-found (x ∷ xs) (suc n) d v found = get_or-of-found xs n d v found
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, get_or-of-found)
+
+-- The k-th E of `feeds` is the volume of the first k + 1 moves, over the area.
+feeds-at : (v cross area : ℕ) (lens : List ℕ) (k e : ℕ) → get_elem? (feeds v cross area lens) k ≡ Some e
+    → e ≡ volume v cross lens (suc k) / area
+feeds-at v cross area [] k e found = cc
+feeds-at v cross area (l ∷ lens) zero e found =
+    let same : (v + cross * l) / area ≡ e = cc in
+    sym same ∙ ap (λ n. (v + n) / area) (omega)
+feeds-at v cross area (l ∷ lens) (suc k) e found =
+    feeds-at (v + cross * l) cross area lens k e found
+        ∙ ap (λ n. n / area) (omega)
+
+feeds-floors : (v cross area : ℕ) (lens : List ℕ) → 0 < area → Floors v cross area lens (feeds v cross area lens)
+feeds-floors v cross area lens positive k e found =
+    let is : e ≡ volume v cross lens (suc k) / area = feeds-at v cross area lens k e found in
+    let low = div-mul-le_self (volume v cross lens (suc k)) area in
+    let high = lt-div-mul-add {a = volume v cross lens (suc k)} positive in
+    subst (λ x. (x * area ≤ volume v cross lens (suc k)) × (volume v cross lens (suc k) < (x + 1) * area))
+        (sym is) (low, omega)
+
+pub extrusions-returns-clause-bound {𝓁} : extrusions-returns-clause-bound-goal {𝓁}
+extrusions-returns-clause-bound known =
+    let made : known.loop-l.out ≡ feeds known.args.start known.args.cross known.args.area known.args.lens.now =
+        grind (auto, append-nil, append_assoc) in
+    subst (λ es. Floors known.args.start known.args.cross known.args.area known.args.lens.now es) (sym made)
+        (feeds-floors known.args.start known.args.cross known.args.area known.args.lens.now known.requires.positive)

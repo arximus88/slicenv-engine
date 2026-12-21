@@ -1,0 +1,85 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from RattleGenerated.Prelude use Bool, None, Option, Some, false, true, ltb, not, ◌&&◌, ◌||◌, ◌≡◌
+from std.Bool use cond
+from RattleGenerated.Prelude use List, [], ◌∷◌, ◌/◌, ◌<◌, take
+from Prim.Native.Nat use suc
+from native.List use get_elem?, get_or
+from RattleGenerated.Prelude use length, eqb
+
+-- Any box that holds `a` and `b` holds `v`.
+abbrev pub Keeps : ℕ → ℕ → ℕ → Type 0
+Keeps a b v = (lo hi : ℕ) → lo ≤ a → a ≤ hi → lo ≤ b → b ≤ hi → (lo ≤ v) × (v ≤ hi)
+
+abbrev pub is_some {ℓ} : {A : Type ℓ} → Option A → Bool
+is_some None = false
+is_some (Some _) = true
+
+-- The vertices at heights `a`, `b` and `c` are not all on one side of the plane at `z`.
+abbrev pub crosses : ℕ → ℕ → ℕ → ℕ → Bool
+crosses z a b c = cond (ltb z a) (not (ltb z b && ltb z c)) (ltb z b || ltb z c)
+
+-- Any box that holds the three vertices holds both ends of the segment.
+abbrev pub Inside : ℕ → ℕ → ℕ → ℕ → ℕ → ℕ → Option (ℕ × ℕ × ℕ × ℕ) → Type 0
+Inside _ _ _ _ _ _ None = Unit {0}
+Inside ax ay bx by cx cy (Some s) =
+    ((lo hi : ℕ) → lo ≤ ax → ax ≤ hi → lo ≤ bx → bx ≤ hi → lo ≤ cx → cx ≤ hi
+        → (lo ≤ s.0) × (s.0 ≤ hi) × (lo ≤ s.2) × (s.2 ≤ hi))
+    × ((lo hi : ℕ) → lo ≤ ay → ay ≤ hi → lo ≤ by → by ≤ hi → lo ≤ cy → cy ≤ hi
+        → (lo ≤ s.1) × (s.1 ≤ hi) × (lo ≤ s.3) × (s.3 ≤ hi))
+
+-- The squared length of the move from (x0, y0) to (x1, y1). One of each pair of differences is 0.
+abbrev pub squared : ℕ → ℕ → ℕ → ℕ → ℕ
+squared x0 y0 x1 y1 = ((x1 - x0) + (x0 - x1)) * ((x1 - x0) + (x0 - x1)) + ((y1 - y0) + (y0 - y1)) * ((y1 - y0) + (y0 - y1))
+
+
+abbrev pub total : List ℕ → ℕ
+total [] = 0
+total (l ∷ ls) = l + total ls
+
+-- The E after each move: the exact volume so far over the filament's area, rounded down.
+abbrev pub feeds : ℕ → ℕ → ℕ → List ℕ → List ℕ
+feeds _ _ _ [] = []
+feeds v cross area (l ∷ ls) = (v + cross * l) / area ∷ feeds (v + cross * l) cross area ls
+
+-- The volume after the first `k` moves.
+abbrev pub volume : ℕ → ℕ → List ℕ → ℕ → ℕ
+volume start cross lens k = start + cross * total (take k lens)
+
+-- Each E is the volume up to and including its move, over `area`, less than one unit short.
+abbrev pub Floors : ℕ → ℕ → ℕ → List ℕ → List ℕ → Type 0
+Floors start cross area lens es = (k e : ℕ) → get_elem? es k ≡ Some e
+    → (e * area ≤ volume start cross lens (suc k)) × (volume start cross lens (suc k) < (e + 1) * area)
+
+-- All nine coordinates of a triangle are below 2^30.
+abbrev pub small : List ℕ → Bool
+small t = ltb (get_or t 0 0) 1073741824 && ltb (get_or t 1 0) 1073741824 && ltb (get_or t 2 0) 1073741824
+    && ltb (get_or t 3 0) 1073741824 && ltb (get_or t 4 0) 1073741824 && ltb (get_or t 5 0) 1073741824
+    && ltb (get_or t 6 0) 1073741824 && ltb (get_or t 7 0) 1073741824 && ltb (get_or t 8 0) 1073741824
+
+-- Whether triangle `i` is there, in range, and meets the plane at `z`.
+abbrev pub hit : ℕ → List (List ℕ) → ℕ → Bool
+hit z tris i = ltb i (length tris) && small (get_or tris i [])
+    && crosses z (get_or (get_or tris i []) 2 0) (get_or (get_or tris i []) 5 0) (get_or (get_or tris i []) 8 0)
+
+-- How many of the triangles named in `active` meet the plane: one segment each.
+abbrev pub hits : ℕ → List (List ℕ) → List ℕ → ℕ
+hits _ _ [] = 0
+hits z tris (i ∷ is) = cond (hit z tris i) 1 0 + hits z tris is
+
+-- How many of them are missing or out of range.
+abbrev pub skips : List (List ℕ) → List ℕ → ℕ
+skips _ [] = 0
+skips tris (i ∷ is) = cond (ltb i (length tris) && small (get_or tris i [])) 0 1 + skips tris is
+
+-- The place after `k` in a ring of `n`.
+abbrev pub after : ℕ → ℕ → ℕ
+after n k = cond (eqb (k + 1) n) 0 (k + 1)
+
+-- Segment `chain[k]` ends where segment `chain[k + 1]` starts, round the ring.
+abbrev pub Joins : List (ℕ × ℕ × ℕ × ℕ) → List ℕ → ℕ → Type 0
+Joins segs chain k = (get_or chain k 0 < length segs)
+    × ((s t : ℕ × ℕ × ℕ × ℕ) → get_elem? segs (get_or chain k 0) ≡ Some s
+        → get_elem? segs (get_or chain (after (length chain) k) 0) ≡ Some t → (s.2 ≡ t.0) × (s.3 ≡ t.1))

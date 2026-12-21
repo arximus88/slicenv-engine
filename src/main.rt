@@ -1,0 +1,435 @@
+// Copyright 2026 Open Rattle contributors
+// Copyright 2026 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! The slicing engine of Slicenv. For now it draws a fast preview: the outer wall of each layer of
+//! a binary STL, as G-code with Bambu Studio's comments. The file is for viewing only.
+//!
+//! `slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM]`
+//! `slicenv-engine --version`
+//!
+//! Lengths are whole micrometres. The geometry kernel and the extrusion arithmetic are the proved
+//! library `slicing`. This file is in the Rust dialect: it is proved safe, and nothing more.
+
+#![dialect(Rust)]
+
+use std::process::ExitCode;
+
+/// Coordinates must stay below this many micrometres, as `slicing` requires.
+const LIMIT: u64 = 1 << 30;
+
+/// The number after the version is the protocol: what the options and the output mean.
+const VERSION: &str = "slicenv-engine 0.1.0 protocol 1";
+
+struct Settings {
+    first: u64,
+    layer: u64,
+    width: u64,
+}
+
+struct Model {
+    /// Nine coordinates for each triangle, shifted so that the lowest corner is 0.
+    tris: Vec<[u64; 9]>,
+    size: [u64; 3],
+    /// Where the lowest corner was.
+    low: [i64; 3],
+}
+
+fn word(data: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]])
+}
+
+fn read_stl(data: &[u8]) -> Result<Model, String> {
+    if data.len() < 84 {
+        return Err("too short for a binary STL".to_string());
+    }
+    let count = word(data, 80) as usize;
+    if data.len() < 84 + 50 * count {
+        return Err(format!("{} triangles announced, the file is cut short", count));
+    }
+    let mut raw: Vec<[i64; 9]> = Vec::with_capacity(count);
+    let mut low = [i64::MAX; 3];
+    let mut high = [i64::MIN; 3];
+    for t in 0..count {
+        let base = 84 + 50 * t + 12;
+        let mut v = [0i64; 9];
+        for k in 0..9 {
+            let f = f32::from_bits(word(data, base + 4 * k)) as f64 * 1000.0;
+            if !(f > -4.0e8 && f < 4.0e8) {
+                return Err(format!("triangle {} has a coordinate out of range", t));
+            }
+            let r = f.round() as i64;
+            v[k] = r;
+            if r < low[k % 3] {
+                low[k % 3] = r;
+            }
+            if r > high[k % 3] {
+                high[k % 3] = r;
+            }
+        }
+        raw.push(v);
+    }
+    if count == 0 {
+        return Err("no triangles".to_string());
+    }
+    let mut tris = Vec::with_capacity(count);
+    for v in &raw {
+        let mut u = [0u64; 9];
+        for k in 0..9 {
+            u[k] = (v[k] - low[k % 3]) as u64;
+        }
+        tris.push(u);
+    }
+    let size = [
+        (high[0] - low[0]) as u64,
+        (high[1] - low[1]) as u64,
+        (high[2] - low[2]) as u64,
+    ];
+    if size[0] >= LIMIT || size[1] >= LIMIT || size[2] >= LIMIT {
+        return Err("the model is over 1 km across".to_string());
+    }
+    Ok(Model { tris, size, low })
+}
+
+type Seg = (u64, u64, u64, u64);
+type Poly = Vec<(f64, f64)>;
+
+fn key(x: u64, y: u64) -> u64 {
+    x * LIMIT + y
+}
+
+/// Joins segments end to start into closed loops, as lists of segment indices. Returns the loops
+/// and how many chains stayed open. Not proved: `slicing::closed` checks each loop afterwards.
+fn stitch(segs: &[Seg]) -> (Vec<Vec<usize>>, usize) {
+    let mut starts: Vec<(u64, usize)> = Vec::with_capacity(segs.len());
+    let mut used = vec![false; segs.len()];
+    for i in 0..segs.len() {
+        let s = segs[i];
+        if s.0 == s.2 && s.1 == s.3 {
+            used[i] = true;
+        } else {
+            starts.push((key(s.0, s.1), i));
+        }
+    }
+    starts.sort_unstable();
+    let mut loops = Vec::new();
+    let mut open = 0;
+    for i in 0..segs.len() {
+        if used[i] {
+            continue;
+        }
+        used[i] = true;
+        let first = key(segs[i].0, segs[i].1);
+        let mut chain = vec![i];
+        let mut cur = i;
+        loop {
+            let end = key(segs[cur].2, segs[cur].3);
+            if end == first {
+                loops.push(chain);
+                break;
+            }
+            let mut at = starts.partition_point(|p| p.0 < end);
+            let mut next = None;
+            while at < starts.len() && starts[at].0 == end {
+                if !used[starts[at].1] {
+                    next = Some(starts[at].1);
+                    break;
+                }
+                at += 1;
+            }
+            match next {
+                Some(j) => {
+                    used[j] = true;
+                    chain.push(j);
+                    cur = j;
+                }
+                None => {
+                    open += 1;
+                    break;
+                }
+            }
+        }
+    }
+    (loops, open)
+}
+
+/// The signed area: positive anticlockwise.
+fn area2(p: &[(f64, f64)]) -> f64 {
+    let mut a = 0.0;
+    for i in 0..p.len() {
+        let (x0, y0) = p[i];
+        let (x1, y1) = p[(i + 1) % p.len()];
+        a += x0 * y1 - x1 * y0;
+    }
+    a / 2.0
+}
+
+/// Drops points closer than `tol` to the last one kept, so that offsets don't wobble.
+fn simplify(p: &[(u64, u64)], tol: f64) -> Poly {
+    let mut out: Poly = Vec::with_capacity(p.len());
+    for &(x, y) in p {
+        let q = (x as f64, y as f64);
+        match out.last() {
+            Some(&(lx, ly)) if (q.0 - lx) * (q.0 - lx) + (q.1 - ly) * (q.1 - ly) < tol * tol => {}
+            _ => out.push(q),
+        }
+    }
+    // One pass: drop points within `tol / 4` of the line from the last point kept to the next one.
+    if out.len() > 3 {
+        let mut kept: Poly = Vec::with_capacity(out.len());
+        let n = out.len();
+        for i in 0..n {
+            let b = out[i];
+            if kept.is_empty() {
+                kept.push(b);
+                continue;
+            }
+            let a = kept[kept.len() - 1];
+            let c = out[(i + 1) % n];
+            let (ux, uy) = (c.0 - a.0, c.1 - a.1);
+            let len = (ux * ux + uy * uy).sqrt();
+            let off = if len > 0.0 { ((b.0 - a.0) * uy - (b.1 - a.1) * ux).abs() / len } else { 0.0 };
+            if off >= tol / 4.0 || n - (i - kept.len()) <= 3 {
+                kept.push(b);
+            }
+        }
+        out = kept;
+    }
+    while out.len() > 1 {
+        let (fx, fy) = out[0];
+        let (lx, ly) = out[out.len() - 1];
+        if (fx - lx) * (fx - lx) + (fy - ly) * (fy - ly) < tol * tol {
+            out.pop();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Moves each edge `d` to its left, which is into the material for loops oriented as `stitch` gives
+/// them (outer walls anticlockwise, holes clockwise). Mitres are capped at twice `d`.
+fn inset(p: &[(f64, f64)], d: f64) -> Poly {
+    let n = p.len();
+    let mut out = Vec::with_capacity(n);
+    for i in 0..n {
+        let (ax, ay) = p[(i + n - 1) % n];
+        let (bx, by) = p[i];
+        let (cx, cy) = p[(i + 1) % n];
+        let (ux, uy) = (bx - ax, by - ay);
+        let (vx, vy) = (cx - bx, cy - by);
+        let lu = (ux * ux + uy * uy).sqrt();
+        let lv = (vx * vx + vy * vy).sqrt();
+        if lu == 0.0 || lv == 0.0 {
+            continue;
+        }
+        let (n1x, n1y) = (-uy / lu, ux / lu);
+        let (n2x, n2y) = (-vy / lv, vx / lv);
+        let (mx, my) = (n1x + n2x, n1y + n2y);
+        let lm = (mx * mx + my * my).sqrt();
+        if lm < 1.0e-9 {
+            out.push((bx + n1x * d, by + n1y * d));
+            continue;
+        }
+        let (mx, my) = (mx / lm, my / lm);
+        let mut cos = mx * n1x + my * n1y;
+        if cos < 0.5 {
+            cos = 0.5;
+        }
+        out.push((bx + mx * d / cos, by + my * d / cos));
+    }
+    out
+}
+
+/// Micrometres as signed millimetres.
+fn mm(um: i64) -> String {
+    let a = um.unsigned_abs();
+    format!("{}{}.{:03}", if um < 0 { "-" } else { "" }, a / 1000, a % 1000)
+}
+
+/// Whole micrometres inside the model's box. The wall's middle never leaves it, except by rounding.
+fn snap(v: f64, size: u64) -> u64 {
+    if v > 0.0 { (v.round() as u64).min(size) } else { 0 }
+}
+
+/// Adds one closed wall to the G-code. E is relative: it starts from 0 at each wall.
+fn wall(p: &[(f64, f64)], model: &Model, cross: u64, area: u64, out: &mut String) -> Result<(), String> {
+    let pts: Vec<(u64, u64)> = p.iter().map(|q| (snap(q.0, model.size[0]), snap(q.1, model.size[1]))).collect();
+    let n = pts.len();
+    let mut lens = Vec::with_capacity(n);
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        if a.0 >= LIMIT || a.1 >= LIMIT || b.0 >= LIMIT || b.1 >= LIMIT {
+            return Err("a move leaves the range".to_string());
+        }
+        lens.push(slicing::distance(a.0, a.1, b.0, b.1));
+    }
+    if area == 0 || !slicing::fits(0, &lens, cross) {
+        return Err("the extrusion does not fit in 64 bits".to_string());
+    }
+    let es = slicing::extrusions(0, &lens, cross, area);
+    let x = |v: u64| mm(v as i64 + model.low[0]);
+    let y = |v: u64| mm(v as i64 + model.low[1]);
+    out.push_str(&format!("G92 E0\nG0 X{} Y{} F30000\n", x(pts[0].0), y(pts[0].1)));
+    for i in 0..n {
+        let b = pts[(i + 1) % n];
+        let e = es[i];
+        out.push_str(&format!("G1 X{} Y{} E{}.{:05}{}\n", x(b.0), y(b.1), e / 100000, e % 100000, if i == 0 { " F12000" } else { "" }));
+    }
+    Ok(())
+}
+
+/// How many layers a model `height` high has, as OrcaSlicer counts them: a layer is there if its
+/// middle is inside the model.
+fn layer_count(height: u64, first: u64, layer: u64) -> u64 {
+    if height <= first / 2 {
+        0
+    } else if height <= first + layer / 2 {
+        1
+    } else {
+        1 + (height - first - layer / 2 + layer - 1) / layer
+    }
+}
+
+fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> {
+    let tris = &model.tris;
+    let n = tris.len();
+    let mut high = Vec::with_capacity(n);
+    let mut order: Vec<(u64, usize)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let t = tris[i];
+        high.push(t[2].max(t[5]).max(t[8]));
+        order.push((t[2].min(t[5]).min(t[8]), i));
+    }
+    order.sort_unstable();
+    let layers = layer_count(model.size[2], set.first, set.layer);
+    if layers > 100000 {
+        return Err("over 100000 layers".to_string());
+    }
+    let w = set.width as f64;
+    // 1.75 mm filament: pi * 875^2 square micrometres.
+    let area = 2405282;
+    let mut out = String::new();
+    out.push_str("; HEADER_BLOCK_START\n; Slicenv fast preview, not for printing\n");
+    out.push_str(&format!("; total layer number: {}\n; HEADER_BLOCK_END\nG90\nM82\n", layers));
+    let mut next = 0;
+    let mut active: Vec<usize> = Vec::new();
+    let mut segs: Vec<Seg> = Vec::new();
+    let (mut total_loops, mut total_open, mut open_layers) = (0usize, 0usize, 0usize);
+    for k in 0..layers {
+        // The layer is cut half way up.
+        let (h, top) = if k == 0 { (set.first, set.first) } else { (set.layer, set.first + k * set.layer) };
+        let z = top - h + h / 2;
+        while next < n && order[next].0 <= z {
+            active.push(order[next].1);
+            next += 1;
+        }
+        let mut keep = 0;
+        for a in 0..active.len() {
+            if high[active[a]] > z {
+                active[keep] = active[a];
+                keep += 1;
+            }
+        }
+        active.truncate(keep);
+        segs.clear();
+        // One segment for each active triangle that meets the plane, none for the rest (proved).
+        if slicing::section(tris, &active, z, &mut segs) > 0 {
+            return Err("a vertex is out of range".to_string());
+        }
+        let (chains, open) = stitch(&segs);
+        total_open += open;
+        if open > 0 {
+            open_layers += 1;
+        }
+        out.push_str(&format!(
+            "; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\nG0 Z{} F1200\n; FEATURE: Outer wall\n; LINE_WIDTH: {}\n",
+            mm(top as i64), mm(h as i64), mm(top as i64), mm(set.width as i64)
+        ));
+        for chain in &chains {
+            // Proved check: each segment ends where the next starts, round the ring.
+            if !slicing::closed(&segs, chain) {
+                return Err("a contour is not closed".to_string());
+            }
+            // `simplify` always keeps the first point, so it must be a real corner: the lowest is.
+            let mut first = 0;
+            for i in 0..chain.len() {
+                let (a, b) = (segs[chain[i]], segs[chain[first]]);
+                if (a.0, a.1) < (b.0, b.1) {
+                    first = i;
+                }
+            }
+            let ring: Vec<(u64, u64)> = (0..chain.len())
+                .map(|i| segs[chain[(first + i) % chain.len()]])
+                .map(|s| (s.0, s.1))
+                .collect();
+            let p = simplify(&ring, 20.0);
+            if p.len() < 3 {
+                continue;
+            }
+            total_loops += 1;
+            // The middle of the wall is half a line inside. Where that turns the loop inside out,
+            // the detail is thinner than a line, and the contour itself is drawn.
+            let q = inset(&p, w / 2.0);
+            let keeps = q.len() >= 3 && (area2(&p) > 0.0) == (area2(&q) > 0.0) && area2(&q) < area2(&p);
+            wall(if keeps { &q } else { &p }, model, set.width * h * 100, area, &mut out)?;
+        }
+    }
+    std::fs::write(out_path, out.as_bytes()).map_err(|_| "cannot write the G-code".to_string())?;
+    println!(
+        "{{\"layers\":{},\"loops\":{},\"open_chains\":{},\"open_layers\":{},\"triangles\":{}}}",
+        layers, total_loops, total_open, open_layers, n
+    );
+    Ok(())
+}
+
+fn usage() -> ExitCode {
+    eprintln!("usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM]\n       slicenv-engine --version");
+    ExitCode::from(2)
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() == 2 && args[1] == "--version" {
+        println!("{}", VERSION);
+        return ExitCode::SUCCESS;
+    }
+    if args.len() < 4 || args[1] != "preview" {
+        return usage();
+    }
+    let mut set = Settings { first: 200, layer: 200, width: 420 };
+    let mut i = 4;
+    while i < args.len() {
+        let value = if i + 1 < args.len() { args[i + 1].parse::<u64>().unwrap_or(0) } else { 0 };
+        if value == 0 || value > 10000 {
+            eprintln!("{} needs 1..10000 um", args[i]);
+            return ExitCode::from(2);
+        }
+        match args[i].as_str() {
+            "--first-layer" => set.first = value,
+            "--layer" => set.layer = value,
+            "--width" => set.width = value,
+            _ => return usage(),
+        }
+        i += 2;
+    }
+    let data = match std::fs::read(&args[2]) {
+        Ok(d) => d,
+        Err(_) => {
+            eprintln!("cannot read {}", args[2]);
+            return ExitCode::from(1);
+        }
+    };
+    let done = match read_stl(&data) {
+        Ok(model) => preview(&model, &set, &args[3]),
+        Err(e) => Err(e),
+    };
+    match done {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{}", e);
+            ExitCode::from(1)
+        }
+    }
+}

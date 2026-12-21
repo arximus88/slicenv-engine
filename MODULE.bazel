@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
+
+"""The slicing engine of Slicenv. build.sh says where Rattle is."""
+
+module(name = "slicenv_engine")
+
+bazel_dep(name = "rattle")

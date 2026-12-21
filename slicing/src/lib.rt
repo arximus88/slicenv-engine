@@ -1,0 +1,200 @@
+// Copyright 2026 Open Rattle contributors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The proved core of a minimal FDM slicer, on integer micrometres.
+//!
+//! Every coordinate is a whole number of micrometres below 2^30 (about 1 km), shifted so that the
+//! model's lowest corner is 0. Nothing here uses floats, and every function is total: it ends, never
+//! panics and never overflows.
+
+#![targets("x86_64-linux")]
+#![total]
+
+/// Where `t / d` of the way from `a` to `b` lies, rounded towards `a`.
+fn lerp(a: u64, b: u64, t: u64, d: u64) -> u64
+    requires { a < 1073741824 × b < 1073741824 × t ≤ d × 0 < d × d < 1073741824 }
+    ensures inside { specs.Keeps a b result }
+{
+    if a <= b {
+        a + (b - a) * t / d
+    } else {
+        a - (a - b) * t / d
+    }
+}
+
+/// Where the edge between `u` and `v` meets the plane at height `z`. Exactly one of them is above.
+///
+/// The edge is always walked from its lower end, so the two triangles that share it get the same point.
+fn point(ux: u64, uy: u64, uz: u64, vx: u64, vy: u64, vz: u64, z: u64) -> (u64, u64)
+    requires small { ux < 1073741824 × uy < 1073741824 × uz < 1073741824 × vx < 1073741824 × vy < 1073741824 × vz < 1073741824 }
+    requires side { (z < uz × vz ≤ z) ⊎ (z < vz × uz ≤ z) }
+    ensures x { specs.Keeps ux vx result.0 }
+    ensures y { specs.Keeps uy vy result.1 }
+{
+    if z < uz {
+        (lerp(vx, ux, z - vz, uz - vz), lerp(vy, uy, z - vz, uz - vz))
+    } else {
+        (lerp(ux, vx, z - uz, vz - uz), lerp(uy, vy, z - uz, vz - uz))
+    }
+}
+
+/// The segment where triangle `a b c` meets the plane at height `z`, as `(x0, y0, x1, y1)`.
+///
+/// A vertex is above the plane if its height is greater than `z`, and below otherwise. The triangle
+/// gives a segment exactly when its vertices are not all on one side. If the vertices go round
+/// anticlockwise seen from outside, the segment runs anticlockwise round the solid seen from above.
+pub fn cut(ax: u64, ay: u64, az: u64, bx: u64, by: u64, bz: u64, cx: u64, cy: u64, cz: u64, z: u64) -> Option<(u64, u64, u64, u64)>
+    requires { ax < 1073741824 × ay < 1073741824 × az < 1073741824 × bx < 1073741824 × by < 1073741824 × bz < 1073741824 × cx < 1073741824 × cy < 1073741824 × cz < 1073741824 }
+    ensures one { specs.is_some result ≡ specs.crosses z az bz cz }
+    ensures inside { specs.Inside ax ay bx by cx cy result }
+{
+    let sa = z < az;
+    let sb = z < bz;
+    let sc = z < cz;
+    if sa == sb && sb == sc {
+        return None;
+    }
+    if sb == sc {
+        let p = point(ax, ay, az, bx, by, bz, z);
+        let q = point(cx, cy, cz, ax, ay, az, z);
+        if sa { Some((p.0, p.1, q.0, q.1)) } else { Some((q.0, q.1, p.0, p.1)) }
+    } else if sa == sc {
+        let p = point(bx, by, bz, cx, cy, cz, z);
+        let q = point(ax, ay, az, bx, by, bz, z);
+        if sb { Some((p.0, p.1, q.0, q.1)) } else { Some((q.0, q.1, p.0, p.1)) }
+    } else {
+        let p = point(cx, cy, cz, ax, ay, az, z);
+        let q = point(bx, by, bz, cx, cy, cz, z);
+        if sc { Some((p.0, p.1, q.0, q.1)) } else { Some((q.0, q.1, p.0, p.1)) }
+    }
+}
+
+/// The integer square root: the largest `r` with `r * r ≤ n`.
+pub fn isqrt(n: u64) -> u64
+    requires { n < 4611686018427387904 }
+    ensures below { result * result ≤ n }
+    ensures above { n < (result + 1) * (result + 1) }
+{
+    let mut lo: u64 = 0;
+    let mut hi: u64 = 2147483648;
+    while lo + 1 < hi {
+        let mid = lo + (hi - lo) / 2;
+        if mid * mid <= n {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// The length of a move in whole micrometres, rounded down: less than 1 µm short.
+pub fn distance(x0: u64, y0: u64, x1: u64, y1: u64) -> u64
+    requires { x0 < 1073741824 × y0 < 1073741824 × x1 < 1073741824 × y1 < 1073741824 }
+    ensures below { result * result ≤ specs.squared x0 y0 x1 y1 }
+    ensures above { specs.squared x0 y0 x1 y1 < (result + 1) * (result + 1) }
+{
+    let dx = if x0 <= x1 { x1 - x0 } else { x0 - x1 };
+    let dy = if y0 <= y1 { y1 - y0 } else { y0 - y1 };
+    isqrt(dx * dx + dy * dy)
+}
+
+/// The filament to feed for `volume` of plastic, rounded down to a whole unit.
+///
+/// The slicer keeps the exact volume extruded so far and calls this once for each move, so the
+/// error never adds up: every E in the file is less than one unit short.
+pub fn feed(volume: u64, area: u64) -> u64
+    requires { 0 < area }
+    ensures below { result * area ≤ volume }
+    ensures above { volume < (result + 1) * area }
+{
+    volume / area
+}
+
+/// The absolute E for each of a run of moves, `lens` long in micrometres, after `start` units of
+/// volume. Each value is the exact volume up to and including its move, divided by `area` and
+/// rounded down, so no rounding is ever carried over to the next move.
+pub fn extrusions(start: u64, lens: &[u64], cross: u64, area: u64) -> Vec<u64>
+    requires positive { 0 < area }
+    requires room { start + cross * specs.total lens.now < 18446744073709551616 }
+    ensures exact { result ≡ specs.feeds start cross area lens.now }
+    ensures bound { specs.Floors start cross area lens.now result }
+{
+    let mut out = Vec::new();
+    let mut v = start;
+    for &l in lens {
+        v = v + cross * l;
+        out.push(v / area);
+    }
+    out
+}
+
+/// Whether `extrusions(start, lens, cross, _)` has room: the whole volume fits in 64 bits.
+pub fn fits(start: u64, lens: &[u64], cross: u64) -> bool
+    ensures room { result ≡ true → start + cross * specs.total lens.now < 18446744073709551616 }
+{
+    let mut v = start;
+    for &l in lens {
+        let room = 18446744073709551615 - v;
+        if l > 0 && cross > room / l {
+            return false;
+        }
+        v = v + cross * l;
+    }
+    true
+}
+
+/// Cuts the triangles `tris[i]`, for each `i` in `active`, with the plane at `z`, and appends one
+/// segment for each triangle that crosses it, in the order of `active`. An index past the end, or a
+/// triangle with a coordinate of 2^30 or more, is skipped and counted in the result.
+pub fn section(tris: &[[u64; 9]], active: &[usize], z: u64, out: &mut Vec<(u64, u64, u64, u64)>) -> usize
+    ensures one { length out.new ≡ length out.old + specs.hits z tris.now active.now }
+    ensures skipped { result ≡ specs.skips tris.now active.now }
+{
+    let mut bad = 0;
+    for &i in active {
+        if i < tris.len() {
+            let t = tris[i];
+            if t[0] < 1073741824 && t[1] < 1073741824 && t[2] < 1073741824 && t[3] < 1073741824 && t[4] < 1073741824
+                && t[5] < 1073741824 && t[6] < 1073741824 && t[7] < 1073741824 && t[8] < 1073741824
+            {
+                match cut(t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7], t[8], z) {
+                    Some(s) => out.push(s),
+                    None => {}
+                }
+            } else {
+                bad += 1;
+            }
+        } else {
+            bad += 1;
+        }
+    }
+    bad
+}
+
+/// Whether the segments `segs[chain[0]], segs[chain[1]], …` form a closed loop: each one ends
+/// where the next starts, and the last ends where the first starts. The stitching is not proved;
+/// this check of its answer is.
+pub fn closed(segs: &[(u64, u64, u64, u64)], chain: &[usize]) -> bool
+    ensures ring { result ≡ true → (0 < length chain.now) × ((k : ℕ) → k < length chain.now → specs.Joins segs.now chain.now k) }
+{
+    let n = chain.len();
+    if n == 0 {
+        return false;
+    }
+    let mut k = 0;
+    while k < n {
+        let a = chain[k];
+        let b = chain[if k + 1 == n { 0 } else { k + 1 }];
+        if a >= segs.len() || b >= segs.len() {
+            return false;
+        }
+        let s = segs[a];
+        let t = segs[b];
+        if s.2 != t.0 || s.3 != t.1 {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}

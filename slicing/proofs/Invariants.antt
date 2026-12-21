@@ -1,0 +1,41 @@
+-- Copyright 2026 Open Rattle contributors
+-- SPDX-License-Identifier: Apache-2.0
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.slicing.crate.given use isqrt-given, extrusions-given, fits-given, section-given, closed-given
+from Rattle.slicing.specs use total, feeds, hits, skips, Joins
+from RattleGenerated.Prelude use length
+from RattleGenerated.Prelude use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌, ◌++◌
+
+abbrev pub isqrt {𝓁} : isqrt-given {𝓁, _}
+isqrt = record {
+  loop-lo = λ now. (now.lo * now.lo ≤ now.n) × (now.n < now.hi * now.hi) × (now.lo < now.hi) × (now.hi ≤ 2147483648);
+  loop-lo-measure = λ now. now.hi - now.lo;
+}
+
+abbrev pub extrusions {𝓁} : extrusions-given {𝓁, _}
+extrusions = record {
+  loop-l = λ now. (now.v + now.cross * total now.l-iterator ≡ now.start + now.cross * total now.lens.now)
+    × (now.out ++ feeds now.v now.cross now.area now.l-iterator ≡ feeds now.start now.cross now.area now.lens.now);
+}
+
+abbrev pub fits {𝓁} : fits-given {𝓁, _}
+fits = record {
+  loop-l = λ now. now.v + now.cross * total now.l-iterator ≡ now.start + now.cross * total now.lens.now;
+}
+
+abbrev pub section {𝓁} : section-given {𝓁, _}
+section = record {
+  loop-i = λ now. (length now.out.old + hits now.z now.tris.now now.i-iterator ≡ length now.args.out.old + hits now.z now.tris.now now.active.now)
+    × (now.bad + skips now.tris.now now.i-iterator ≡ skips now.tris.now now.active.now)
+    × (now.bad + length now.i-iterator ≤ length now.active.now);
+}
+
+abbrev pub closed {𝓁} : closed-given {𝓁, _}
+closed = record {
+  loop-k = λ now. (now.n ≡ length now.chain.now) × (now.k ≤ now.n)
+    × ((j : ℕ) → j < now.k → Joins now.segs.now now.chain.now j);
+  loop-k-measure = λ now. now.n - now.k;
+}
