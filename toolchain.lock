@@ -1,0 +1,5 @@
+# Open Rattle, and our build of its compiler (toolchain.sh).
+COMMIT=7c8860d353cfe29275b4e62fcbb1618d3ace2e6a
+TAG=toolchain-7c8860d35
+ARCHIVE=rattle-toolchain-linux-x86_64.tar.gz
+SHA256=f0ff197b3099583ba494e6586b5ba8f768bac66ce816edacda14fa484901d6a9

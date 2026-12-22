@@ -7,7 +7,7 @@
 //! model's lowest corner is 0. Nothing here uses floats, and every function is total: it ends, never
 //! panics and never overflows.
 
-#![targets("x86_64-linux")]
+#![targets("x86_64-linux", "x86_64-windows")]
 #![total]
 
 /// Where `t / d` of the way from `a` to `b` lies, rounded towards `a`.

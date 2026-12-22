@@ -6,7 +6,7 @@ The slicing engine of [Slicenv](https://github.com/arximus88/slicenv), written i
 
 ```sh
 slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM]
-slicenv-engine --version    # slicenv-engine 0.1.0 protocol 1
+slicenv-engine --version    # slicenv-engine 0.1.1 protocol 1
 ```
 
 `MODEL.stl` is a binary STL in millimetres, already placed on the plate. Options are in micrometres. `OUT.gcode` has Bambu Studio's comments (`CHANGE_LAYER`, `Z_HEIGHT`, `FEATURE`, `LINE_WIDTH`) and is **for viewing only**. A one-line JSON report goes to stdout; `open_chains` above 0 means that the mesh has holes. The exit code is 0 on success, 1 for a bad file and 2 for bad options.
@@ -23,14 +23,19 @@ The command line around it is proved memory safe and nothing more. Reading the S
 
 ## Building
 
-x86-64 Linux, with an Open Rattle checkout whose compiler is built (its README says how; it takes hours). Version 0.1.0 was built with Open Rattle commit `02d36809c`.
+On x86-64 Linux with [Bazel](https://bazel.build), or Bazelisk. `toolchain.sh` downloads Open Rattle at a fixed commit and the compiler that we built from it (`toolchain.lock` pins both), so there is nothing to bootstrap.
 
 ```sh
-export RATTLE=/path/to/rattle/rattle
-./build.sh              # checks the proofs and builds
+./toolchain.sh && export RATTLE=$PWD/.rattle/rattle
+./build.sh              # checks the proofs and builds for Linux
+./build-windows.sh      # cross-compiles for Windows
 python3 tools/test.py   # tests
-./pack.sh               # dist/*.tar.gz for a release
+./pack.sh               # dist/ for a release
 ```
+
+The proofs are checked for Linux. Rattle has no model of Windows, so the Windows program comes from the same source, and is only tested. CI does all of this and runs the tests on Windows too; a tag `vX.Y.Z` makes a draft release.
+
+To use a compiler of your own, set `RATTLE` to the `rattle` folder of an Open Rattle checkout that has one in `build/rattle`.
 
 ## License
 

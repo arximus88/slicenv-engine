@@ -1,0 +1,61 @@
+name: build
+# Proves, builds and tests the engine for Linux and Windows. A tag vX.Y.Z also makes a draft release.
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Take the compiler
+        run: |
+          ./toolchain.sh
+          echo "RATTLE=$PWD/.rattle/rattle" >> "$GITHUB_ENV"
+      - name: Check the proofs and build for Linux
+        run: JOBS=4 ./build.sh
+      - name: Build for Windows
+        run: ./build-windows.sh
+      - name: Test and pack
+        run: ./pack.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+          if-no-files-found: error
+  windows:
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: Test on Windows
+        shell: bash
+        run: |
+          unzip -q dist/*-windows-x86_64.zip -d engine
+          python tools/test.py engine/slicenv-engine.exe
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft --title "slicenv-engine ${GITHUB_REF_NAME#v}" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
