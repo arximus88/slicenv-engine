@@ -106,6 +106,15 @@ def test_open_mesh_is_counted():
     assert json.loads(r.stdout)["open_chains"] == 0
 
 
+def test_paths_with_spaces_and_unicode():
+    with tempfile.TemporaryDirectory() as d:
+        folder = Path(d, "Борис Ї й")
+        folder.mkdir()
+        (folder / "модель 1.stl").write_bytes(stl(box(0, 0, 0, 10, 10, 2)))
+        r = subprocess.run([ENGINE, "preview", str(folder / "модель 1.stl"), str(folder / "шари.gcode")], capture_output=True, timeout=60)
+        assert r.returncode == 0 and len(layers((folder / "шари.gcode").read_text())) == 10
+
+
 def test_bad_input_is_an_error():
     good = stl(box(0, 0, 0, 10, 10, 2))
     nan = bytearray(good)
