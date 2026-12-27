@@ -32,7 +32,7 @@ A place is solid if one of the next `--top` layers does not cover it, or one of 
 
 A bridge reaches 3 lines over what it lies on. Its lines go in the direction in which the most of them lie on something at both ends, and of such directions in the one with the shortest lines.
 
-Still missing: filling of gaps narrower than a line.
+Places too narrow for a line, down to 0.12 mm, get one along their middle that is as wide as they are.
 
 ## G-code for a printer
 

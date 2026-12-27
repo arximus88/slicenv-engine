@@ -680,6 +680,36 @@ def test_corner_next_to_the_first_point():
     assert all(abs(min(x for x, y in g.walls["Outer wall"][0] if y > 5) - 0.119) < 0.007 for g in got)
 
 
+def test_gaps_are_filled():
+    # Between the two sides of a wall 1.1 mm thick there are 0.3 mm.
+    def fill(data, *options):
+        r, got = run(data, "--walls", "2", "--infill", "15", *options)
+        assert r.returncode == 0, r.stderr
+        return got
+    for thick in (1.0, 1.1, 1.2):
+        for g in fill(stl(box(0, 0, 0, 30, thick, 1))):
+            lines = g.lines["Gap infill"]
+            assert all(abs(y - thick / 2) < 0.002 for p in lines for x, y in p[1:-1]) and length(g, "Gap infill") > 28.5
+            assert abs(g.plastic / (30 * thick * 0.2) - 1) < 0.05, (thick, g.plastic)
+    # Round a tube it is one line, as long as the middle of its side.
+    ring = lambda r, way: [(20 + r * math.cos(way * i * math.pi / 90), 20 + r * math.sin(way * i * math.pi / 90)) for i in range(180)]
+    got = fill(stl(prism(ring(10, 1)) + prism(ring(8.9, -1))))
+    assert all(abs(length(g, "Gap infill") - 2 * math.pi * 9.45) < 0.6 for g in got)
+    # It gets narrower with the wall, and ends where it is too narrow.
+    r, got = run(stl(prism([(0, 0), (30, 0), (30, 0.8), (0, 1.3)])), "--walls", "2", "--infill", "15")
+    assert max(x for p in got[1].lines["Gap infill"] for x, y in p) < 27.5
+    # No gaps, no lines. Nor without infill, where only walls were asked for.
+    assert not any("Gap infill" in g.lines for g in fill(stl(box(0, 0, 0, 20, 20, 1))) + run(stl(box(0, 0, 0, 30, 1.1, 1)), "--walls", "2")[1])
+
+
+def test_slice_fills_gaps():
+    p = Print(sliced(stl(box(100, 100, 0, 130, 101.1, 2)), gap_infill_speed="77", slow_down_for_layer_cooling="0")[1])
+    gap = [l for l in p.lines if l[1] == "Gap infill" and l[0]]
+    assert gap and {round(l[5]) for l in gap} == {77}
+    # 0.3 mm of plastic between the walls.
+    assert all(abs(l[4] * math.pi * 0.875 ** 2 / math.dist(l[2], l[3]) - (1.1 - 0.84 + 0.2 * (1 - math.pi / 4)) * 0.2 * 0.98) < 0.002 for l in gap if math.dist(l[2], l[3]) > 5)
+
+
 def test_open_mesh_is_counted():
     r, _ = run(stl(box(0, 0, 0, 10, 10, 2)[:-1]))
     report = json.loads(r.stdout)

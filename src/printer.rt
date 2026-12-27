@@ -6,9 +6,10 @@
 use crate::clock::{self, Limits};
 use crate::contours::{self, Loop, Part, Point};
 use crate::edge::{self, Outline};
+use crate::gaps::Strip;
 use crate::support::{self, Need};
 use crate::template::{self, Names, Value};
-use crate::{edges, heights, mm, plastic, spacing, survey, Drawing, Model, Painter, Settings, Widths, LIMIT};
+use crate::{edges, gap_width, heights, mm, plastic, spacing, survey, Drawing, Model, Painter, Settings, Widths, LIMIT};
 
 /// Settings as OrcaSlicer writes them into its G-code: `; name = value`, where text has `\n` for a new line.
 struct Config {
@@ -185,6 +186,7 @@ pub struct Printer {
     solid: Pace,
     top: Pace,
     bridge: Pace,
+    gap: Pace,
     first_wall: Pace,
     first_fill: Pace,
     /// Speeds of a wall of which a quarter, a half, three quarters and all hang over the layer below. 0 is as usual.
@@ -583,6 +585,7 @@ impl Printer {
             solid: pace("internal_solid_infill_speed", 0.0, "internal_solid_infill_acceleration", push)?,
             top: pace("top_surface_speed", 0.0, "top_surface_acceleration", push)?,
             bridge: pace("bridge_speed", 0.0, "bridge_acceleration", outer.push)?,
+            gap: if matches!(c.first("gap_infill_speed"), "" | "0") { pace("internal_solid_infill_speed", 0.0, "default_acceleration", push)? } else { pace("gap_infill_speed", 0.0, "default_acceleration", push)? },
             first_wall: pace("initial_layer_speed", 0.0, "initial_layer_acceleration", push)?,
             first_fill: pace("initial_layer_infill_speed", 0.0, "initial_layer_acceleration", push)?,
             hanging,
@@ -682,6 +685,7 @@ impl Printer {
             "Sparse infill" => self.sparse,
             "Top surface" => self.top,
             "Bridge" => self.bridge,
+            "Gap infill" => self.gap,
             "Support" => self.support.as_ref().map(|s| s.2).unwrap_or(self.solid),
             "Support interface" => self.support.as_ref().map(|s| s.3).unwrap_or(self.solid),
             "Skirt" => Pace { speed: if self.skirt.speed > 0.0 { self.skirt.speed } else { self.outer.speed }, push: self.solid.push },
@@ -965,6 +969,48 @@ impl<'a> Pen<'a> {
         Ok(())
     }
 
+    /// Prints lines whose width changes on the way.
+    fn strips(&mut self, all: &[Strip], height: u64) -> Result<(), String> {
+        if all.is_empty() {
+            return Ok(());
+        }
+        self.steps.push(Step::Text("; FEATURE: Gap infill\n".to_string()));
+        let speed = self.p.pace("Gap infill", self.first).speed;
+        let mut left: Vec<usize> = (0..all.len()).collect();
+        let mut before = 0;
+        while !left.is_empty() {
+            let (mut best, mut back, mut least) = (0, false, f64::MAX);
+            if let Some(at) = self.at {
+                for n in 0..left.len().min(2000) {
+                    let p = &all[left[n]].0;
+                    for end in [false, true] {
+                        let d = far(at, p[if end { p.len() - 1 } else { 0 }]);
+                        if d < least {
+                            (best, back, least) = (n, end, d);
+                        }
+                    }
+                }
+            }
+            let (mut points, mut widths) = all[left.remove(best)].clone();
+            if back {
+                points.reverse();
+                widths.reverse();
+            }
+            self.travel(points[0], false);
+            for i in 0..widths.len() {
+                let wide = gap_width(widths[i], height);
+                if wide != before {
+                    before = wide;
+                    self.steps.push(Step::Text(format!("; LINE_WIDTH: {}\n", mm(wide as i64))));
+                }
+                self.draw(&points[i..i + 2], &[(speed, false)], "Gap infill", wide, height)?;
+            }
+            points.reverse();
+            self.way = points;
+        }
+        Ok(())
+    }
+
     /// Prints the lines of a feature, each time the nearest one.
     fn lines(&mut self, now: &Drawing, feature: &str, paths: &[Vec<Point>], closed: bool, width: u64, height: u64, below: Option<&(Outline, Outline)>) -> Result<(), String> {
         let mut left: Vec<usize> = (0..paths.len()).filter(|&i| paths[i].len() > 1).collect();
@@ -1113,7 +1159,7 @@ fn free(now: &Drawing, round: &[Loop], body: &[Vec<Point>], skin: &[Vec<Point>])
     let mut fill: Vec<(&'static str, Vec<Loop>)> = now.fill.iter().map(|f| (f.0, all(&f.1))).collect();
     fill.push(("Support", all(body)));
     fill.push(("Support interface", all(skin)));
-    slicing::uncrossed(&edges(&Drawing { outer: all(&now.outer).into_iter().chain(all(round)).collect(), inner: all(&now.inner), fill }))
+    slicing::uncrossed(&edges(&Drawing { outer: all(&now.outer).into_iter().chain(all(round)).collect(), inner: all(&now.inner), fill, gaps: now.gaps.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect() }))
 }
 
 /// Proves that the loops round the parts do not cross.
@@ -1121,7 +1167,7 @@ fn apart(brim: &[Loop], skirt: &[Loop]) -> Result<(), String> {
     let all = |loops: &[Loop], low: i64| -> Vec<Loop> { loops.iter().map(|l| l.iter().map(|p| (p.0 - low, p.1 - low)).collect()).collect() };
     // They may go below 0, where the check cannot follow.
     let low = brim.iter().chain(skirt.iter()).flatten().map(|p| p.0.min(p.1)).min().unwrap_or(0);
-    if slicing::uncrossed(&edges(&Drawing { outer: all(brim, low), inner: all(skirt, low), fill: Vec::new() })) {
+    if slicing::uncrossed(&edges(&Drawing { outer: all(brim, low), inner: all(skirt, low), fill: Vec::new(), gaps: Vec::new() })) {
         Ok(())
     } else {
         Err("the lines of the skirt or the brim cross".to_string())
@@ -1476,6 +1522,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         for (feature, paths) in &now.fill {
             pen.lines(now, feature, paths, false, w.of(feature), h, None)?;
         }
+        pen.strips(&now.gaps, h)?;
 
         before = below.map(|b| (k, b.0));
 
