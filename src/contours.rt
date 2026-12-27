@@ -333,7 +333,26 @@ fn resolve(mut edges: Vec<Edge>, rule: Rule) -> Option<Region> {
         }
         parts[part].push(straighten(&ends));
     }
-    Some(Region { parts, cuts })
+    let mut solid: Vec<Part> = Vec::with_capacity(parts.len());
+    for part in parts {
+        if !hair(&part[0]) {
+            solid.push(part.into_iter().filter(|p| !hair(p)).collect());
+        }
+    }
+    Some(Region { parts: solid, cuts })
+}
+
+/// Rounding leaves loops that are long but under 3 micrometres wide. There is nothing in them.
+fn hair(p: &[Point]) -> bool {
+    let (mut area, mut length) = (0.0, 0.0);
+    for i in 0..p.len() {
+        let (a, b) = (p[i], p[if i + 1 == p.len() { 0 } else { i + 1 }]);
+        let (ax, ay) = ((a.0 - p[0].0) as f64, (a.1 - p[0].1) as f64);
+        let (bx, by) = ((b.0 - p[0].0) as f64, (b.1 - p[0].1) as f64);
+        area += ax * by - ay * bx;
+        length += ((bx - ax) * (bx - ax) + (by - ay) * (by - ay)).sqrt();
+    }
+    area.abs() < 3.0 * length
 }
 
 /// Drops the points that are exactly on the line between their neighbours, never the first one.

@@ -4,6 +4,9 @@
 import json, math, re, struct, subprocess, sys, tempfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from gcode import area, layers, stl
+
 ENGINE = sys.argv[1] if len(sys.argv) > 1 else str(Path(__file__).parent.parent / "bazel-bin/slicenv_engine")
 FACES = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4),
          (1, 2, 6), (1, 6, 5), (2, 3, 7), (2, 7, 6), (3, 0, 4), (3, 4, 7)]
@@ -15,13 +18,6 @@ def box(x0, y0, z0, x1, y1, z1, hole=False):
     return [tuple(v[i] for i in (f[::-1] if hole else f)) for f in FACES]
 
 
-def stl(tris):
-    out = bytes(80) + struct.pack("<I", len(tris))
-    for t in tris:
-        out += struct.pack("<12fH", 0, 0, 0, *(c for p in t for c in p), 0)
-    return out
-
-
 def run(data, *options):
     with tempfile.TemporaryDirectory() as d:
         model, out = Path(d, "m.stl"), Path(d, "o.gcode")
@@ -30,37 +26,16 @@ def run(data, *options):
         return r, layers(out.read_text()) if out.exists() else None
 
 
-def layers(text):
-    """[(z, height, [closed polygons])]; also checks each E against the path."""
-    out, at, e = [], None, 0.0
-    width = 0.42
-    for line in text.splitlines():
-        if line.startswith("; Z_HEIGHT:"):
-            out.append([float(line.split(":")[1]), None, []])
-        elif line.startswith("; LAYER_HEIGHT:"):
-            out[-1][1] = float(line.split(":")[1])
-        elif line.startswith("; LINE_WIDTH:"):
-            width = float(line.split(":")[1])
-        elif line == "G92 E0":
-            e = 0.0
-        elif line.startswith(("G0 X", "G1 X")):
-            w = {k: float(v) for k, v in re.findall(r"([XYE])(-?[0-9.]+)", line)}
-            p = (w["X"], w["Y"])
-            if line.startswith("G0"):
-                out[-1][2].append([p])
-            else:
-                step = (w["E"] - e) * math.pi * 0.875 ** 2 / (width * out[-1][1])
-                assert abs(step - math.dist(at, p)) < 0.002, line
-                e = w["E"]
-                out[-1][2][-1].append(p)
-            at = p
-    for layer in out:
-        assert all(p[0] == p[-1] for p in layer[2]), "a wall is not closed"
+def prism(points, z1=1.0):
+    """The sides are enough: a layer never meets a flat top."""
+    out = []
+    for (ax, ay), (bx, by) in zip(points, points[1:] + points[:1]):
+        out += [((ax, ay, 0), (bx, by, 0), (bx, by, z1)), ((ax, ay, 0), (bx, by, z1), (ax, ay, z1))]
     return out
 
 
-def area(p):
-    return sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(p, p[1:])) / 2
+def areas(layer, feature="Outer wall"):
+    return sorted(round(area(p), 2) for p in layer.walls.get(feature, []))
 
 
 def test_version():
@@ -71,15 +46,16 @@ def test_version():
 def test_cube_keeps_its_place():
     r, got = run(stl(box(-5, 100, 0, 15, 120, 20)))
     assert r.returncode == 0 and len(got) == 100
-    for k, (z, h, walls) in enumerate(got):
-        assert abs(z - 0.2 * (k + 1)) < 1e-9 and h == 0.2 and len(walls) == 1
+    for k, layer in enumerate(got):
+        walls = layer.walls["Outer wall"]
+        assert abs(layer.z - 0.2 * (k + 1)) < 1e-9 and layer.height == 0.2 and len(walls) == 1
         assert abs(area(walls[0]) - 19.58 ** 2) < 0.01
         assert {min(p[0] for p in walls[0]), max(p[0] for p in walls[0])} == {-4.79, 14.79}
 
 
 def test_first_layer_and_heights():
     _, got = run(stl(box(0, 0, 0, 10, 10, 1)), "--first-layer", "300", "--layer", "100")
-    assert [round(g[0], 3) for g in got] == [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    assert [round(g.z, 3) for g in got] == [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
     # A layer exists only if its middle is inside the model.
     assert len(run(stl(box(0, 0, 0, 10, 10, 0.29)))[1]) == 1
     assert len(run(stl(box(0, 0, 0, 10, 10, 0.31)))[1]) == 2
@@ -88,14 +64,65 @@ def test_first_layer_and_heights():
 
 def test_hole_grows():
     _, got = run(stl(box(0, 0, 0, 20, 20, 2) + box(5, 5, -0.0, 15, 15, 2, hole=True)))
-    for _, _, walls in got:
+    for layer in got:
+        walls = layer.walls["Outer wall"]
         a = sorted(area(p) for p in walls)
         assert len(a) == 2 and abs(a[0] + 10.42 ** 2) < 0.01 and abs(a[1] - 19.58 ** 2) < 0.01
 
 
 def test_thin_detail_is_still_drawn():
     _, got = run(stl(box(0, 0, 0, 10, 0.3, 1)))
-    assert all(len(w) == 1 and abs(area(w[0]) - 3.0) < 0.01 for _, _, w in got)
+    assert all(areas(g) == [3.0] for g in got)
+
+
+def test_overlapping_and_touching_parts_join():
+    # A cross of two bars, 20 x 4 each: its wall has 12 corners.
+    _, got = run(stl(box(0, 8, 0, 20, 12, 1) + box(8, 0, 0, 12, 20, 1)))
+    assert all(len(g.walls["Outer wall"]) == 1 and len(g.walls["Outer wall"][0]) == 13 for g in got)
+    # Two halves of a 20 x 10 plate, with nothing, a micrometre or 0.09 mm between them, are one.
+    for gap in (0, 0.001, 0.09):
+        _, got = run(stl(box(0, 0, 0, 10, 10, 1) + box(10 + gap, 0, 0, 20, 10, 1)))
+        assert all(areas(g) == [round(19.58 * 9.58, 2)] for g in got), gap
+    _, got = run(stl(box(0, 0, 0, 10, 10, 1) + box(10.12, 0, 0, 20.12, 10, 1)))
+    assert all(len(areas(g)) == 2 for g in got)
+    # The same part twice is one part. A part inside another does not show.
+    _, got = run(stl(box(0, 0, 0, 10, 10, 1) * 2 + box(3, 3, 0, 6, 6, 1)))
+    assert all(areas(g) == [round(9.58 ** 2, 2)] for g in got)
+
+
+def test_part_in_a_hole():
+    ring = box(0, 0, 0, 20, 20, 1) + box(5, 5, 0, 15, 15, 1, hole=True)
+    _, got = run(stl(ring + box(8, 8, 0, 12, 12, 1)))
+    assert all(areas(g) == [round(-(10.42 ** 2), 2), round(3.58 ** 2, 2), round(19.58 ** 2, 2)] for g in got)
+    # A part that fills the hole leaves none.
+    _, got = run(stl(ring + box(4, 4, 0, 16, 16, 1)))
+    assert all(areas(g) == [round(19.58 ** 2, 2)] for g in got)
+
+
+def test_neck_between_two_plates():
+    def plates(neck):
+        a, b = 5 - neck / 2, 5 + neck / 2
+        return stl(prism([(0, 0), (10, 0), (10, a), (20, a), (20, 0), (30, 0), (30, 10), (20, 10), (20, b), (10, b), (10, 10), (0, 10)]))
+    # Wide enough for a wall on each side: one loop.
+    _, got = run(plates(1.0))
+    assert all(len(areas(g)) == 1 for g in got)
+    # Thinner than a line: the neck is drawn round its own contour, and does not leave the model.
+    _, got = run(plates(0.3))
+    assert all(areas(g) == [3.0, round(9.58 ** 2, 2), round(9.58 ** 2, 2)] for g in got)
+
+
+def test_inner_walls():
+    _, got = run(stl(box(0, 0, 0, 10, 10, 1)), "--walls", "3")
+    spacing = 0.42 - 0.2 * (1 - math.pi / 4)
+    for g in got:
+        assert areas(g) == [round(9.58 ** 2, 2)]
+        want = [(9.58 - 2 * k * spacing) ** 2 for k in (2, 1)]
+        assert all(abs(a - b) < 0.02 for a, b in zip(areas(g, "Inner wall"), want, strict=True))
+    # Only as many as fit.
+    _, got = run(stl(box(0, 0, 0, 10, 2, 1)), "--walls", "50")
+    assert all(len(areas(g, "Inner wall")) == 2 for g in got)
+    # One wall by default.
+    assert all("Inner wall" not in g.walls for g in run(stl(box(0, 0, 0, 10, 10, 1)))[1])
 
 
 def test_open_mesh_is_counted():
