@@ -297,6 +297,8 @@ fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> 
     let mut active: Vec<usize> = Vec::new();
     let mut segs: Vec<Seg> = Vec::new();
     let (mut total_loops, mut total_open, mut open_layers) = (0usize, 0usize, 0usize);
+    let (mut before, mut outer, mut inner): (Vec<Loop>, Vec<Loop>, Vec<Loop>) = (Vec::new(), Vec::new(), Vec::new());
+    let mut drawn = None;
     for k in 0..layers {
         // The layer is cut half way up.
         let (h, top) = if k == 0 { (set.first, set.first) } else { (set.layer, set.first + k * set.layer) };
@@ -350,10 +352,15 @@ fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> 
                 loops.push(p.iter().map(|q| (q.0 as i64, q.1 as i64)).collect());
             }
         }
-        let (outer, inner) = match walls(&loops, set, h) {
-            Some(w) => w,
-            None => return Err(format!("the contours of layer {} could not be joined", k + 1)),
-        };
+        // Straight sides give the same contours on many layers in a row.
+        if drawn != Some(h) || loops != before {
+            (outer, inner) = match walls(&loops, set, h) {
+                Some(w) => w,
+                None => return Err(format!("the contours of layer {} could not be joined", k + 1)),
+            };
+            drawn = Some(h);
+            before = loops;
+        }
         for (feature, group) in [("Outer wall", &outer), ("Inner wall", &inner)] {
             if group.is_empty() {
                 continue;
