@@ -5,7 +5,7 @@
 //! The slicing engine of Slicenv. For now it draws a fast preview: the outer wall of each layer of
 //! a binary STL, as G-code with Bambu Studio's comments. The file is for viewing only.
 //!
-//! `slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM]`
+//! `slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]`
 //! `slicenv-engine --version`
 //!
 //! Lengths are whole micrometres. The geometry kernel and the extrusion arithmetic are the proved
@@ -13,7 +13,11 @@
 
 #![dialect(Rust)]
 
+mod contours;
+
 use std::process::ExitCode;
+
+use contours::{Loop, Point};
 
 /// Coordinates must stay below this many micrometres, as `slicing` requires.
 const LIMIT: u64 = 1 << 30;
@@ -25,6 +29,7 @@ struct Settings {
     first: u64,
     layer: u64,
     width: u64,
+    walls: u64,
 }
 
 struct Model {
@@ -153,17 +158,6 @@ fn stitch(segs: &[Seg]) -> (Vec<Vec<usize>>, usize) {
     (loops, open)
 }
 
-/// The signed area: positive anticlockwise.
-fn area2(p: &[(f64, f64)]) -> f64 {
-    let mut a = 0.0;
-    for i in 0..p.len() {
-        let (x0, y0) = p[i];
-        let (x1, y1) = p[(i + 1) % p.len()];
-        a += x0 * y1 - x1 * y0;
-    }
-    a / 2.0
-}
-
 /// Drops points closer than `tol` to the last one kept, so that offsets don't wobble.
 fn simplify(p: &[(u64, u64)], tol: f64) -> Poly {
     let mut out: Poly = Vec::with_capacity(p.len());
@@ -207,54 +201,15 @@ fn simplify(p: &[(u64, u64)], tol: f64) -> Poly {
     out
 }
 
-/// Moves each edge `d` to its left, which is into the material for loops oriented as `stitch` gives
-/// them (outer walls anticlockwise, holes clockwise). Mitres are capped at twice `d`.
-fn inset(p: &[(f64, f64)], d: f64) -> Poly {
-    let n = p.len();
-    let mut out = Vec::with_capacity(n);
-    for i in 0..n {
-        let (ax, ay) = p[(i + n - 1) % n];
-        let (bx, by) = p[i];
-        let (cx, cy) = p[(i + 1) % n];
-        let (ux, uy) = (bx - ax, by - ay);
-        let (vx, vy) = (cx - bx, cy - by);
-        let lu = (ux * ux + uy * uy).sqrt();
-        let lv = (vx * vx + vy * vy).sqrt();
-        if lu == 0.0 || lv == 0.0 {
-            continue;
-        }
-        let (n1x, n1y) = (-uy / lu, ux / lu);
-        let (n2x, n2y) = (-vy / lv, vx / lv);
-        let (mx, my) = (n1x + n2x, n1y + n2y);
-        let lm = (mx * mx + my * my).sqrt();
-        if lm < 1.0e-9 {
-            out.push((bx + n1x * d, by + n1y * d));
-            continue;
-        }
-        let (mx, my) = (mx / lm, my / lm);
-        let mut cos = mx * n1x + my * n1y;
-        if cos < 0.5 {
-            cos = 0.5;
-        }
-        out.push((bx + mx * d / cos, by + my * d / cos));
-    }
-    out
-}
-
 /// Micrometres as signed millimetres.
 fn mm(um: i64) -> String {
     let a = um.unsigned_abs();
     format!("{}{}.{:03}", if um < 0 { "-" } else { "" }, a / 1000, a % 1000)
 }
 
-/// Whole micrometres inside the model's box. The wall's middle never leaves it, except by rounding.
-fn snap(v: f64, size: u64) -> u64 {
-    if v > 0.0 { (v.round() as u64).min(size) } else { 0 }
-}
-
 /// Adds one closed wall to the G-code. E is relative: it starts from 0 at each wall.
-fn wall(p: &[(f64, f64)], model: &Model, cross: u64, area: u64, out: &mut String) -> Result<(), String> {
-    let pts: Vec<(u64, u64)> = p.iter().map(|q| (snap(q.0, model.size[0]), snap(q.1, model.size[1]))).collect();
+fn wall(p: &[Point], model: &Model, cross: u64, area: u64, out: &mut String) -> Result<(), String> {
+    let pts: Vec<(u64, u64)> = p.iter().map(|q| (q.0 as u64, q.1 as u64)).collect();
     let n = pts.len();
     let mut lens = Vec::with_capacity(n);
     for i in 0..n {
@@ -278,6 +233,32 @@ fn wall(p: &[(f64, f64)], model: &Model, cross: u64, area: u64, out: &mut String
         out.push_str(&format!("G1 X{} Y{} E{}.{:05}{}\n", x(b.0), y(b.1), e / 100000, e % 100000, if i == 0 { " F12000" } else { "" }));
     }
     Ok(())
+}
+
+/// The outer and the inner walls of a layer `height` high.
+fn walls(loops: &[Loop], set: &Settings, height: u64) -> Option<(Vec<Loop>, Vec<Loop>)> {
+    let width = set.width as f64;
+    // Lines next to each other overlap a little, because their sides are round. OrcaSlicer does the same.
+    let spacing = (width - height as f64 * 0.21460183660255172).max(width / 2.0);
+    let (mut outer, mut inner): (Vec<Loop>, Vec<Loop>) = (Vec::new(), Vec::new());
+    for part in &contours::unite(loops)? {
+        // The middle of the wall is half a line inside.
+        let (middle, lost) = contours::inside(part, width / 2.0)?;
+        if lost {
+            // Of a detail thinner than a line, the contour itself is drawn.
+            let thin = contours::thin(part, &middle, width, 100.0)?;
+            outer.extend(thin.into_iter().flatten());
+        }
+        for k in 1..set.walls {
+            let (more, _) = contours::inside(part, width / 2.0 + spacing * k as f64)?;
+            if more.is_empty() {
+                break;
+            }
+            inner.extend(more.into_iter().flatten());
+        }
+        outer.extend(middle.into_iter().flatten());
+    }
+    Some((outer, inner))
 }
 
 /// How many layers a model `height` high has, as OrcaSlicer counts them: a layer is there if its
@@ -307,7 +288,6 @@ fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> 
     if layers > 100000 {
         return Err("over 100000 layers".to_string());
     }
-    let w = set.width as f64;
     // 1.75 mm filament: pi * 875^2 square micrometres.
     let area = 2405282;
     let mut out = String::new();
@@ -344,9 +324,10 @@ fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> 
             open_layers += 1;
         }
         out.push_str(&format!(
-            "; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\nG0 Z{} F1200\n; FEATURE: Outer wall\n; LINE_WIDTH: {}\n",
-            mm(top as i64), mm(h as i64), mm(top as i64), mm(set.width as i64)
+            "; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\nG0 Z{} F1200\n",
+            mm(top as i64), mm(h as i64), mm(top as i64)
         ));
+        let mut loops: Vec<Loop> = Vec::new();
         for chain in &chains {
             // Proved check: each segment ends where the next starts, round the ring.
             if !slicing::closed(&segs, chain) {
@@ -365,15 +346,23 @@ fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> 
                 .map(|s| (s.0, s.1))
                 .collect();
             let p = simplify(&ring, 20.0);
-            if p.len() < 3 {
+            if p.len() >= 3 {
+                loops.push(p.iter().map(|q| (q.0 as i64, q.1 as i64)).collect());
+            }
+        }
+        let (outer, inner) = match walls(&loops, set, h) {
+            Some(w) => w,
+            None => return Err(format!("the contours of layer {} could not be joined", k + 1)),
+        };
+        for (feature, group) in [("Outer wall", &outer), ("Inner wall", &inner)] {
+            if group.is_empty() {
                 continue;
             }
-            total_loops += 1;
-            // The middle of the wall is half a line inside. Where that turns the loop inside out,
-            // the detail is thinner than a line, and the contour itself is drawn.
-            let q = inset(&p, w / 2.0);
-            let keeps = q.len() >= 3 && (area2(&p) > 0.0) == (area2(&q) > 0.0) && area2(&q) < area2(&p);
-            wall(if keeps { &q } else { &p }, model, set.width * h * 100, area, &mut out)?;
+            total_loops += group.len();
+            out.push_str(&format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(set.width as i64)));
+            for p in group {
+                wall(p, model, set.width * h * 100, area, &mut out)?;
+            }
         }
     }
     std::fs::write(out_path, out.as_bytes()).map_err(|_| "cannot write the G-code".to_string())?;
@@ -385,7 +374,7 @@ fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> 
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM]\n       slicenv-engine --version");
+    eprintln!("usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]\n       slicenv-engine --version");
     ExitCode::from(2)
 }
 
@@ -398,18 +387,19 @@ fn main() -> ExitCode {
     if args.len() < 4 || args[1] != "preview" {
         return usage();
     }
-    let mut set = Settings { first: 200, layer: 200, width: 420 };
+    let mut set = Settings { first: 200, layer: 200, width: 420, walls: 1 };
     let mut i = 4;
     while i < args.len() {
         let value = if i + 1 < args.len() { args[i + 1].parse::<u64>().unwrap_or(0) } else { 0 };
         if value == 0 || value > 10000 {
-            eprintln!("{} needs 1..10000 um", args[i]);
+            eprintln!("{} needs 1..10000", args[i]);
             return ExitCode::from(2);
         }
         match args[i].as_str() {
             "--first-layer" => set.first = value,
             "--layer" => set.layer = value,
             "--width" => set.width = value,
+            "--walls" => set.walls = value,
             _ => return usage(),
         }
         i += 2;
