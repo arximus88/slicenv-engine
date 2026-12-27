@@ -395,9 +395,53 @@ def test_slice_tells_the_time():
     assert text.count("M73 P100") == 1
 
 
+SUPPORT = dict(enable_support="1", support_type="normal(auto)", support_line_width="0.42", support_speed="150", support_interface_speed="80",
+               slow_down_for_layer_cooling="0", filament_max_volumetric_speed="30")
+
+
+def test_slice_support():
+    def held(tris, **c):
+        r, text = sliced(stl(tris), **{**SUPPORT, **c})
+        assert r.returncode == 0, r.stderr
+        p = Print(text)
+        layers = {}
+        for l in p.lines:
+            if l[1].startswith("Support"):
+                layers.setdefault(l[0], []).append(l)
+        return layers, json.loads(r.stdout)["ignored"]
+    tee = box(120, 120, 0, 130, 140, 6) + box(105, 120, 6, 145, 140, 8)
+    layers, ignored = held(tee)
+    # One layer of air under what is held, and before that two with lines close together.
+    assert sorted(layers) == list(range(29)) and ignored == []
+    assert [{l[1] for l in layers[k]} for k in (26, 27, 28)] == [{"Support"}, {"Support interface"}, {"Support interface"}]
+    assert {round(l[5]) for l in layers[10]} == {150} and {round(l[5]) for l in layers[28]} == {80}
+    # Beside the part there are 0.35 mm, and half a line.
+    assert all(min(abs(l[2][0] - 120), abs(l[2][0] - 130)) > 0.53 and not 120 < l[2][0] < 130 for ls in layers.values() for l in ls if 120.5 < l[2][1] < 139.5)
+    assert min(l[2][0] for l in layers[0]) < 103.5 and 104 < min(l[2][0] for l in layers[1]) < 105.5
+    assert sorted(held(tee, support_top_z_distance="0.4")[0]) == list(range(28))
+    # On the part there is a gap as well, and nothing at all if it may only stand on the plate.
+    cee = box(120, 120, 0, 140, 140, 2) + box(120, 120, 2, 125, 140, 6) + box(120, 120, 6, 140, 140, 8)
+    assert sorted(held(cee)[0]) == list(range(11, 29))
+    assert held(cee, support_on_build_plate_only="1")[0] == {}
+    assert sorted(held(tee, support_on_build_plate_only="1")[0]) == list(range(29))
+    # Things that hold themselves, and types that are not done like that.
+    assert held(box(120, 120, 0, 130, 140, 6))[0] == {} and held(tee, support_type="normal(manual)") == ({}, ["support_type"])
+    assert held(tee, support_type="tree(auto)")[1] == ["support_type"]
+    # A side that leans out by 50 degrees stands, and one by 65 does not.
+    def lean(angle):
+        a, b, d = [(120, 120), (130, 120), (130, 130), (120, 130)], [], 6 * math.tan(math.radians(angle))
+        v = [(x, y, 0) for x, y in a] + [(120, 120, 6), (130 + d, 120, 6), (130 + d, 130, 6), (120, 130, 6)]
+        return [tuple(v[i] for i in f) for f in FACES]
+    assert held(lean(50))[0] == {} and len(held(lean(65))[0]) > 25
+    # The brim and the skirt go round it.
+    for c in (dict(brim_type="outer_only", brim_width="3"), dict(skirt_loops="2", skirt_distance="2")):
+        layers, _ = held(tee, **c)
+        assert len(layers) == 29
+
+
 def test_slice_refuses_what_it_cannot_do():
     cube = stl(box(100, 100, 0, 120, 120, 2))
-    for name, value in [("enable_support", "1"), ("spiral_mode", "1"), ("raft_layers", "2"), ("z_offset", "0.1"), ("gcode_flavor", "reprapfirmware"),
+    for name, value in [("spiral_mode", "1"), ("raft_layers", "2"), ("z_offset", "0.1"), ("gcode_flavor", "reprapfirmware"),
                         ("nozzle_diameter", "0.4,0.4"), ("nozzle_temperature", "20"), ("nozzle_temperature", None), ("nozzle_temperature", "nan"),
                         ("outer_wall_speed", "0"), ("layer_height", "0.5"), ("printable_area", None), ("printable_height", "1"),
                         ("curr_bed_type", "Glass"), ("bed_exclude_area", "0x0,110x0,110x110,0x110"), ("textured_plate_temp", "500"),

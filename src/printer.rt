@@ -4,8 +4,9 @@
 //! G-code for a printer: temperatures, speeds, retraction and cooling around the lines of each layer.
 
 use crate::clock::{self, Limits};
-use crate::contours::{Loop, Point};
+use crate::contours::{self, Loop, Part, Point};
 use crate::edge::{self, Outline};
+use crate::support::{self, Need};
 use crate::template::{self, Names, Value};
 use crate::{edges, heights, mm, plastic, spacing, survey, Drawing, Model, Painter, Settings, Widths, LIMIT};
 
@@ -190,6 +191,8 @@ pub struct Printer {
     hanging: Option<[f64; 4]>,
     /// How much of a wall has to hang over for the fan of a bridge, from 0 to 1.
     fan_hanging: f64,
+    /// What holds the places that hang over, its width, and the speeds of it and of its top.
+    support: Option<(Need, u64, Pace, Pace)>,
     skirt: Skirt,
     brim: Option<Brim>,
     travel: Pace,
@@ -354,7 +357,7 @@ impl<'a> Known<'a> {
 impl Printer {
     pub fn read(text: &str) -> Result<Printer, String> {
         let c = Config::read(text);
-        for (name, plain) in [("enable_support", "0"), ("spiral_mode", "0"), ("raft_layers", "0"), ("z_offset", "0")] {
+        for (name, plain) in [("spiral_mode", "0"), ("raft_layers", "0"), ("z_offset", "0")] {
             let v = c.first(name);
             if !v.is_empty() && v != plain {
                 return Err(format!("{} = {} is not supported yet", name, v));
@@ -469,6 +472,43 @@ impl Printer {
             hanging = Some(all);
         }
 
+        let mut support = None;
+        if c.on("enable_support") {
+            let kind = c.first("support_type").to_string();
+            if kind.ends_with("(manual)") {
+                // Only where it is painted, and an STL has no paint.
+                ignored.push("support_type");
+            } else {
+                if kind.starts_with("tree") {
+                    // It is upright instead.
+                    ignored.push("support_type");
+                }
+                for (name, plain) in [("support_interface_bottom_layers", "0"), ("bridge_no_support", "0"), ("support_critical_regions_only", "0"), ("support_expansion", "0")] {
+                    let v = c.first(name);
+                    if !v.is_empty() && v != plain {
+                        ignored.push(name);
+                    }
+                }
+                let wide = width("support_line_width")?;
+                let line = spacing(wide, height);
+                let angle = c.or("support_threshold_angle", 0.0, 90.0, 30.0)?;
+                let gap = |name: &str| -> Result<usize, String> { Ok((c.or(name, 0.0, 10.0, 0.2)? * 1000.0 / height as f64 - 0.01).ceil().max(0.0) as usize) };
+                let need = Need {
+                    // Without an angle a wall may hang over by half.
+                    reach: if angle > 0.0 { height as f64 / angle.max(1.0).to_radians().tan() } else { set.widths.outer as f64 / 2.0 },
+                    beside: c.or("support_object_xy_distance", 0.0, 10.0, 0.35)? * 1000.0,
+                    above: gap("support_top_z_distance")?,
+                    below: gap("support_bottom_z_distance")?,
+                    skin: c.or("support_interface_top_layers", 0.0, 100.0, 2.0)?.round() as usize,
+                    plate_only: c.on("support_on_build_plate_only"),
+                    line,
+                    step: line + c.or("support_base_pattern_spacing", 0.0, 100.0, 2.5)? * 1000.0,
+                    skin_step: line + c.or("support_interface_spacing", 0.0, 100.0, 0.5)? * 1000.0,
+                };
+                support = Some((need, wide, pace("support_speed", 0.0, "default_acceleration", push)?, pace("support_interface_speed", 0.0, "default_acceleration", push)?));
+            }
+        }
+
         let filament = c.within("filament_diameter", 1.0, 4.0)? * 500.0;
         let melt = c.within("filament_max_volumetric_speed", 0.0, 1000.0)?;
         // In hundredths of a micrometre.
@@ -546,6 +586,7 @@ impl Printer {
             first_fill: pace("initial_layer_infill_speed", 0.0, "initial_layer_acceleration", push)?,
             hanging,
             fan_hanging: c.or("overhang_fan_threshold", 0.0, 100.0, 100.0)? / 100.0,
+            support,
             skirt: Skirt {
                 loops: c.or("skirt_loops", 0.0, 100.0, 0.0)?.round() as usize,
                 distance: c.or("skirt_distance", 0.0, 1000.0, 0.0)? * 1000.0,
@@ -633,13 +674,15 @@ impl Printer {
 
     fn pace(&self, feature: &str, first: bool) -> Pace {
         match feature {
-            "Outer wall" | "Inner wall" | "Skirt" | "Brim" if first => self.first_wall,
+            "Outer wall" | "Inner wall" | "Skirt" | "Brim" | "Support" if first => self.first_wall,
             _ if first => self.first_fill,
             "Outer wall" => self.outer,
             "Inner wall" => self.inner,
             "Sparse infill" => self.sparse,
             "Top surface" => self.top,
             "Bridge" => self.bridge,
+            "Support" => self.support.as_ref().map(|s| s.2).unwrap_or(self.solid),
+            "Support interface" => self.support.as_ref().map(|s| s.3).unwrap_or(self.solid),
             "Skirt" => Pace { speed: if self.skirt.speed > 0.0 { self.skirt.speed } else { self.outer.speed }, push: self.solid.push },
             _ => self.solid,
         }
@@ -1062,6 +1105,16 @@ fn meets(a: Point, b: Point, e: [i64; 4]) -> bool {
     from < to
 }
 
+/// Proves that the lines of a support cross nothing of the layer.
+fn free(now: &Drawing, round: &[Loop], body: &[Vec<Point>], skin: &[Vec<Point>]) -> bool {
+    let low = body.iter().chain(skin.iter()).chain(round.iter()).flatten().map(|p| p.0.min(p.1)).min().unwrap_or(0).min(0);
+    let all = |paths: &[Loop]| -> Vec<Loop> { paths.iter().map(|l| l.iter().map(|p| (p.0 - low, p.1 - low)).collect()).collect() };
+    let mut fill: Vec<(&'static str, Vec<Loop>)> = now.fill.iter().map(|f| (f.0, all(&f.1))).collect();
+    fill.push(("Support", all(body)));
+    fill.push(("Support interface", all(skin)));
+    slicing::uncrossed(&edges(&Drawing { outer: all(&now.outer).into_iter().chain(all(round)).collect(), inner: all(&now.inner), fill }))
+}
+
 /// Proves that the loops round the parts do not cross.
 fn apart(brim: &[Loop], skirt: &[Loop]) -> Result<(), String> {
     let all = |loops: &[Loop], low: i64| -> Vec<Loop> { loops.iter().map(|l| l.iter().map(|p| (p.0 - low, p.1 - low)).collect()).collect() };
@@ -1167,6 +1220,27 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let ground = &layers.shapes[layers.of[0]];
     // What the skirt goes round: all layers that are as high as it is.
     let mut all: Vec<Point> = ground.iter().flatten().flatten().copied().collect();
+    let box_of = |b: [i64; 4], d: i64| -> Vec<Part> {
+        let b = [b[0] - left + d, b[1] - front + d, b[2] - left - d, b[3] - front - d];
+        vec![vec![vec![(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]]]
+    };
+    let mut hold = None;
+    if let Some(s) = &p.support {
+        let closed = p.exclude.map(|e| box_of(e, -500)).unwrap_or(Vec::new());
+        match support::find(&layers.shapes, &layers.of, &s.0, &box_of(p.plate, 500), &closed) {
+            Some(found) => {
+                let high = if p.skirt.loops > 0 { p.skirt.layers.max(1).min(count) } else { 1 };
+                for k in 0..high {
+                    if k == 0 || found.of[k] != found.of[k - 1] {
+                        let place = &found.places[found.of[k]];
+                        all.extend(place.body.iter().chain(place.skin.iter()).flatten().flatten().copied());
+                    }
+                }
+                hold = Some(found);
+            }
+            None => return Err("the support could not be found".to_string()),
+        }
+    }
     if p.skirt.loops > 0 {
         for k in 1..p.skirt.layers.min(count) {
             if layers.of[k] != layers.of[k - 1] {
@@ -1191,6 +1265,15 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             // It was not asked for, so without it the print goes on.
             brim.clear();
             ignored.push("brim_type");
+        }
+        if let (Some(found), false) = (&mut hold, brim.is_empty()) {
+            // On the plate the support makes room for the brim.
+            let first = found.of[0];
+            let taken = contours::outset(&own, b.gap + line * (count as f64 + 1.0));
+            match taken.and_then(|t| contours::without(&found.places[first].body, &t)) {
+                Some(body) => found.places[first].body = body,
+                None => return Err("the support could not be found".to_string()),
+            }
         }
         all.extend(brim.iter().flatten().flat_map(|&(x, y)| {
             let d = (line / 2.0) as i64;
@@ -1331,6 +1414,32 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         }
         if k == 0 {
             pen.lines(now, "Brim", &brim, true, round, h, None)?;
+        }
+        if let (Some(found), Some((need, wide, _, _))) = (&hold, &p.support) {
+            let place = &found.places[found.of[k]];
+            if !place.body.is_empty() || !place.skin.is_empty() {
+                let wide = if k == 0 { round } else { *wide };
+                let mut ready = false;
+                let mut beside: Vec<Loop> = if k == 0 { brim.clone() } else { Vec::new() };
+                if k < p.skirt.layers {
+                    beside.extend(skirt.iter().cloned());
+                }
+                for joined in [true, false] {
+                    let (body, skin) = match support::lines(place, need, spacing(wide, h), k == 0, joined) {
+                        Some(l) => l,
+                        None => return Err(format!("the support of layer {} could not be drawn", k + 1)),
+                    };
+                    if free(now, &beside, &body, &skin) {
+                        pen.lines(now, "Support", &body, false, wide, h, None)?;
+                        pen.lines(now, "Support interface", &skin, false, wide, h, None)?;
+                        ready = true;
+                        break;
+                    }
+                }
+                if !ready {
+                    return Err(format!("the support of layer {} crosses something", k + 1));
+                }
+            }
         }
         let mut groups = [("Inner wall", &now.inner), ("Outer wall", &now.outer)];
         // From a brim the way goes inwards.

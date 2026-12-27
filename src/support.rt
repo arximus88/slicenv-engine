@@ -1,0 +1,165 @@
+// Copyright 2026 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! Where a print needs something to stand on: under what hangs over too far, down to the plate or the part.
+
+use crate::contours::{self, Part};
+use crate::infill::{self, Path};
+
+/// Lengths are in micrometres, and gaps above and below in layers.
+pub struct Need {
+    /// How far a layer may reach over the one below it.
+    pub reach: f64,
+    /// The gap beside the part.
+    pub beside: f64,
+    /// The gaps under what is held, and over what the support stands on.
+    pub above: usize,
+    pub below: usize,
+    /// How many layers at the top have lines close together.
+    pub skin: usize,
+    /// Whether it may not stand on the part.
+    pub plate_only: bool,
+    pub line: f64,
+    /// How far apart the lines are.
+    pub step: f64,
+    pub skin_step: f64,
+}
+
+pub struct Place {
+    pub body: Vec<Part>,
+    pub skin: Vec<Part>,
+}
+
+/// The places of each layer: `places[of[k]]`.
+pub struct Support {
+    pub places: Vec<Place>,
+    pub of: Vec<usize>,
+}
+
+/// How much wider it is on the plate.
+const FOOT: f64 = 2000.0;
+
+/// Smaller places are left out, in square micrometres.
+const SMALL: f64 = 0.5e6;
+
+/// `parts` without what is thinner than a line, or tiny.
+fn clean(parts: &[Part], line: f64) -> Option<Vec<Part>> {
+    let mut out = contours::opened(parts, line / 2.0)?;
+    out.retain(|p| contours::area(p) >= SMALL);
+    Some(out)
+}
+
+/// `shapes[of[k]]` are the parts of layer `k`. The support stays in `plate` and out of `closed`.
+pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, plate: &[Part], closed: &[Part]) -> Option<Support> {
+    let n = of.len();
+    let none: &[Part] = &[];
+    // What has to be held, at the layer that does it.
+    let mut held: Vec<Vec<Part>> = (0..n).map(|_| Vec::new()).collect();
+    let mut lowest = Vec::new();
+    for k in need.above + 1..n {
+        if of[k] == of[k - 1] {
+            continue;
+        }
+        let steady = contours::outset(&shapes[of[k - 1]], need.reach)?;
+        // Less than 0.02 mm is only rounding.
+        let over = contours::opened(&contours::without(&shapes[of[k]], &steady)?, 10.0)?;
+        if !over.is_empty() {
+            held[k - 1 - need.above] = contours::outset(&over, need.line)?;
+        }
+    }
+    if need.plate_only {
+        // What is under each layer.
+        let mut all: Vec<Part> = Vec::new();
+        for k in 0..n {
+            if k == 0 || of[k] != of[k - 1] {
+                all.extend(shapes[of[k]].iter().cloned());
+                all = contours::joined(&all)?;
+            }
+            lowest.push(if k > 0 && of[k] == of[k - 1] { None } else { Some(contours::outset(&all, need.beside)?) });
+        }
+    }
+    let mut places: Vec<Place> = vec![Place { body: Vec::new(), skin: Vec::new() }];
+    let mut which = vec![0; n];
+    let mut now: Vec<Part> = Vec::new();
+    // The layers that the last place depends on.
+    let mut last: Vec<usize> = Vec::new();
+    for j in (0..n).rev() {
+        let near = |i: usize| if i < n { of[i] } else { usize::MAX };
+        let mut key: Vec<usize> = (0..need.above + 1).map(|i| near(j + i)).collect();
+        for i in 1..need.below + 1 {
+            key.push(if i <= j { of[j - i] } else { usize::MAX });
+        }
+        let top = (0..need.skin.max(1)).any(|i| j + i < n && !held[j + i].is_empty());
+        let after = need.skin > 0 && j + need.skin < n && !held[j + need.skin].is_empty();
+        let forbidden = if need.plate_only { let mut i = j; while lowest[i].is_none() { i -= 1; } lowest[i].as_deref().unwrap_or(none) } else { none };
+        if now.is_empty() && held[j].is_empty() {
+            last = key;
+            continue;
+        }
+        if j > 0 && !top && !after && key == last && (!need.plate_only || lowest[j + 1].is_none()) {
+            which[j] = which[j + 1];
+            continue;
+        }
+        if !held[j].is_empty() {
+            now.extend(held[j].iter().cloned());
+            now = contours::covered(&contours::joined(&now)?, &[plate])?;
+            now = contours::without(&now, closed)?;
+        }
+        now = contours::without(&now, &contours::outset(&shapes[of[j]], need.beside)?)?;
+        let mut done = vec![of[j]];
+        for &s in &key {
+            if s != usize::MAX && !done.contains(&s) {
+                done.push(s);
+                now = contours::without(&now, &shapes[s])?;
+            }
+        }
+        now = contours::without(&now, forbidden)?;
+        now = clean(&now, need.line)?;
+        let mut tops: Vec<Part> = Vec::new();
+        for i in 0..need.skin {
+            if j + i < n {
+                tops.extend(held[j + i].iter().cloned());
+            }
+        }
+        let skin = if tops.is_empty() { Vec::new() } else { clean(&contours::covered(&now, &[contours::joined(&tops)?.as_slice()])?, need.line)? };
+        let mut body = if skin.is_empty() { now.clone() } else { clean(&contours::without(&now, &skin)?, need.line)? };
+        if j == 0 && !now.is_empty() {
+            // All of it, and wider, so that it stays on the plate.
+            let wide = contours::covered(&contours::outset(&now, FOOT)?, &[plate])?;
+            let wide = contours::without(&wide, closed)?;
+            body = clean(&contours::without(&wide, &contours::outset(&shapes[of[0]], need.beside)?)?, need.line)?;
+            places.push(Place { body, skin: Vec::new() });
+        } else {
+            places.push(Place { body, skin });
+        }
+        which[j] = places.len() - 1;
+        last = key;
+    }
+    Some(Support { places, of: which })
+}
+
+/// The lines of a place: those of its body, and those of its skin across them. On the plate they are close.
+pub fn lines(place: &Place, need: &Need, line: f64, first: bool, joined: bool) -> Option<(Vec<Path>, Vec<Path>)> {
+    let mut body: Vec<Path> = Vec::new();
+    if first {
+        body = infill::hatch(&place.body, line / 0.9, line / 2.0, line, false, joined)?;
+    } else {
+        for part in &place.body {
+            let part = std::slice::from_ref(part);
+            // Between lines so far apart a narrow one could get none. It gets a line all round.
+            let narrow = contours::inset(&part[0], need.step)?.is_empty();
+            if narrow {
+                for ring in contours::inset(&part[0], line / 2.0)?.into_iter().flatten() {
+                    let mut ring = ring;
+                    ring.push(ring[0]);
+                    body.push(ring);
+                }
+            }
+            body.append(&mut infill::hatch(part, need.step, if narrow { 1.5 * line } else { line / 2.0 }, line, false, joined)?);
+        }
+    }
+    Some((
+        body,
+        infill::hatch(&place.skin, need.skin_step, line / 2.0, line, true, joined)?,
+    ))
+}
