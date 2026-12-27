@@ -80,6 +80,10 @@ impl Config {
             all
         };
         let one = one.trim();
+        if all.starts_with('"') {
+            // Text, even if there are only digits in it.
+            return Some(Value::Text(one.to_string()));
+        }
         // OrcaSlicer divides these as whole numbers, and all others not.
         if name.contains("temperature") || name.ends_with("_layers") || name.contains("filament_flush_temp") {
             if let Ok(i) = one.parse::<i64>() {
@@ -218,8 +222,8 @@ pub struct Printer {
     fan_from: usize,
     fan_full: usize,
     fan_always: bool,
-    /// The second fan beside the part, if there is one: percent, the first layer with it, the layer of full speed.
-    side_fan: Option<(f64, usize, usize)>,
+    /// The second fan beside the part, if there is one: percent and the first layer with it.
+    side_fan: Option<(f64, usize)>,
     /// Percent of the fan that draws the air out, while printing and after it.
     exhaust: (f64, f64),
     /// Seconds for a layer: below the first the fan is at its highest, above the second at its lowest.
@@ -551,7 +555,6 @@ impl Printer {
                 Some((
                     c.or("additional_cooling_fan_speed", 0.0, 100.0, 0.0)?,
                     c.or("close_additional_fan_first_x_layers", 0.0, 100000.0, 0.0)?.round() as usize,
-                    c.or("additional_fan_full_speed_layer", 0.0, 100000.0, 0.0)?.round() as usize,
                 ))
             } else {
                 None
@@ -1004,6 +1007,23 @@ fn seconds(steps: &[Step], cap: f64) -> f64 {
     total
 }
 
+/// Whether the line from `a` to `b` goes through the box.
+fn meets(a: Point, b: Point, e: [i64; 4]) -> bool {
+    let (mut from, mut to) = (0.0, 1.0);
+    for (p, q, low, high) in [(a.0, b.0, e[0], e[2]), (a.1, b.1, e[1], e[3])] {
+        if p == q {
+            if p <= low || p >= high {
+                return false;
+            }
+            continue;
+        }
+        let at = |v: i64| (v - p) as f64 / (q - p) as f64;
+        from = at(low).min(at(high)).max(from);
+        to = at(low).max(at(high)).min(to);
+    }
+    from < to
+}
+
 /// Proves that the loops round the parts do not cross.
 fn apart(brim: &[Loop], skirt: &[Loop]) -> Result<(), String> {
     let all = |loops: &[Loop], low: i64| -> Vec<Loop> { loops.iter().map(|l| l.iter().map(|p| (p.0 - low, p.1 - low)).collect()).collect() };
@@ -1043,8 +1063,15 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let round = set.first_widths.outer;
     let line = spacing(round, set.first);
     let ground = &layers.shapes[layers.of[0]];
-    // What the skirt goes round.
+    // What the skirt goes round: all layers that are as high as it is.
     let mut all: Vec<Point> = ground.iter().flatten().flatten().copied().collect();
+    if p.skirt.loops > 0 {
+        for k in 1..p.skirt.layers.min(count) {
+            if layers.of[k] != layers.of[k - 1] {
+                all.extend(layers.shapes[layers.of[k]].iter().flatten().flatten().copied());
+            }
+        }
+    }
     if let Some(b) = &p.brim {
         // An even number of loops, as in OrcaSlicer.
         let count = (b.width / line / 2.0) as usize * 2;
@@ -1079,9 +1106,14 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             if x < p.plate[0] || y < p.plate[1] || x > p.plate[2] || y > p.plate[3] {
                 return Err("the skirt or the brim does not fit on the plate".to_string());
             }
-            if let Some(e) = p.exclude {
-                if x > e[0] && x < e[2] && y > e[1] && y < e[3] {
-                    return Err("the skirt or the brim is where the printer cannot print".to_string());
+        }
+        if let Some(e) = p.exclude {
+            let e = [e[0] - left, e[1] - front, e[2] - left, e[3] - front];
+            for ring in brim.iter().chain(skirt.iter()) {
+                for i in 0..ring.len() {
+                    if meets(ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }], e) {
+                        return Err("the skirt or the brim is where the printer cannot print".to_string());
+                    }
                 }
             }
         }
@@ -1091,6 +1123,8 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         let (x, y) = (x + left, y + front);
         first = [first[0].min(x - away), first[1].min(y - away), first[2].max(x + away), first[3].max(y + away)];
     }
+    // The printer measures its bed there, so it must not go over the edge.
+    first = [first[0].max(p.plate[0]), first[1].max(p.plate[1]), first[2].min(p.plate[2]), first[3].min(p.plate[3])];
     if first[0] > first[2] {
         return Err("the first layer is empty".to_string());
     }
@@ -1129,7 +1163,6 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, way: Vec::new(), steps: Vec::new(), used: 0 };
     let mut fan = 0;
     let mut before: Option<(usize, Outline)> = None;
-    let mut side = 0;
     for k in 0..count {
         painter.draw(k, &layers, set)?;
         let now = &painter.now;
@@ -1142,6 +1175,12 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         known.layer = k;
         known.z = top;
         let change = known.expand("the layer change G-code", &p.change)?;
+        if let Some((speed, from)) = p.side_fan {
+            // Once, and before the layer change G-code: some printers set this fan there by themselves.
+            if k == from && speed > 0.0 {
+                pen.steps.push(Step::Text(format!("M106 P2 S{}\n", (speed * 2.55) as u64)));
+            }
+        }
         pen.steps.push(Step::Text(format!("; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\n", mm(top as i64), mm(h as i64))));
         if !change.trim().is_empty() {
             // Moves and macros may leave the nozzle anywhere, other commands do not.
@@ -1156,13 +1195,6 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             }
         }
         pen.steps.push(Step::Fan(false));
-        if let Some((speed, from, full)) = p.side_fan {
-            let v = (ramp(k, speed, from, full) * 2.55) as u64;
-            if v != side {
-                side = v;
-                pen.steps.push(Step::Text(format!("M106 P2 S{}\n", v)));
-            }
-        }
         if k == 1 && p.nozzle.0 != p.nozzle.1 {
             pen.steps.push(Step::Text(format!("M104 S{}\n", p.nozzle.1)));
         }
