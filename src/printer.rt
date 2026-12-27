@@ -1,0 +1,911 @@
+// Copyright 2026 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! G-code for a printer: temperatures, speeds, retraction and cooling around the lines of each layer.
+
+use crate::contours::Point;
+use crate::{heights, mm, plastic, spacing, survey, Drawing, Model, Painter, Settings, Widths, LIMIT};
+
+/// Settings as OrcaSlicer writes them into its G-code: `; name = value`, where text has `\n` for a new line.
+struct Config {
+    all: Vec<(String, String)>,
+}
+
+impl Config {
+    fn read(text: &str) -> Config {
+        let mut all = Vec::new();
+        for line in text.lines() {
+            let line = line.strip_prefix("; ").unwrap_or(line);
+            if let Some(at) = line.find('=') {
+                all.push((line[..at].trim().to_string(), line[at + 1..].trim().to_string()));
+            }
+        }
+        Config { all }
+    }
+
+    /// The value. What the filament says about retraction goes before what the printer says.
+    fn get(&self, name: &str) -> Option<&str> {
+        let own = format!("filament_{}", name);
+        let find = |n: &str| self.all.iter().find(|s| s.0 == n).map(|s| s.1.as_str());
+        match find(&own) {
+            Some(v) if !v.is_empty() && !v.starts_with("nil") => Some(v),
+            _ => find(name),
+        }
+    }
+
+    /// The value for the first extruder, or an empty string.
+    fn first(&self, name: &str) -> &str {
+        self.get(name).unwrap_or("").split(',').next().unwrap_or("").trim().trim_matches('"')
+    }
+
+    /// A number, or a percentage of `whole`.
+    fn part(&self, name: &str, whole: f64) -> Result<f64, String> {
+        let text = self.first(name);
+        let (digits, scale) = match text.strip_suffix('%') {
+            Some(d) => (d, whole / 100.0),
+            None => (text, 1.0),
+        };
+        match digits.trim().parse::<f64>() {
+            Ok(v) if v.abs() < 1.0e6 => Ok(v * scale),
+            _ => Err(if self.get(name).is_some() { format!("{} = {} is not a number", name, text) } else { format!("the settings have no {}", name) }),
+        }
+    }
+
+    fn within(&self, name: &str, least: f64, most: f64) -> Result<f64, String> {
+        let v = self.part(name, 100.0)?;
+        if v >= least && v <= most { Ok(v) } else { Err(format!("{} = {} is not in {}..{}", name, self.first(name), least, most)) }
+    }
+
+    /// Like `within`, for what older profiles do not have.
+    fn or(&self, name: &str, least: f64, most: f64, other: f64) -> Result<f64, String> {
+        if self.first(name).is_empty() { Ok(other) } else { self.within(name, least, most) }
+    }
+
+    fn on(&self, name: &str) -> bool {
+        let v = self.first(name);
+        v == "1" || v == "true"
+    }
+
+    fn text(&self, name: &str) -> String {
+        let raw = self.all.iter().find(|s| s.0 == name).map(|s| s.1.as_str()).unwrap_or("");
+        let raw = match raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
+            Some(r) => r,
+            None => raw,
+        };
+        let mut out = String::new();
+        let mut escaped = false;
+        for c in raw.chars() {
+            if escaped {
+                match c {
+                    'n' => out.push('\n'),
+                    'r' => {}
+                    't' => out.push('\t'),
+                    _ => out.push(c),
+                }
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// The box round a list of points such as `0x0,256x0,256x256,0x256`, in micrometres.
+    fn area(&self, name: &str) -> Result<Option<[i64; 4]>, String> {
+        let text = self.get(name).unwrap_or("").trim_matches('"');
+        if text.is_empty() {
+            return Ok(None);
+        }
+        let mut b = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+        for point in text.split(',') {
+            let mut c = [0i64; 2];
+            let mut n = 0;
+            for v in point.trim().split('x') {
+                match v.parse::<f64>() {
+                    Ok(f) if n < 2 && f.abs() < 1.0e6 => c[n] = (f * 1000.0).round() as i64,
+                    _ => return Err(format!("{} is not a list of points", name)),
+                }
+                n += 1;
+            }
+            if n != 2 {
+                return Err(format!("{} is not a list of points", name));
+            }
+            b = [b[0].min(c[0]), b[1].min(c[1]), b[2].max(c[0]), b[3].max(c[1])];
+        }
+        Ok(Some(b))
+    }
+}
+
+/// Speed in mm/s and acceleration in mm/s² of each feature.
+#[derive(Clone, Copy)]
+struct Pace {
+    speed: f64,
+    push: f64,
+}
+
+pub struct Printer {
+    set: Settings,
+    outer: Pace,
+    inner: Pace,
+    sparse: Pace,
+    solid: Pace,
+    top: Pace,
+    bridge: Pace,
+    first_wall: Pace,
+    first_fill: Pace,
+    travel: Pace,
+    first_travel: Pace,
+    lift_speed: f64,
+    /// The most plastic that melts in a second, in cubic millimetres.
+    melt: f64,
+    /// Plastic compared with the plain volume of the lines.
+    flow: f64,
+    /// The cross-section of the filament, in square micrometres.
+    filament: u64,
+    /// Grams in a cubic centimetre.
+    density: f64,
+    inner_first: bool,
+    seam_gap: f64,
+    /// In hundredths of a micrometre of filament.
+    retract: u64,
+    extra: u64,
+    retract_speed: f64,
+    return_speed: f64,
+    least_travel: f64,
+    hop: u64,
+    /// Micrometres to wipe along the line while pulling back.
+    wipe: f64,
+    wipe_speed: f64,
+    /// Percent of the fan.
+    fan_low: f64,
+    fan_high: f64,
+    fan_bridge: Option<f64>,
+    fan_first: f64,
+    fan_from: usize,
+    fan_full: usize,
+    fan_always: bool,
+    /// Seconds for a layer: below the first the fan is at its highest, above the second at its lowest.
+    short: f64,
+    long: f64,
+    slow_down: bool,
+    slowest: f64,
+    nozzle: (u64, u64),
+    bed: (u64, u64),
+    limits: String,
+    advance: String,
+    start: String,
+    end: String,
+    change: String,
+    plate: [i64; 4],
+    exclude: Option<[i64; 4]>,
+    tall: u64,
+    /// Settings that ask for something the engine does not do.
+    ignored: Vec<&'static str>,
+}
+
+fn um(v: f64) -> u64 {
+    (v * 1000.0).round() as u64
+}
+
+/// Leaves out comments, so that only commands are looked at.
+fn commands(text: &str) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        out.push_str(line.split(';').next().unwrap_or("").trim());
+        out.push('\n');
+    }
+    out
+}
+
+/// Whether one of the commands of `text` is `name`.
+fn has(text: &str, name: &str) -> bool {
+    commands(text).lines().any(|l| l.split(' ').next().unwrap_or("").eq_ignore_ascii_case(name))
+}
+
+/// Puts the numbers in place of the placeholders of `text`. Any other placeholder is an error, because
+/// a printer would get it as it is.
+fn expand(name: &str, text: &str, known: &[(&str, String)]) -> Result<String, String> {
+    let mut out = text.to_string();
+    for (key, value) in known {
+        out = out.replace(&format!("{{{}}}", key), value).replace(&format!("[{}]", key), value);
+    }
+    for line in commands(&out).lines() {
+        if line.contains('{') || line.contains('}') || line.contains('[') || line.contains(']') {
+            return Err(format!("{} has a placeholder that must be filled in first: {}", name, line));
+        }
+    }
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\n');
+    }
+    Ok(out)
+}
+
+impl Printer {
+    pub fn read(text: &str) -> Result<Printer, String> {
+        let c = Config::read(text);
+        for (name, plain) in [("enable_support", "0"), ("spiral_mode", "0"), ("raft_layers", "0"), ("z_offset", "0")] {
+            let v = c.first(name);
+            if !v.is_empty() && v != plain {
+                return Err(format!("{} = {} is not supported yet", name, v));
+            }
+        }
+        if c.get("nozzle_diameter").unwrap_or("").contains(',') {
+            return Err("only printers with one nozzle are supported yet".to_string());
+        }
+        let flavor = c.first("gcode_flavor").to_string();
+        if flavor != "marlin" && flavor != "marlin2" && flavor != "klipper" {
+            return Err(format!("gcode_flavor = {} is not supported yet", flavor));
+        }
+        let mut ignored = Vec::new();
+        for (name, plain) in [
+            ("skirt_loops", "0"), ("brim_type", "no_brim"), ("ironing_type", "no ironing"), ("fuzzy_skin", "none"),
+            ("xy_contour_compensation", "0"), ("xy_hole_compensation", "0"), ("seam_slope_type", "none"),
+            ("slow_down_layers", "0"), ("enable_overhang_speed", "0"), ("wall_generator", "classic"),
+            ("use_firmware_retraction", "0"), ("time_lapse_gcode", ""),
+        ] {
+            let v = c.first(name);
+            if !v.is_empty() && v != plain {
+                ignored.push(name);
+            }
+        }
+
+        let nozzle_width = c.within("nozzle_diameter", 0.1, 2.0)?;
+        let width = |name: &str| -> Result<u64, String> {
+            for n in [name, "line_width"] {
+                let v = c.part(n, nozzle_width)?;
+                if v != 0.0 {
+                    return if v >= 0.05 && v <= 5.0 { Ok(um(v)) } else { Err(format!("{} = {} is too narrow or too wide", n, c.first(n))) };
+                }
+            }
+            Ok(um(nozzle_width * 1.125))
+        };
+        let height = um(c.within("layer_height", 0.02, 2.0)?);
+        let first = um(c.within("initial_layer_print_height", 0.02, 2.0)?);
+        if height as f64 > nozzle_width * 1000.0 || first as f64 > nozzle_width * 1000.0 {
+            return Err("a layer is higher than the nozzle is wide".to_string());
+        }
+        let shells = |count: &str, thick: &str| -> Result<u64, String> {
+            let n = c.within(count, 0.0, 1000.0)?.round() as u64;
+            let t = um(c.or(thick, 0.0, 1000.0, 0.0)?);
+            Ok(if n == 0 { 0 } else { n.max((t + height - 1) / height) })
+        };
+        let set = Settings {
+            first,
+            layer: height,
+            walls: c.within("wall_loops", 1.0, 1000.0)?.round() as u64,
+            first_widths: Widths::all(width("initial_layer_line_width")?),
+            widths: Widths {
+                outer: width("outer_wall_line_width")?,
+                inner: width("inner_wall_line_width")?,
+                sparse: width("sparse_infill_line_width")?,
+                solid: width("internal_solid_infill_line_width")?,
+                top: width("top_surface_line_width")?,
+            },
+            foot: um(c.or("elefant_foot_compensation", 0.0, 1.0, 0.0)?),
+            infill: Some(c.within("sparse_infill_density", 0.0, 100.0)?.round() as u64),
+            top: shells("top_shell_layers", "top_shell_thickness")?,
+            bottom: shells("bottom_shell_layers", "bottom_shell_thickness")?,
+        };
+
+        let push = c.within("default_acceleration", 0.0, 100000.0)?;
+        // 0 stands for the default.
+        let pace = |speed: &str, whole: f64, name: &str, base: f64| -> Result<Pace, String> {
+            let v = c.part(speed, whole)?;
+            if !(v >= 1.0 && v <= 2000.0) {
+                return Err(format!("{} = {} is not a speed", speed, c.first(speed)));
+            }
+            let a = if c.first(name).is_empty() { 0.0 } else { c.part(name, base)? };
+            Ok(Pace { speed: v, push: if a > 0.0 { a } else { push } })
+        };
+        let outer = pace("outer_wall_speed", 0.0, "outer_wall_acceleration", push)?;
+        let travel = pace("travel_speed", 0.0, "travel_acceleration", push)?;
+        let mut first_travel = travel;
+        if !c.first("initial_layer_travel_speed").is_empty() {
+            first_travel = pace("initial_layer_travel_speed", travel.speed, "initial_layer_travel_acceleration", travel.push)?;
+        }
+
+        let filament = c.within("filament_diameter", 1.0, 4.0)? * 500.0;
+        let melt = c.within("filament_max_volumetric_speed", 0.0, 1000.0)?;
+        // In hundredths of a micrometre.
+        let length = |name: &str, most: f64| -> Result<u64, String> { Ok((c.or(name, 0.0, most, 0.0)? * 100000.0).round() as u64) };
+        let retract_speed = c.within("retraction_speed", 1.0, 300.0)?;
+        let return_speed = c.or("deretraction_speed", 0.0, 300.0, 0.0)?;
+        let lift_speed = c.or("travel_speed_z", 0.0, 1000.0, 0.0)?;
+        let lift_limit = c.or("machine_max_speed_z", 0.1, 1000.0, 10.0)?;
+        let bed_name = match c.first("curr_bed_type") {
+            "Cool Plate" | "PLA Plate" => "cool_plate_temp",
+            "Engineering Plate" => "eng_plate_temp",
+            "High Temp Plate" | "Smooth PEI Plate" | "" => "hot_plate_temp",
+            "Textured PEI Plate" => "textured_plate_temp",
+            "Textured Cool Plate" => "textured_cool_plate_temp",
+            "Cool Plate (SuperTack)" | "Supertack Plate" => "supertack_plate_temp",
+            other => return Err(format!("curr_bed_type = {} is not known", other)),
+        };
+        let mut limits = String::new();
+        if c.on("emit_machine_limits_to_gcode") && flavor != "klipper" {
+            let v = |name: &str| c.within(name, 0.0, 1000000.0);
+            limits = format!(
+                "M201 X{} Y{} Z{} E{}\nM203 X{} Y{} Z{} E{}\nM204 P{} R{} T{}\nM205 X{} Y{} Z{} E{}\n",
+                v("machine_max_acceleration_x")?, v("machine_max_acceleration_y")?, v("machine_max_acceleration_z")?, v("machine_max_acceleration_e")?,
+                v("machine_max_speed_x")?, v("machine_max_speed_y")?, v("machine_max_speed_z")?, v("machine_max_speed_e")?,
+                v("machine_max_acceleration_extruding")?, v("machine_max_acceleration_retracting")?,
+                v(if flavor == "marlin2" { "machine_max_acceleration_travel" } else { "machine_max_acceleration_extruding" })?,
+                v("machine_max_jerk_x")?, v("machine_max_jerk_y")?, v("machine_max_jerk_z")?, v("machine_max_jerk_e")?
+            );
+        }
+        let mut advance = String::new();
+        if c.on("enable_pressure_advance") {
+            let k = c.within("pressure_advance", 0.0, 2.0)?;
+            advance = if flavor == "klipper" { format!("SET_PRESSURE_ADVANCE ADVANCE={}\n", k) } else { format!("M900 K{}\n", k) };
+        }
+        let plate = match c.area("printable_area")? {
+            Some(a) => a,
+            None => return Err("the settings have no printable_area".to_string()),
+        };
+        let mut start = c.text("machine_start_gcode");
+        start.push('\n');
+        start.push_str(&c.text("filament_start_gcode"));
+        let mut end = c.text("filament_end_gcode");
+        end.push('\n');
+        end.push_str(&c.text("machine_end_gcode"));
+        let mut change = c.text("before_layer_change_gcode");
+        change.push('\n');
+        change.push_str(&c.text("layer_change_gcode"));
+
+        Ok(Printer {
+            outer,
+            inner: pace("inner_wall_speed", 0.0, "inner_wall_acceleration", push)?,
+            sparse: pace("sparse_infill_speed", 0.0, "sparse_infill_acceleration", push)?,
+            solid: pace("internal_solid_infill_speed", 0.0, "internal_solid_infill_acceleration", push)?,
+            top: pace("top_surface_speed", 0.0, "top_surface_acceleration", push)?,
+            bridge: pace("bridge_speed", 0.0, "bridge_acceleration", outer.push)?,
+            first_wall: pace("initial_layer_speed", 0.0, "initial_layer_acceleration", push)?,
+            first_fill: pace("initial_layer_infill_speed", 0.0, "initial_layer_acceleration", push)?,
+            travel,
+            first_travel,
+            lift_speed: if lift_speed > 0.0 { lift_speed.min(lift_limit) } else { travel.speed.min(lift_limit) },
+            melt: if melt > 0.0 { melt } else { f64::MAX },
+            flow: c.or("filament_flow_ratio", 0.1, 3.0, 1.0)? * c.or("print_flow_ratio", 0.1, 3.0, 1.0)?,
+            filament: (filament * filament * std::f64::consts::PI).round() as u64,
+            density: c.or("filament_density", 0.0, 30.0, 0.0)?,
+            inner_first: match c.first("wall_sequence") {
+                "inner wall/outer wall" | "" => true,
+                "outer wall/inner wall" => false,
+                other => return Err(format!("wall_sequence = {} is not supported yet", other)),
+            },
+            seam_gap: if c.first("seam_gap").is_empty() { 0.0 } else { (c.part("seam_gap", nozzle_width)? * 1000.0).max(0.0).min(1000.0) },
+            retract: length("retraction_length", 20.0)?,
+            extra: length("retract_restart_extra", 5.0)?,
+            retract_speed,
+            return_speed: if return_speed > 0.0 { return_speed } else { retract_speed },
+            least_travel: c.or("retraction_minimum_travel", 0.0, 100.0, 0.0)? * 1000.0,
+            hop: um(c.or("z_hop", 0.0, 5.0, 0.0)?),
+            wipe: if c.on("wipe") { c.or("wipe_distance", 0.0, 50.0, 0.0)? * 1000.0 } else { 0.0 },
+            wipe_speed: if c.first("wipe_speed").is_empty() { travel.speed } else { c.part("wipe_speed", travel.speed)?.max(1.0).min(travel.speed) },
+            fan_low: c.within("fan_min_speed", 0.0, 100.0)?,
+            fan_high: c.within("fan_max_speed", 0.0, 100.0)?,
+            fan_bridge: if c.on("enable_overhang_bridge_fan") { Some(c.within("overhang_fan_speed", 0.0, 100.0)?) } else { None },
+            fan_first: c.or("first_x_layer_fan_speed", 0.0, 100.0, 0.0)?,
+            fan_from: c.or("close_fan_the_first_x_layers", 0.0, 100000.0, 0.0)?.round() as usize,
+            fan_full: c.or("full_fan_speed_layer", 0.0, 100000.0, 0.0)?.round() as usize,
+            fan_always: c.on("reduce_fan_stop_start_freq"),
+            short: c.within("slow_down_layer_time", 0.0, 10000.0)?,
+            long: c.within("fan_cooling_layer_time", 0.0, 10000.0)?,
+            slow_down: c.on("slow_down_for_layer_cooling"),
+            slowest: c.or("slow_down_min_speed", 0.0, 1000.0, 10.0)?.max(1.0),
+            nozzle: (
+                c.within("nozzle_temperature_initial_layer", 150.0, 350.0)?.round() as u64,
+                c.within("nozzle_temperature", 150.0, 350.0)?.round() as u64,
+            ),
+            bed: (
+                c.within(&format!("{}_initial_layer", bed_name), 0.0, 150.0)?.round() as u64,
+                c.within(bed_name, 0.0, 150.0)?.round() as u64,
+            ),
+            limits,
+            advance,
+            start,
+            end,
+            change,
+            plate,
+            exclude: c.area("bed_exclude_area")?,
+            tall: um(c.within("printable_height", 1.0, 100000.0)?),
+            ignored,
+            set,
+        })
+    }
+
+    fn pace(&self, feature: &str, first: bool) -> Pace {
+        match feature {
+            "Outer wall" | "Inner wall" if first => self.first_wall,
+            _ if first => self.first_fill,
+            "Outer wall" => self.outer,
+            "Inner wall" => self.inner,
+            "Sparse infill" => self.sparse,
+            "Top surface" => self.top,
+            "Bridge" => self.bridge,
+            _ => self.solid,
+        }
+    }
+
+    /// The fan on layer `k`, in percent, if the layer takes `time` seconds.
+    fn fan(&self, k: usize, time: f64) -> f64 {
+        if k < self.fan_from {
+            return self.fan_first;
+        }
+        let speed = if time < self.short {
+            self.fan_high
+        } else if time < self.long {
+            self.fan_low + (self.fan_high - self.fan_low) * (self.long - time) / (self.long - self.short)
+        } else if self.fan_always {
+            self.fan_low
+        } else {
+            0.0
+        };
+        self.ramp(k, speed)
+    }
+
+    /// The fan gets to its full speed over the first layers.
+    fn ramp(&self, k: usize, speed: f64) -> f64 {
+        if k + 1 < self.fan_full && self.fan_full > self.fan_from {
+            speed * (k + 1 - self.fan_from.min(k)) as f64 / (self.fan_full - self.fan_from) as f64
+        } else {
+            speed
+        }
+    }
+}
+
+enum Step {
+    Text(String),
+    /// A command without its speed, its seconds at 1 mm/s, the speed, and whether cooling may slow it down.
+    Move(String, f64, f64, bool),
+    /// Whether the fan is for a bridge.
+    Fan(bool),
+}
+
+/// Where the nozzle is, and what it did on this layer.
+struct Pen<'a> {
+    p: &'a Printer,
+    low: [i64; 2],
+    at: Option<Point>,
+    z: u64,
+    top: u64,
+    back: bool,
+    first: bool,
+    push: f64,
+    /// The way to wipe from where the nozzle is.
+    way: Vec<Point>,
+    steps: Vec<Step>,
+    /// All the filament so far, in hundredths of a micrometre.
+    used: u64,
+}
+
+fn far(a: Point, b: Point) -> f64 {
+    let (x, y) = ((a.0 - b.0) as f64, (a.1 - b.1) as f64);
+    (x * x + y * y).sqrt()
+}
+
+/// The point `d` from `a` on the way to `b`.
+fn along(a: Point, b: Point, d: f64) -> Point {
+    let t = d / far(a, b).max(1.0);
+    (a.0 + ((b.0 - a.0) as f64 * t).round() as i64, a.1 + ((b.1 - a.1) as f64 * t).round() as i64)
+}
+
+/// Filament in millimetres.
+fn feed(e: u64) -> String {
+    format!("{}.{:05}", e / 100000, e % 100000)
+}
+
+impl<'a> Pen<'a> {
+    fn xy(&self, p: Point) -> String {
+        format!("X{} Y{}", mm(p.0 + self.low[0]), mm(p.1 + self.low[1]))
+    }
+
+    fn accelerate(&mut self, push: f64) {
+        if push > 0.0 && push != self.push {
+            self.push = push;
+            self.steps.push(Step::Text(format!("M204 S{}\n", push.round() as u64)));
+        }
+    }
+
+    /// Pulls the filament back, over the end of the last line if it is to be wiped.
+    fn pull(&mut self) {
+        let p = self.p;
+        if self.back || p.retract == 0 {
+            return;
+        }
+        self.back = true;
+        let mut way: Vec<(Point, f64)> = Vec::new();
+        let mut total = 0.0;
+        if let Some(mut from) = self.at {
+            for &to in &self.way {
+                let d = far(from, to);
+                if d == 0.0 {
+                    continue;
+                }
+                let left = p.wipe - total;
+                if left < 1.0 {
+                    break;
+                }
+                let to = if d > left { along(from, to, left) } else { to };
+                total += d.min(left);
+                way.push((to, total));
+                from = to;
+            }
+        }
+        self.way.clear();
+        // Too short a way would only shake the nozzle.
+        if total < 200.0 {
+            self.steps.push(Step::Move(format!("G1 E-{}", feed(p.retract)), p.retract as f64 / 1.0e5, p.retract_speed, false));
+            return;
+        }
+        // The filament must not move faster than in a plain retraction.
+        let speed = p.wipe_speed.min(total / 1000.0 * p.retract_speed / (p.retract as f64 / 1.0e5));
+        self.steps.push(Step::Text("; WIPE_START\n".to_string()));
+        let (mut done, mut pulled) = (0.0, 0);
+        for (i, &(to, d)) in way.iter().enumerate() {
+            let e = if i + 1 == way.len() { p.retract } else { ((p.retract as f64 * d / total) as u64).max(pulled).min(p.retract) };
+            self.steps.push(Step::Move(format!("G1 {} E-{}", self.xy(to), feed(e - pulled)), (d - done) / 1000.0, speed, false));
+            done = d;
+            pulled = e;
+            self.at = Some(to);
+        }
+        self.steps.push(Step::Text("; WIPE_END\n".to_string()));
+    }
+
+    fn lift(&mut self, z: u64) {
+        if z != self.z {
+            let d = if z > self.z { z - self.z } else { self.z - z };
+            // From an unknown place the time is a guess, here and in `travel`.
+            let d = if self.at.is_some() { d } else { 0 };
+            self.steps.push(Step::Move(format!("G1 Z{}", mm(z as i64)), d as f64 / 1000.0, self.p.lift_speed, false));
+            self.z = z;
+        }
+    }
+
+    /// Moves without printing. `inside` tells that the way stays in the infill, where drops do no harm.
+    fn travel(&mut self, to: Point, inside: bool) {
+        let p = self.p;
+        let d = match self.at {
+            Some(a) => far(a, to),
+            None => f64::MAX,
+        };
+        let pull = self.z != self.top || !(d < p.least_travel || inside);
+        if d == 0.0 && !pull && !self.back {
+            return;
+        }
+        let pace = if self.first { p.first_travel } else { p.travel };
+        if pull {
+            self.pull();
+            self.lift(self.z.max((self.top + p.hop).min(p.tall)));
+        }
+        self.accelerate(pace.push);
+        let from = self.at.map(|a| far(a, to)).unwrap_or(0.0);
+        self.steps.push(Step::Move(format!("G1 {}", self.xy(to)), from / 1000.0, pace.speed, false));
+        self.at = Some(to);
+        self.way.clear();
+        self.lift(self.top);
+        if self.back {
+            self.back = false;
+            let e = p.retract + p.extra;
+            self.steps.push(Step::Move(format!("G1 E{}", feed(e)), e as f64 / 1.0e5, p.return_speed, false));
+        }
+    }
+
+    /// Prints a line `width` wide and `height` high through `points`.
+    fn draw(&mut self, points: &[Point], feature: &str, width: u64, height: u64) -> Result<(), String> {
+        let p = self.p;
+        let cross = (plastic(width, height) as f64 * p.flow).round() as u64;
+        let mut lens = Vec::with_capacity(points.len());
+        for i in 1..points.len() {
+            let (a, b) = (points[i - 1], points[i]);
+            let low = a.0.min(a.1).min(b.0).min(b.1);
+            let high = a.0.max(a.1).max(b.0).max(b.1);
+            if low < 0 || high as u64 >= LIMIT {
+                return Err("a move leaves the range".to_string());
+            }
+            lens.push(slicing::distance(a.0 as u64, a.1 as u64, b.0 as u64, b.1 as u64));
+        }
+        if p.filament == 0 || !slicing::fits(0, &lens, cross) {
+            return Err("the extrusion does not fit in 64 bits".to_string());
+        }
+        let es = slicing::extrusions(0, &lens, cross, p.filament);
+        let pace = p.pace(feature, self.first);
+        // No faster than the plastic melts.
+        let speed = pace.speed.min(p.melt / (spacing(width, height) * height as f64 * p.flow / 1.0e6));
+        self.accelerate(pace.push);
+        let mut before = 0;
+        for i in 0..es.len() {
+            let to = points[i + 1];
+            self.steps.push(Step::Move(format!("G1 {} E{}", self.xy(to), feed(es[i] - before)), far(points[i], to) / 1000.0, speed, true));
+            before = es[i];
+        }
+        self.used += before;
+        self.at = Some(points[points.len() - 1]);
+        Ok(())
+    }
+
+    /// Prints the lines of a feature, each time the nearest one.
+    fn lines(&mut self, now: &Drawing, feature: &str, paths: &[Vec<Point>], closed: bool, width: u64, height: u64) -> Result<(), String> {
+        let mut left: Vec<usize> = (0..paths.len()).filter(|&i| paths[i].len() > 1).collect();
+        if left.is_empty() {
+            return Ok(());
+        }
+        self.steps.push(Step::Text(format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(width as i64))));
+        let bridge = feature == "Bridge" && self.p.fan_bridge.is_some();
+        if bridge {
+            self.steps.push(Step::Fan(true));
+        }
+        let hidden = feature == "Sparse infill" || feature == "Internal solid infill";
+        // The visible seam is always at the back, the others are where the nozzle is.
+        let back = feature == "Outer wall";
+        let mut seams: Vec<usize> = Vec::new();
+        for p in paths {
+            let mut s = 0;
+            for i in 0..p.len() {
+                if back && (p[i].1, p[i].0) > (p[s].1, p[s].0) {
+                    s = i;
+                }
+            }
+            seams.push(s);
+        }
+        while !left.is_empty() {
+            let (mut best, mut start, mut least) = (0, 0, f64::MAX);
+            if let Some(at) = self.at {
+                // Looking at every line for each one would take too long on a full plate.
+                for n in 0..left.len().min(2000) {
+                    let i = left[n];
+                    let p = &paths[i];
+                    if closed && !back {
+                        for s in 0..p.len() {
+                            let d = far(at, p[s]);
+                            if d < least {
+                                (best, start, least) = (n, s, d);
+                            }
+                        }
+                    } else {
+                        for s in if closed { [seams[i], seams[i]] } else { [0, p.len() - 1] } {
+                            let d = far(at, p[s]);
+                            if d < least {
+                                (best, start, least) = (n, s, d);
+                            }
+                        }
+                    }
+                }
+            } else {
+                start = seams[left[0]];
+            }
+            // The order of the others stays, because neighbours are next to each other in it.
+            let p = &paths[left.remove(best)];
+            let mut points: Vec<Point> = Vec::with_capacity(p.len() + 1);
+            if closed {
+                for i in 0..p.len() + 1 {
+                    points.push(p[(start + i) % p.len()]);
+                }
+                // The end stops short of the start, where there is plastic already.
+                let mut gap = self.p.seam_gap;
+                while gap >= 1.0 && points.len() > 2 {
+                    let n = points.len();
+                    let d = far(points[n - 2], points[n - 1]);
+                    if d > gap {
+                        points[n - 1] = along(points[n - 1], points[n - 2], gap);
+                        break;
+                    }
+                    points.pop();
+                    gap -= d;
+                }
+            } else {
+                points.extend(p.iter().copied());
+                if start > 0 {
+                    points.reverse();
+                }
+            }
+            let inside = match self.at {
+                Some(at) if hidden && !self.back => clear(at, points[0], now),
+                _ => false,
+            };
+            self.travel(points[0], inside);
+            self.draw(&points, feature, width, height)?;
+            self.way = if closed { points } else { points.into_iter().rev().collect() };
+        }
+        if bridge {
+            self.steps.push(Step::Fan(false));
+        }
+        Ok(())
+    }
+}
+
+/// Whether the way from `a` to `b` meets no wall.
+fn clear(a: Point, b: Point, now: &Drawing) -> bool {
+    let side = |p: Point, q: Point, r: Point| ((q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)).signum();
+    let (low, high) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
+    for ring in now.outer.iter().chain(now.inner.iter()) {
+        let mut p = ring[ring.len() - 1];
+        for &q in ring {
+            let apart = p.0.max(q.0) < low.0 || p.0.min(q.0) > high.0 || p.1.max(q.1) < low.1 || p.1.min(q.1) > high.1;
+            if !apart && side(a, b, p) * side(a, b, q) <= 0 && side(p, q, a) * side(p, q, b) <= 0 {
+                return false;
+            }
+            p = q;
+        }
+    }
+    true
+}
+
+/// The seconds of a layer whose lines go no faster than `cap`.
+fn seconds(steps: &[Step], cap: f64) -> f64 {
+    let mut total = 0.0;
+    for s in steps {
+        if let Step::Move(_, length, speed, slows) = s {
+            total += length / if *slows { speed.min(cap) } else { *speed };
+        }
+    }
+    total
+}
+
+pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
+    let set = &p.set;
+    let layers = survey(model, set)?;
+    let count = layers.of.len();
+    if count == 0 {
+        return Err("the model is lower than a layer".to_string());
+    }
+    if layers.open_chains > 0 {
+        return Err(format!("the mesh has holes on {} layers", layers.open_layers));
+    }
+    let (left, front) = (model.low[0], model.low[1]);
+    let (right, back) = (left + model.size[0] as i64, front + model.size[1] as i64);
+    let height = heights(count as u64 - 1, set).1;
+    if left < p.plate[0] || front < p.plate[1] || right > p.plate[2] || back > p.plate[3] || height > p.tall {
+        return Err("the model does not fit on the plate".to_string());
+    }
+    if let Some(e) = p.exclude {
+        if left < e[2] && right > e[0] && front < e[3] && back > e[1] {
+            return Err("the model is where the printer cannot print".to_string());
+        }
+    }
+
+    let total = ("total_layer_count", format!("{}", count));
+    let tall = ("max_layer_z", mm(height as i64));
+    let start = expand("the start G-code", &p.start, &[total.clone(), tall.clone()])?;
+    let end = expand("the end G-code", &p.end, &[total.clone(), tall.clone()])?;
+
+    let mut body = String::new();
+    // Heating is up to the start G-code if it does any of it.
+    if !["M104", "M109", "M140", "M190"].iter().any(|c| has(&start, c)) {
+        body.push_str(&format!("M140 S{}\nM190 S{}\nM104 S{}\nM109 S{}\n", p.bed.0, p.bed.0, p.nozzle.0, p.nozzle.0));
+    }
+    body.push_str(&start);
+    body.push_str("G90\nG21\nM83 ; use relative distances for extrusion\n");
+    body.push_str(&p.advance);
+    body.push_str("M106 S0\n");
+
+    let mut painter = Painter::new();
+    let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, way: Vec::new(), steps: Vec::new(), used: 0 };
+    let mut fan = 0;
+    for k in 0..count {
+        painter.draw(k, &layers, set)?;
+        let now = &painter.now;
+        let (h, top) = heights(k as u64, set);
+        let w = set.widths(k);
+        // What is left of the last layer: the filament is pulled back before the nozzle goes up.
+        pen.pull();
+        pen.first = k == 0;
+        pen.top = top;
+        let change = expand("the layer change G-code", &p.change, &[
+            total.clone(),
+            tall.clone(),
+            ("layer_num", format!("{}", k)),
+            ("layer_num+1", format!("{}", k + 1)),
+            ("layer_z", mm(top as i64)),
+        ])?;
+        pen.steps.push(Step::Text(format!("; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\n", mm(top as i64), mm(h as i64))));
+        pen.steps.push(Step::Fan(false));
+        if !change.trim().is_empty() {
+            // Moves and macros may leave the nozzle anywhere, other commands do not.
+            let moves = commands(&change).lines().any(|l| !l.is_empty() && !l.starts_with('M'));
+            pen.steps.push(Step::Text(change));
+            pen.steps.push(Step::Text("G90\nM83\n".to_string()));
+            pen.push = 0.0;
+            if moves {
+                pen.at = None;
+                pen.z = 0;
+                pen.way.clear();
+            }
+        }
+        if k == 1 && p.nozzle.0 != p.nozzle.1 {
+            pen.steps.push(Step::Text(format!("M104 S{}\n", p.nozzle.1)));
+        }
+        if k == 1 && p.bed.0 != p.bed.1 {
+            pen.steps.push(Step::Text(format!("M140 S{}\n", p.bed.1)));
+        }
+        let mut groups = [("Inner wall", &now.inner), ("Outer wall", &now.outer)];
+        if !p.inner_first {
+            groups.reverse();
+        }
+        for (feature, group) in groups {
+            pen.lines(now, feature, group, true, w.of(feature), h)?;
+        }
+        for (feature, paths) in &now.fill {
+            pen.lines(now, feature, paths, false, w.of(feature), h)?;
+        }
+
+        // A layer that would take too little time to cool gets slower lines, the fastest first.
+        let mut cap = f64::MAX;
+        if p.slow_down && seconds(&pen.steps, cap) < p.short {
+            let (mut slow, mut fast) = (p.slowest, 2000.0);
+            for _ in 0..40 {
+                let middle = (slow + fast) / 2.0;
+                if seconds(&pen.steps, middle) < p.short {
+                    fast = middle;
+                } else {
+                    slow = middle;
+                }
+            }
+            cap = slow;
+        }
+        let normal = p.fan(k, seconds(&pen.steps, cap));
+        let bridge = if k < p.fan_from { normal } else { p.ramp(k, p.fan_bridge.unwrap_or(0.0)).max(normal) };
+        let mut speed = 0;
+        for s in &pen.steps {
+            match s {
+                Step::Text(t) => {
+                    body.push_str(t);
+                    // A command of the printer's own may have its own speed.
+                    speed = 0;
+                }
+                Step::Fan(b) => {
+                    let v = ((if *b { bridge } else { normal }) * 2.55).round() as u64;
+                    if v != fan {
+                        fan = v;
+                        body.push_str(&format!("M106 S{}\n", v));
+                    }
+                }
+                Step::Move(t, _, v, slows) => {
+                    let f = ((if *slows { v.min(cap) } else { *v }) * 60.0).round() as u64;
+                    body.push_str(t);
+                    if f != speed {
+                        speed = f;
+                        body.push_str(&format!(" F{}", f));
+                    }
+                    body.push('\n');
+                }
+            }
+        }
+        pen.steps.clear();
+    }
+    pen.pull();
+    for s in &pen.steps {
+        match s {
+            Step::Text(t) => body.push_str(t),
+            Step::Move(t, _, v, _) => body.push_str(&format!("{} F{}\n", t, (v * 60.0).round() as u64)),
+            Step::Fan(_) => {}
+        }
+    }
+    body.push_str("M106 S0\n");
+    body.push_str(&end);
+    // Whatever the end G-code does, the heaters must be off after it.
+    body.push_str("M104 S0\nM140 S0\n");
+
+    let used = pen.used as f64 / 1.0e5;
+    let volume = used * p.filament as f64 / 1.0e9;
+    let mut out = String::new();
+    out.push_str("; HEADER_BLOCK_START\n; generated by slicenv-engine, not tried on a printer yet\n");
+    out.push_str(&format!("; total layer number: {}\n; filament_diameter: {}\n; max_z_height: {}\n; HEADER_BLOCK_END\n\n", count, ((p.filament as f64 / std::f64::consts::PI).sqrt() / 5.0).round() / 100.0, mm(height as i64)));
+    out.push_str("; EXECUTABLE_BLOCK_START\n");
+    out.push_str(&p.limits);
+    out.push_str(&body);
+    out.push_str("; EXECUTABLE_BLOCK_END\n\n");
+    out.push_str(&format!("; filament used [mm] = {:.2}\n; filament used [cm3] = {:.2}\n; filament used [g] = {:.2}\n", used, volume, volume * p.density));
+    crate::save(out_path, &out)?;
+    let mut ignored = String::new();
+    for name in &p.ignored {
+        if !ignored.is_empty() {
+            ignored.push(',');
+        }
+        ignored.push_str(&format!("\"{}\"", name));
+    }
+    println!("{{\"layers\":{},\"filament_mm\":{:.2},\"ignored\":[{}],\"triangles\":{}}}", count, used, ignored, model.tris.len());
+    Ok(())
+}
