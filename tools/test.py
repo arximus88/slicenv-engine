@@ -128,9 +128,9 @@ def test_slice_cools_small_layers():
     assert abs(min(l[5] for l in Print(sliced(stl(box(100, 100, 0, 104, 104, 4)))[1]).lines) - 20) < 0.02
     fast = Print(sliced(small, slow_down_for_layer_cooling="0")[1])
     assert fast.times[5] < 5
-    # Only the bridge gets the full fan.
+    # Only the bridge and the walls over nothing get the full fan.
     bridge = Print(sliced(table())[1])
-    assert {l[1] for l in bridge.lines if l[7] == 255} == {"Bridge"}
+    assert {l[1] for l in bridge.lines if l[7] == 255} == {"Bridge", "Outer wall", "Inner wall"} and {l[0] for l in bridge.lines if l[7] == 255} == {20}
 
 
 def test_slice_temperatures():
@@ -228,6 +228,78 @@ def test_slice_other_fans():
     assert fans(support_air_filtration="1", activate_air_filtration="1", during_print_exhaust_fan_speed="70", complete_print_exhaust_fan_speed="80") == ["M106 P3 S178", "M106 P3 S204"]
 
 
+def first_layer(p, feature):
+    return [l for l in p.lines if l[0] == 0 and l[1] == feature]
+
+
+def test_slice_skirt():
+    cube = stl(box(100, 100, 0, 120, 120, 2))
+    line = 0.5 - 0.2 * (1 - math.pi / 4)
+    p = Print(sliced(cube, skirt_loops="2", skirt_distance="3", skirt_height="2", skirt_speed="70")[1])
+    skirt = first_layer(p, "Skirt")
+    assert abs(min(l[2][0] for l in skirt) - (97 - 1.5 * line)) < 0.003 and p.lines[0][1] == "Skirt"
+    assert {l[0] for l in p.lines if l[1] == "Skirt"} == {0, 1} and {round(l[5]) for l in p.lines if l[1] == "Skirt" and l[0]} == {70}
+    # Corners are round: nothing is further away than the lines are.
+    away = lambda q: math.hypot(max(100 - q[0], q[0] - 120, 0), max(100 - q[1], q[1] - 120, 0))
+    assert all(3 + line / 2 - 0.05 < away(l[2]) < 3 + 1.5 * line + 0.003 for l in skirt)
+    # As many loops as the filament needs.
+    long = first_layer(Print(sliced(cube, skirt_loops="1", skirt_distance="3", min_skirt_length="20")[1]), "Skirt")
+    assert 20 < sum(l[4] for l in long) < 25
+    assert sliced(stl(box(1, 100, 0, 20, 120, 2)), skirt_loops="1", skirt_distance="3")[1] is None
+    assert sliced(stl(box(1, 100, 0, 20, 120, 2)))[1]
+
+
+def test_slice_brim():
+    # A frame with a hole.
+    frame = stl(box(100, 100, 0, 130, 130, 2) + box(108, 108, 0, 122, 122, 2, hole=True))
+    line = 0.5 - 0.2 * (1 - math.pi / 4)
+    for kind, outer, inner in (("outer_only", 1, 0), ("inner_only", 0, 1), ("outer_and_inner", 1, 1), ("no_brim", 0, 0)):
+        p = Print(sliced(frame, brim_type=kind, brim_width="3", brim_object_gap="0.1")[1])
+        xs = [l[2][0] for l in first_layer(p, "Brim")]
+        assert any(x < 100 for x in xs) == bool(outer) and any(108 < x < 122 for x in xs) == bool(inner), kind
+        if outer:
+            assert abs(max(x for x in xs if x < 100) - (99.9 - line / 2)) < 0.003 and abs(min(xs) - (99.9 - 5.5 * line)) < 0.003
+        assert not any(l[1] == "Brim" for l in p.lines if l[0])
+    # The skirt goes round the brim.
+    p = Print(sliced(frame, brim_type="outer_only", brim_width="3", skirt_loops="1", skirt_distance="2")[1])
+    assert abs(min(l[2][0] for l in first_layer(p, "Skirt")) - (100 - 6 * line - 2 - line / 2)) < 0.003
+
+
+HANG = dict(enable_overhang_speed="1", overhang_1_4_speed="0", overhang_2_4_speed="50", overhang_3_4_speed="30", overhang_4_4_speed="10",
+            overhang_fan_threshold="50%", slow_down_for_layer_cooling="0", filament_max_volumetric_speed="30")
+
+
+def test_slice_slows_down_on_overhangs():
+    # One side of a block leans out, the others are straight.
+    def lean(shift):
+        a, b = [(100, 100), (120, 100), (120, 120), (100, 120)], [(100, 100), (120 + shift * 20, 100), (120 + shift * 20, 120), (100, 120)]
+        v = [(*p, 0) for p in a] + [(*p, 4) for p in b]
+        return stl([tuple(v[i] for i in f) for f in FACES])
+    for shift, want, fan in ((0.05, 200, 0), (0.14, 150, 0), (0.238, 45, 1), (0.376, 18, 1), (0.5, 50, 1)):
+        p = Print(sliced(lean(shift), **HANG)[1])
+        for layer in (5, 12):
+            right = 120 + shift * (layer + 0.5) - 0.21
+            for l in p.lines:
+                if l[0] == layer and l[1] == "Outer wall" and math.dist(l[2], l[3]) > 1:
+                    if min(l[2][0], l[3][0]) > right - 0.01:
+                        assert abs(l[5] - want) < 1 and (l[7] == 255) == bool(fan), (shift, l)
+                    elif max(l[2][0], l[3][0]) < 110:
+                        assert l[5] == 200 and l[7] < 255, (shift, l)
+
+
+def test_slice_hanging_wall_only_where_it_hangs():
+    # The front of the upper block reaches over the lower one.
+    data = stl(box(100, 100, 0, 130, 120, 2) + box(100, 98, 2, 110, 120, 4))
+    p = Print(sliced(data, **HANG)[1])
+    slow = [l for l in p.lines if l[0] == 10 and l[1].endswith("wall") and l[5] < 100]
+    assert slow and all(max(l[2][1], l[3][1]) < 100.2 and l[5] < 51 and l[7] == 255 for l in slow) and sum(math.dist(l[2], l[3]) for l in slow if round(l[5]) == 50) > 20
+    assert not [l for l in p.lines if l[0] == 12 and l[1].endswith("wall") and l[5] < 100]
+    # A thin wall is drawn on its outline, but it does not hang.
+    thin = stl(box(100, 100, 0, 120, 100.3, 2) + box(110, 90, 1, 118, 95, 2))
+    p = Print(sliced(thin, **HANG)[1])
+    assert all(l[5] == 200 for l in p.lines if l[0] == 5 and l[1] == "Outer wall" and l[2][1] > 99)
+
+
 def test_slice_refuses_what_it_cannot_do():
     cube = stl(box(100, 100, 0, 120, 120, 2))
     for name, value in [("enable_support", "1"), ("spiral_mode", "1"), ("raft_layers", "2"), ("z_offset", "0.1"), ("gcode_flavor", "reprapfirmware"),
@@ -241,8 +313,8 @@ def test_slice_refuses_what_it_cannot_do():
     for data in (stl(box(-5, 0, 0, 15, 20, 2)), stl(box(250, 0, 0, 260, 20, 2)), stl(box(100, 100, 0, 120, 120, 2)[:-1]), stl(box(100, 100, 0, 120, 120, 0.05))):
         r, text = sliced(data)
         assert r.returncode == 1 and r.stderr.strip() and text is None, r
-    r, _ = sliced(cube, skirt_loops="2", brim_type="auto_brim")
-    assert json.loads(r.stdout)["ignored"] == ["skirt_loops", "brim_type"]
+    r, _ = sliced(cube, fuzzy_skin="all", brim_type="auto_brim")
+    assert json.loads(r.stdout)["ignored"] == ["fuzzy_skin", "brim_type"]
 
 
 def test_version():

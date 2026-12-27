@@ -1,0 +1,166 @@
+// Copyright 2026 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! What goes round a print, and how far a line hangs over the layer below it.
+
+use crate::contours::{self, Loop, Part, Point};
+
+fn side(a: Point, b: Point, c: Point) -> i64 {
+    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+}
+
+/// The smallest convex loop round `points`, counterclockwise.
+pub fn hull(mut points: Vec<Point>) -> Loop {
+    points.sort_unstable();
+    points.dedup();
+    let mut out: Loop = Vec::new();
+    // Along the bottom to the right, then along the top back.
+    for back in [false, true] {
+        let start = out.len();
+        for i in 0..points.len() {
+            let p = points[if back { points.len() - 1 - i } else { i }];
+            while out.len() > start + 1 && side(out[out.len() - 2], out[out.len() - 1], p) <= 0 {
+                out.pop();
+            }
+            out.push(p);
+        }
+        out.pop();
+    }
+    out
+}
+
+/// A convex loop moved outwards by `d`, with round corners.
+pub fn round(p: &[Point], d: f64) -> Loop {
+    let n = p.len();
+    let mut out: Loop = Vec::new();
+    for i in 0..n {
+        let (a, b, c) = (p[if i == 0 { n - 1 } else { i - 1 }], p[i], p[if i + 1 == n { 0 } else { i + 1 }]);
+        let from = ((b.1 - a.1) as f64).atan2((b.0 - a.0) as f64);
+        let mut turn = ((c.1 - b.1) as f64).atan2((c.0 - b.0) as f64) - from;
+        if turn < 0.0 {
+            turn += 2.0 * std::f64::consts::PI;
+        }
+        let steps = (turn / 0.3).ceil().max(1.0);
+        for k in 0..steps as usize + 1 {
+            let (sin, cos) = (from + turn * k as f64 / steps).sin_cos();
+            out.push((b.0 + (sin * d).round() as i64, b.1 - (cos * d).round() as i64));
+        }
+    }
+    out.dedup();
+    out
+}
+
+/// The loops of a brim. The first one is `gap` from the parts, each next one `line` further. In the holes
+/// of the parts they are only there if `inner` is set, and outside only if `outer` is.
+pub fn brim(parts: &[Part], gap: f64, line: f64, count: usize, outer: bool, inner: bool) -> Option<Vec<Loop>> {
+    let mut out = Vec::new();
+    // Without their holes nothing is drawn in them.
+    let solid: Vec<Part> = if inner { parts.to_vec() } else { parts.iter().map(|p| vec![p[0].clone()]).collect() };
+    for i in 0..count {
+        for part in contours::outset(&solid, gap + line * (i as f64 + 0.5))? {
+            for (k, ring) in part.into_iter().enumerate() {
+                if if k == 0 { outer } else { true } {
+                    out.push(ring);
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The outline of a layer, sorted into squares to find what is near a point.
+pub struct Outline {
+    edges: Vec<(Point, Point)>,
+    low: Point,
+    size: i64,
+    columns: usize,
+    rows: usize,
+    squares: Vec<Vec<usize>>,
+    /// The edges that cross a row of squares.
+    lines: Vec<Vec<usize>>,
+}
+
+impl Outline {
+    /// `far` is the greatest distance that matters.
+    pub fn new(parts: &[Part], far: f64) -> Outline {
+        let mut edges = Vec::new();
+        let (mut low, mut high) = ((i64::MAX, i64::MAX), (i64::MIN, i64::MIN));
+        for p in parts.iter().flatten() {
+            for i in 0..p.len() {
+                let (a, b) = (p[i], p[if i + 1 == p.len() { 0 } else { i + 1 }]);
+                low = (low.0.min(a.0), low.1.min(a.1));
+                high = (high.0.max(a.0), high.1.max(a.1));
+                edges.push((a, b));
+            }
+        }
+        if edges.is_empty() {
+            low = (0, 0);
+            high = (0, 0);
+        }
+        // Not many more squares than edges.
+        let (wide, tall) = ((high.0 - low.0 + 1) as f64, (high.1 - low.1 + 1) as f64);
+        let size = far.max(500.0).max((wide * tall / (edges.len() as f64 * 4.0 + 1000.0)).sqrt()).max(wide.max(tall) / 2000.0).ceil() as i64;
+        let (columns, rows) = (((high.0 - low.0) / size + 1) as usize, ((high.1 - low.1) / size + 1) as usize);
+        let mut squares: Vec<Vec<usize>> = vec![Vec::new(); columns * rows];
+        let mut lines: Vec<Vec<usize>> = vec![Vec::new(); rows];
+        for (i, &(a, b)) in edges.iter().enumerate() {
+            let first = ((a.1.min(b.1) - low.1) / size) as usize;
+            let last = ((a.1.max(b.1) - low.1) / size) as usize;
+            for row in first..last + 1 {
+                lines[row].push(i);
+                // The part of the edge in this row, and a little more.
+                let (mut from, mut to) = (a.0.min(b.0), a.0.max(b.0));
+                if a.1 != b.1 && first != last {
+                    let y0 = (low.1 + row as i64 * size).max(a.1.min(b.1)) as f64;
+                    let y1 = (low.1 + (row as i64 + 1) * size).min(a.1.max(b.1)) as f64;
+                    let x = |y: f64| a.0 as f64 + (b.0 - a.0) as f64 * (y - a.1 as f64) / (b.1 - a.1) as f64;
+                    let (p, q) = (x(y0), x(y1));
+                    from = from.max(p.min(q).floor() as i64 - 1);
+                    to = to.min(p.max(q).ceil() as i64 + 1);
+                }
+                for column in ((from - low.0) / size) as usize..((to - low.0) / size) as usize + 1 {
+                    squares[row * columns + column].push(i);
+                }
+            }
+        }
+        Outline { edges, low, size, columns, rows, squares, lines }
+    }
+
+    /// How far `p` is outside the outline, or inside it if the number is negative. Beyond `far` it is only
+    /// at least that far.
+    pub fn outside(&self, p: Point, far: f64) -> f64 {
+        let (column, row) = ((p.0 - self.low.0).div_euclid(self.size), (p.1 - self.low.1).div_euclid(self.size));
+        let mut near = far;
+        for r in row - 1..row + 2 {
+            for c in column - 1..column + 2 {
+                if r < 0 || c < 0 || r >= self.rows as i64 || c >= self.columns as i64 {
+                    continue;
+                }
+                for &i in &self.squares[r as usize * self.columns + c as usize] {
+                    near = near.min(distance(p, self.edges[i]));
+                }
+            }
+        }
+        let mut turns = 0;
+        if row >= 0 && row < self.rows as i64 {
+            for &i in &self.lines[row as usize] {
+                let (a, b) = self.edges[i];
+                if a.1 <= p.1 && b.1 > p.1 && side(a, b, p) > 0 {
+                    turns += 1;
+                } else if b.1 <= p.1 && a.1 > p.1 && side(a, b, p) < 0 {
+                    turns -= 1;
+                }
+            }
+        }
+        if turns != 0 { -near } else { near }
+    }
+}
+
+fn distance(p: Point, (a, b): (Point, Point)) -> f64 {
+    let (x, y) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+    let (px, py) = ((p.0 - a.0) as f64, (p.1 - a.1) as f64);
+    let long = x * x + y * y;
+    let t = if long > 0.0 { ((px * x + py * y) / long).max(0.0).min(1.0) } else { 0.0 };
+    let (dx, dy) = (px - x * t, py - y * t);
+    (dx * dx + dy * dy).sqrt()
+}

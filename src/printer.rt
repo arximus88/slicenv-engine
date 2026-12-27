@@ -3,9 +3,10 @@
 
 //! G-code for a printer: temperatures, speeds, retraction and cooling around the lines of each layer.
 
-use crate::contours::Point;
+use crate::contours::{Loop, Point};
+use crate::edge::{self, Outline};
 use crate::template::{self, Names, Value};
-use crate::{heights, mm, plastic, spacing, survey, Drawing, Model, Painter, Settings, Widths, LIMIT};
+use crate::{edges, heights, mm, plastic, spacing, survey, Drawing, Model, Painter, Settings, Widths, LIMIT};
 
 /// Settings as OrcaSlicer writes them into its G-code: `; name = value`, where text has `\n` for a new line.
 struct Config {
@@ -150,6 +151,23 @@ struct Pace {
     push: f64,
 }
 
+struct Skirt {
+    loops: usize,
+    /// In micrometres, from what it goes round.
+    distance: f64,
+    layers: usize,
+    speed: f64,
+    /// The least filament in it, in micrometres.
+    least: f64,
+}
+
+struct Brim {
+    width: f64,
+    gap: f64,
+    outer: bool,
+    inner: bool,
+}
+
 pub struct Printer {
     config: Config,
     set: Settings,
@@ -161,6 +179,12 @@ pub struct Printer {
     bridge: Pace,
     first_wall: Pace,
     first_fill: Pace,
+    /// Speeds of a wall of which a quarter, a half, three quarters and all hang over the layer below. 0 is as usual.
+    hanging: Option<[f64; 4]>,
+    /// How much of a wall has to hang over for the fan of a bridge, from 0 to 1.
+    fan_hanging: f64,
+    skirt: Skirt,
+    brim: Option<Brim>,
     travel: Pace,
     first_travel: Pace,
     lift_speed: f64,
@@ -330,9 +354,9 @@ impl Printer {
         }
         let mut ignored = Vec::new();
         for (name, plain) in [
-            ("skirt_loops", "0"), ("brim_type", "no_brim"), ("ironing_type", "no ironing"), ("fuzzy_skin", "none"),
+            ("draft_shield", "disabled"), ("ironing_type", "no ironing"), ("fuzzy_skin", "none"),
             ("xy_contour_compensation", "0"), ("xy_hole_compensation", "0"), ("seam_slope_type", "none"),
-            ("slow_down_layers", "0"), ("enable_overhang_speed", "0"), ("wall_generator", "classic"),
+            ("slow_down_layers", "0"), ("wall_generator", "classic"),
             ("use_firmware_retraction", "0"), ("time_lapse_gcode", ""),
         ] {
             let v = c.first(name);
@@ -340,6 +364,21 @@ impl Printer {
                 ignored.push(name);
             }
         }
+
+        let brim = match c.first("brim_type") {
+            "" | "no_brim" => None,
+            "outer_only" | "inner_only" | "outer_and_inner" => Some(Brim {
+                width: c.within("brim_width", 0.0, 100.0)? * 1000.0,
+                gap: c.or("brim_object_gap", 0.0, 10.0, 0.0)? * 1000.0,
+                outer: c.first("brim_type") != "inner_only",
+                inner: c.first("brim_type") != "outer_only",
+            }),
+            _ => {
+                // Whether one is needed, or only at the corners, is not worked out yet.
+                ignored.push("brim_type");
+                None
+            }
+        };
 
         let nozzle_width = c.within("nozzle_diameter", 0.1, 2.0)?;
         let width = |name: &str| -> Result<u64, String> {
@@ -399,6 +438,19 @@ impl Printer {
             first_travel = pace("initial_layer_travel_speed", travel.speed, "initial_layer_travel_acceleration", travel.push)?;
         }
 
+        let mut hanging = None;
+        if c.on("enable_overhang_speed") {
+            let mut all = [0.0; 4];
+            for (i, name) in ["overhang_1_4_speed", "overhang_2_4_speed", "overhang_3_4_speed", "overhang_4_4_speed"].iter().enumerate() {
+                let v = if c.first(name).is_empty() { 0.0 } else { c.part(name, outer.speed)? };
+                if !(v == 0.0 || v >= 1.0 && v <= 2000.0) {
+                    return Err(format!("{} = {} is not a speed", name, c.first(name)));
+                }
+                all[i] = v;
+            }
+            hanging = Some(all);
+        }
+
         let filament = c.within("filament_diameter", 1.0, 4.0)? * 500.0;
         let melt = c.within("filament_max_volumetric_speed", 0.0, 1000.0)?;
         // In hundredths of a micrometre.
@@ -456,6 +508,16 @@ impl Printer {
             bridge: pace("bridge_speed", 0.0, "bridge_acceleration", outer.push)?,
             first_wall: pace("initial_layer_speed", 0.0, "initial_layer_acceleration", push)?,
             first_fill: pace("initial_layer_infill_speed", 0.0, "initial_layer_acceleration", push)?,
+            hanging,
+            fan_hanging: c.or("overhang_fan_threshold", 0.0, 100.0, 100.0)? / 100.0,
+            skirt: Skirt {
+                loops: c.or("skirt_loops", 0.0, 100.0, 0.0)?.round() as usize,
+                distance: c.or("skirt_distance", 0.0, 1000.0, 0.0)? * 1000.0,
+                layers: c.or("skirt_height", 0.0, 100000.0, 1.0)?.round() as usize,
+                speed: c.or("skirt_speed", 0.0, 2000.0, 0.0)?,
+                least: c.or("min_skirt_length", 0.0, 100000.0, 0.0)? * 1000.0,
+            },
+            brim,
             travel,
             first_travel,
             lift_speed: if lift_speed > 0.0 { lift_speed.min(lift_limit) } else { travel.speed.min(lift_limit) },
@@ -531,15 +593,33 @@ impl Printer {
 
     fn pace(&self, feature: &str, first: bool) -> Pace {
         match feature {
-            "Outer wall" | "Inner wall" if first => self.first_wall,
+            "Outer wall" | "Inner wall" | "Skirt" | "Brim" if first => self.first_wall,
             _ if first => self.first_fill,
             "Outer wall" => self.outer,
             "Inner wall" => self.inner,
             "Sparse infill" => self.sparse,
             "Top surface" => self.top,
             "Bridge" => self.bridge,
+            "Skirt" => Pace { speed: if self.skirt.speed > 0.0 { self.skirt.speed } else { self.outer.speed }, push: self.solid.push },
             _ => self.solid,
         }
+    }
+
+    /// The speed of a wall whose usual speed is `usual`, if a part of it from 0 to 1 hangs over.
+    fn hang(&self, usual: f64, part: f64) -> f64 {
+        let all = match self.hanging {
+            Some(a) => a,
+            None => return usual,
+        };
+        if part >= 1.0 {
+            // There is nothing under it at all.
+            return self.bridge.speed.min(usual);
+        }
+        // Between two of the speeds it goes over from one to the other.
+        let at = |i: usize| if i == 0 || all[i - 1] == 0.0 { usual } else { all[i - 1] };
+        let step = (part.max(0.0) * 4.0).min(3.999);
+        let i = step as usize;
+        (at(i) + (at(i + 1) - at(i)) * (step - i as f64)).min(usual)
     }
 
     /// The fan on layer `k`, in percent, if the layer takes `time` seconds.
@@ -714,19 +794,63 @@ impl<'a> Pen<'a> {
         }
     }
 
-    /// Prints a line `width` wide and `height` high through `points`.
-    fn draw(&mut self, points: &[Point], feature: &str, width: u64, height: u64) -> Result<(), String> {
+    /// Cuts a wall `width` wide where it hangs over the layer below more or less than before. `below` has the
+    /// outlines of this layer and of the last one. Gives the speed of each
+    /// piece and whether it needs the fan of a bridge.
+    fn cut(&self, points: Vec<Point>, feature: &str, width: u64, below: Option<&(Outline, Outline)>) -> (Vec<Point>, Vec<(f64, bool)>) {
+        let usual = self.p.pace(feature, self.first).speed;
+        let (own, below) = match below {
+            Some((o, b)) if self.p.hanging.is_some() || self.p.fan_bridge.is_some() => (o, b),
+            _ => {
+                let paces = vec![(usual, false); points.len() - 1];
+                return (points, paces);
+            }
+        };
+        let width = width as f64;
+        let mut out = vec![points[0]];
+        let mut paces: Vec<(f64, bool)> = Vec::new();
+        for i in 1..points.len() {
+            let (a, b) = (points[i - 1], points[i]);
+            let count = (far(a, b) / 500.0).ceil().max(1.0);
+            let place = |t: f64| (a.0 + ((b.0 - a.0) as f64 * t).round() as i64, a.1 + ((b.1 - a.1) as f64 * t).round() as i64);
+            let mut last: Option<(f64, bool)> = None;
+            for k in 0..count as usize {
+                let middle = place((k as f64 + 0.5) / count);
+                // A line keeps half its width from the outline. In a thin place it is on the outline, and what
+                // is outside hangs over no more than on the layer below.
+                let at = own.outside(middle, 2.0 * width).max(-width / 2.0);
+                let hangs = (below.outside(middle, 2.0 * width) - at) / width;
+                let pace = (self.p.hang(usual, hangs).round().max(1.0), self.p.fan_bridge.is_some() && hangs >= self.p.fan_hanging.max(0.05));
+                match last {
+                    // Small changes are not worth another command.
+                    Some(l) if l.1 == pace.1 && (l.0 - pace.0).abs() <= 0.05 * l.0 => {}
+                    Some(l) => {
+                        out.push(place(k as f64 / count));
+                        paces.push(l);
+                        last = Some(pace);
+                    }
+                    None => last = Some(pace),
+                }
+            }
+            out.push(b);
+            paces.push(last.unwrap_or((usual, false)));
+        }
+        (out, paces)
+    }
+
+    /// Prints a line `width` wide and `height` high through `points`, with a speed for each piece.
+    fn draw(&mut self, points: &[Point], paces: &[(f64, bool)], feature: &str, width: u64, height: u64) -> Result<(), String> {
         let p = self.p;
         let cross = (plastic(width, height) as f64 * p.flow).round() as u64;
         let mut lens = Vec::with_capacity(points.len());
         for i in 1..points.len() {
             let (a, b) = (points[i - 1], points[i]);
-            let low = a.0.min(a.1).min(b.0).min(b.1);
-            let high = a.0.max(a.1).max(b.0).max(b.1);
-            if low < 0 || high as u64 >= LIMIT {
+            // Only the difference counts, and a skirt may be left of the model.
+            let (x, y) = (a.0.abs_diff(b.0), a.1.abs_diff(b.1));
+            if x >= LIMIT || y >= LIMIT {
                 return Err("a move leaves the range".to_string());
             }
-            lens.push(slicing::distance(a.0 as u64, a.1 as u64, b.0 as u64, b.1 as u64));
+            lens.push(slicing::distance(0, 0, x, y));
         }
         if p.filament == 0 || !slicing::fits(0, &lens, cross) {
             return Err("the extrusion does not fit in 64 bits".to_string());
@@ -734,13 +858,22 @@ impl<'a> Pen<'a> {
         let es = slicing::extrusions(0, &lens, cross, p.filament);
         let pace = p.pace(feature, self.first);
         // No faster than the plastic melts.
-        let speed = pace.speed.min(p.melt / (spacing(width, height) * height as f64 * p.flow / 1.0e6));
+        let most = p.melt / (spacing(width, height) * height as f64 * p.flow / 1.0e6);
         self.accelerate(pace.push);
         let mut before = 0;
+        let mut blown = false;
         for i in 0..es.len() {
+            let (speed, blow) = (paces[i].0.min(most), paces[i].1);
+            if blow != blown {
+                blown = blow;
+                self.steps.push(Step::Fan(blow));
+            }
             let to = points[i + 1];
             self.steps.push(Step::Move(format!("G1 {} E{}", self.xy(to), feed(es[i] - before)), far(points[i], to) / 1000.0, speed, true));
             before = es[i];
+        }
+        if blown {
+            self.steps.push(Step::Fan(false));
         }
         self.used += before;
         self.at = Some(points[points.len() - 1]);
@@ -748,7 +881,7 @@ impl<'a> Pen<'a> {
     }
 
     /// Prints the lines of a feature, each time the nearest one.
-    fn lines(&mut self, now: &Drawing, feature: &str, paths: &[Vec<Point>], closed: bool, width: u64, height: u64) -> Result<(), String> {
+    fn lines(&mut self, now: &Drawing, feature: &str, paths: &[Vec<Point>], closed: bool, width: u64, height: u64, below: Option<&(Outline, Outline)>) -> Result<(), String> {
         let mut left: Vec<usize> = (0..paths.len()).filter(|&i| paths[i].len() > 1).collect();
         if left.is_empty() {
             return Ok(());
@@ -829,7 +962,8 @@ impl<'a> Pen<'a> {
             };
             self.travel(points[0], inside);
             started = true;
-            self.draw(&points, feature, width, height)?;
+            let (points, paces) = self.cut(points, feature, width, below);
+            self.draw(&points, &paces, feature, width, height)?;
             self.way = if closed { points } else { points.into_iter().rev().collect() };
         }
         if bridge {
@@ -870,6 +1004,18 @@ fn seconds(steps: &[Step], cap: f64) -> f64 {
     total
 }
 
+/// Proves that the loops round the parts do not cross.
+fn apart(brim: &[Loop], skirt: &[Loop]) -> Result<(), String> {
+    let all = |loops: &[Loop], low: i64| -> Vec<Loop> { loops.iter().map(|l| l.iter().map(|p| (p.0 - low, p.1 - low)).collect()).collect() };
+    // They may go below 0, where the check cannot follow.
+    let low = brim.iter().chain(skirt.iter()).flatten().map(|p| p.0.min(p.1)).min().unwrap_or(0);
+    if slicing::uncrossed(&edges(&Drawing { outer: all(brim, low), inner: all(skirt, low), fill: Vec::new() })) {
+        Ok(())
+    } else {
+        Err("the lines of the skirt or the brim cross".to_string())
+    }
+}
+
 pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let set = &p.set;
     let layers = survey(model, set)?;
@@ -892,9 +1038,56 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         }
     }
 
+    let mut brim: Vec<Loop> = Vec::new();
+    let mut skirt: Vec<Loop> = Vec::new();
+    let round = set.first_widths.outer;
+    let line = spacing(round, set.first);
+    let ground = &layers.shapes[layers.of[0]];
+    // What the skirt goes round.
+    let mut all: Vec<Point> = ground.iter().flatten().flatten().copied().collect();
+    if let Some(b) = &p.brim {
+        // An even number of loops, as in OrcaSlicer.
+        let count = (b.width / line / 2.0) as usize * 2;
+        brim = match edge::brim(ground, b.gap, line, count, b.outer, b.inner) {
+            Some(loops) => loops,
+            None => return Err("the brim could not be drawn".to_string()),
+        };
+        all.extend(brim.iter().flatten().flat_map(|&(x, y)| {
+            let d = (line / 2.0) as i64;
+            [(x - d, y - d), (x + d, y - d), (x - d, y + d), (x + d, y + d)]
+        }));
+    }
+    let mut away = p.skirt.distance as i64;
+    if p.skirt.loops > 0 && p.skirt.layers > 0 && !all.is_empty() {
+        away = (line / 2.0) as i64;
+        let hull = edge::hull(all);
+        all = Vec::new();
+        let mut filament = 0.0;
+        while skirt.len() < p.skirt.loops || filament < p.skirt.least && skirt.len() < 1000 {
+            let ring = edge::round(&hull, p.skirt.distance + line * (skirt.len() as f64 + 0.5));
+            for i in 0..ring.len() {
+                filament += far(ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }]) * line * set.first as f64 * p.flow / p.filament as f64;
+            }
+            all.extend(ring.iter().copied());
+            skirt.push(ring);
+        }
+    }
+    if !brim.is_empty() || !skirt.is_empty() {
+        apart(&brim, &skirt)?;
+        for &(x, y) in &all {
+            let (x, y) = (x + left, y + front);
+            if x < p.plate[0] || y < p.plate[1] || x > p.plate[2] || y > p.plate[3] {
+                return Err("the skirt or the brim does not fit on the plate".to_string());
+            }
+            if let Some(e) = p.exclude {
+                if x > e[0] && x < e[2] && y > e[1] && y < e[3] {
+                    return Err("the skirt or the brim is where the printer cannot print".to_string());
+                }
+            }
+        }
+    }
     let mut first = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
-    let away = um(p.config.or("skirt_distance", 0.0, 1000.0, 0.0)?) as i64;
-    for &(x, y) in layers.shapes[layers.of[0]].iter().flatten().flatten() {
+    for &(x, y) in &all {
         let (x, y) = (x + left, y + front);
         first = [first[0].min(x - away), first[1].min(y - away), first[2].max(x + away), first[3].max(y + away)];
     }
@@ -935,6 +1128,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let mut painter = Painter::new();
     let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, way: Vec::new(), steps: Vec::new(), used: 0 };
     let mut fan = 0;
+    let mut before: Option<(usize, Outline)> = None;
     let mut side = 0;
     for k in 0..count {
         painter.draw(k, &layers, set)?;
@@ -975,16 +1169,37 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         if k == 1 && p.bed.0 != p.bed.1 {
             pen.steps.push(Step::Text(format!("M140 S{}\n", p.bed.1)));
         }
+        // Straight sides hang over nothing.
+        let below = if k > 0 && layers.like[k] != layers.like[k - 1] {
+            let far = w.outer.max(w.inner) as f64 * 2.0;
+            let outline = |k: usize| Outline::new(&layers.shapes[layers.of[k]], far);
+            let last = match before.take() {
+                Some((n, o)) if n == k - 1 => o,
+                _ => outline(k - 1),
+            };
+            Some((outline(k), last))
+        } else {
+            None
+        };
+        if k < p.skirt.layers {
+            pen.lines(now, "Skirt", &skirt, true, round, h, None)?;
+        }
+        if k == 0 {
+            pen.lines(now, "Brim", &brim, true, round, h, None)?;
+        }
         let mut groups = [("Inner wall", &now.inner), ("Outer wall", &now.outer)];
-        if !p.inner_first {
+        // From a brim the way goes inwards.
+        if !p.inner_first || k == 0 && !brim.is_empty() {
             groups.reverse();
         }
         for (feature, group) in groups {
-            pen.lines(now, feature, group, true, w.of(feature), h)?;
+            pen.lines(now, feature, group, true, w.of(feature), h, below.as_ref())?;
         }
         for (feature, paths) in &now.fill {
-            pen.lines(now, feature, paths, false, w.of(feature), h)?;
+            pen.lines(now, feature, paths, false, w.of(feature), h, None)?;
         }
+
+        before = below.map(|b| (k, b.0));
 
         // A layer that would take too little time to cool gets slower lines, the fastest first.
         let mut cap = f64::MAX;
