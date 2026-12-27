@@ -8,7 +8,7 @@ use crate::contours::{self, Part, Point};
 pub type Path = Vec<Point>;
 
 /// Sparse places smaller than this are filled solid, as in OrcaSlicer: 15 square millimetres.
-const SMALL: f64 = 15.0e6;
+pub const SMALL: f64 = 15.0e6;
 
 /// The places of one layer inside its walls.
 pub struct Places {
@@ -23,13 +23,13 @@ pub struct Places {
 
 /// Sorts out the places of `inner`, the layer without its walls. `near` are the outlines of the layers
 /// that have to cover a place for it to be sparse, `above` and `below` the next ones. `line` is the
-/// width of a line: what is thinner does not count.
-pub fn places(inner: &[Part], near: &[&[Part]], above: &[Part], below: &[Part], line: f64) -> Option<Places> {
+/// width of a line: what is thinner does not count. Sparse places under `small` are solid.
+pub fn places(inner: &[Part], near: &[&[Part]], above: &[Part], below: &[Part], line: f64, small: f64) -> Option<Places> {
     let half = line / 2.0;
     let open = contours::without(inner, &contours::covered(inner, near)?)?;
     let covered = contours::without(inner, &contours::opened(&open, half)?)?;
     let mut sparse = contours::opened(&covered, half)?;
-    sparse.retain(|p| contours::area(p) >= SMALL);
+    sparse.retain(|p| contours::area(p) >= small);
     let solid = contours::without(inner, &sparse)?;
     if solid.is_empty() {
         return Some(Places { top: Vec::new(), bottom: Vec::new(), solid, sparse });
@@ -107,7 +107,7 @@ fn lines(part: &Part, step: f64, shortest: f64, turned: bool, joined: bool, out:
     for line in low..high + 1 {
         let u = (line as f64 * apart).round() as i64;
         let mut best = u;
-        for move_by in 0..60 {
+        for move_by in 0..((apart / 2.0) as i64).min(60) {
             let v = if move_by % 2 == 0 { u + move_by / 2 } else { u - (move_by + 1) / 2 };
             let near = corners.partition_point(|&c| c < v - 3);
             if near == corners.len() || corners[near] > v + 3 {

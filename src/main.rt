@@ -188,6 +188,15 @@ fn simplify(p: &[(u64, u64)], tol: f64) -> Poly {
             _ => out.push(q),
         }
     }
+    while out.len() > 1 {
+        let (fx, fy) = out[0];
+        let (lx, ly) = out[out.len() - 1];
+        if (fx - lx) * (fx - lx) + (fy - ly) * (fy - ly) < tol * tol {
+            out.pop();
+        } else {
+            break;
+        }
+    }
     // From the last point kept, go on for as long as one line passes within `tol / 4` of all the points
     // in between: each point narrows the directions that such a line can take.
     if out.len() > 3 {
@@ -225,15 +234,6 @@ fn simplify(p: &[(u64, u64)], tol: f64) -> Poly {
             }
         }
         out = kept;
-    }
-    while out.len() > 1 {
-        let (fx, fy) = out[0];
-        let (lx, ly) = out[out.len() - 1];
-        if (fx - lx) * (fx - lx) + (fy - ly) * (fy - ly) < tol * tol {
-            out.pop();
-        } else {
-            break;
-        }
     }
     out
 }
@@ -287,6 +287,14 @@ struct Drawing {
     fill: Vec<(&'static str, Vec<Path>)>,
 }
 
+struct Filled {
+    /// The height and the shapes that the infill depends on.
+    key: Vec<usize>,
+    /// The shape and the height of the walls that it was checked with.
+    shape: (usize, u64),
+    fill: Vec<(&'static str, Vec<Path>)>,
+}
+
 /// The walls of a layer `height` high.
 fn walls(parts: &[Part], set: &Settings, height: u64) -> Option<Drawing> {
     let (width, inner_width) = (set.width as f64, set.inner() as f64);
@@ -317,13 +325,13 @@ fn within(parts: &[Part], set: &Settings, height: u64) -> Option<Vec<Part>> {
     let walls = if set.walls < 2 { (set.width as f64 + spacing(set.width, height)) / 2.0 } else { set.width as f64 + set.inner() as f64 / 2.0 + line * (set.walls as f64 - 1.5) };
     let mut out = Vec::new();
     for part in parts {
-        out.append(&mut contours::inset(part, walls - 0.15 * line)?);
+        out.append(&mut contours::inset(part, (walls - 0.15 * line).max(walls / 2.0))?);
     }
     Some(out)
 }
 
 /// The infill of layer `k`, `height` high. `shapes[of[k]]` are its parts.
-fn fill(k: usize, height: u64, density: u64, shapes: &[Vec<Part>], of: &[usize], set: &Settings) -> Option<Vec<(&'static str, Vec<Path>)>> {
+fn fill(k: usize, height: u64, density: u64, shapes: &[Vec<Part>], of: &[usize], set: &Settings, joined: bool) -> Option<Vec<(&'static str, Vec<Path>)>> {
     let inner = within(&shapes[of[k]], set, height)?;
     if inner.is_empty() {
         return Some(Vec::new());
@@ -354,7 +362,7 @@ fn fill(k: usize, height: u64, density: u64, shapes: &[Vec<Part>], of: &[usize],
     }
     let line = spacing(set.inner(), height);
     let under = if k > 0 { layer(k - 1) } else { none };
-    let mut places = infill::places(&inner, &near, layer(k + 1), under, line)?;
+    let mut places = infill::places(&inner, &near, layer(k + 1), under, line, if density > 0 { infill::SMALL } else { 0.0 })?;
     if density == 100 {
         places.solid.append(&mut places.sparse);
         places.solid = contours::joined(&places.solid)?;
@@ -363,7 +371,7 @@ fn fill(k: usize, height: u64, density: u64, shapes: &[Vec<Part>], of: &[usize],
     let mut out = Vec::new();
     let bottom = if k > 0 { "Bridge" } else { "Bottom surface" };
     for (feature, parts) in [(bottom, &places.bottom), ("Internal solid infill", &places.solid), ("Top surface", &places.top)] {
-        out.push((feature, infill::hatch(parts, line, line / 2.0, line / 2.0, turned, true)?));
+        out.push((feature, infill::hatch(parts, line, line / 2.0, line / 2.0, turned, joined)?));
     }
     if density > 0 {
         out.push(("Sparse infill", infill::hatch(&places.sparse, line * 100.0 / density as f64, line / 2.0, line, turned, false)?));
@@ -419,23 +427,30 @@ fn alike(a: &[Part], b: &[Part]) -> bool {
 }
 
 fn same(p: &Part, q: &Part) -> bool {
-    p.len() == q.len() && p.iter().all(|l| q.iter().any(|m| follows(l, m) && follows(m, l)))
+    p.len() == q.len() && p.iter().all(|l| q.iter().any(|m| follows(l, m))) && q.iter().all(|m| p.iter().any(|l| follows(m, l)))
 }
 
-/// Whether each corner of `a` is next to `b`, in the same order round it.
+/// Whether two points can go round `a` and `b` and stay next to each other all the way.
 fn follows(a: &[Point], b: &[Point]) -> bool {
+    let far = 11.0;
+    let n = b.len();
     let mut edge = 0;
-    // One round from where the first corner is.
-    let mut end = b.len();
+    while !contours::beside(a[0], b[edge], b[(edge + 1) % n], far) {
+        edge += 1;
+        if edge == n {
+            return false;
+        }
+    }
+    let end = edge + n;
     for i in 0..a.len() {
-        while !contours::beside(a[i], b[edge % b.len()], b[(edge + 1) % b.len()], 11.0) {
+        let last = i + 1 == a.len();
+        let (from, to) = (a[i], a[if last { 0 } else { i + 1 }]);
+        // While the first point goes along this edge, the other one passes corners, which have to be next to it.
+        while if last { edge < end } else { !contours::beside(to, b[edge % n], b[(edge + 1) % n], far) } {
             edge += 1;
-            if edge > end {
+            if edge > end || !contours::beside(b[edge % n], from, to, far) {
                 return false;
             }
-        }
-        if i == 0 {
-            end = edge + b.len();
         }
     }
     true
@@ -546,37 +561,52 @@ fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> 
     let mut total_loops = 0;
     let mut drawn = (usize::MAX, 0);
     let mut walls_of = Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new() };
-    // The infill of the last even and of the last odd layer, and the layers that it depends on.
-    let mut filled: [(Vec<usize>, Vec<(&'static str, Vec<Path>)>); 2] = [(Vec::new(), Vec::new()), (Vec::new(), Vec::new())];
+    // Of the last even and of the last odd layer.
+    let mut filled = [Filled { key: Vec::new(), shape: drawn, fill: Vec::new() }, Filled { key: Vec::new(), shape: drawn, fill: Vec::new() }];
     for k in 0..of.len() {
         let (h, top) = heights(k as u64, set);
-        let mut fresh = false;
-        if drawn != (of[k], h) {
+        let shape = (of[k], h);
+        if drawn != shape {
             walls_of = match walls(&shapes[of[k]], set, h) {
                 Some(w) => w,
                 None => return Err(format!("the walls of layer {} could not be drawn", k + 1)),
             };
-            drawn = (of[k], h);
-            fresh = true;
+            drawn = shape;
         }
-        if let Some(density) = set.infill {
-            let mut key = vec![h as usize];
-            for i in 0..(set.top.max(1) + set.bottom.max(1)) as usize + 1 {
-                let at = k + i;
-                let first = set.bottom.max(1) as usize;
-                key.push(if at < first || at - first >= of.len() { usize::MAX } else { of_fill[at - first] });
+        let mut key = vec![h as usize];
+        if set.infill.is_some() {
+            let first = set.bottom.max(1) as usize;
+            for i in 0..first + set.top.max(1) as usize + 1 {
+                key.push(if k + i < first || k + i - first >= of.len() { usize::MAX } else { of_fill[k + i - first] });
             }
-            if filled[k % 2].0 != key {
-                match fill(k, h, density, &shapes, &of_fill, set) {
-                    Some(f) => filled[k % 2] = (key, f),
-                    None => return Err(format!("the infill of layer {} could not be drawn", k + 1)),
+        }
+        let old = &mut filled[k % 2];
+        let known = old.key == key;
+        if known && old.shape == shape {
+            // These walls and this infill have been checked together.
+            walls_of.fill = old.fill.clone();
+        } else {
+            walls_of.fill = if known { old.fill.clone() } else { Vec::new() };
+            let mut good = false;
+            // Lines on their own are the way out if rounding makes the ends that join them cross something.
+            for joined in [true, false] {
+                if let Some(density) = set.infill {
+                    if !known || !joined {
+                        walls_of.fill = match fill(k, h, density, &shapes, &of_fill, set, joined) {
+                            Some(f) => f,
+                            None => return Err(format!("the infill of layer {} could not be drawn", k + 1)),
+                        };
+                    }
                 }
-                fresh = true;
+                if slicing::uncrossed(&edges(&walls_of)) {
+                    good = true;
+                    break;
+                }
             }
-            walls_of.fill = filled[k % 2].1.clone();
-        }
-        if fresh && !slicing::uncrossed(&edges(&walls_of)) {
-            return Err(format!("the lines of layer {} cross", k + 1));
+            if !good {
+                return Err(format!("the lines of layer {} cross", k + 1));
+            }
+            *old = Filled { key, shape, fill: walls_of.fill.clone() };
         }
         out.push_str(&format!(
             "; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\nG0 Z{} F1200\n",
