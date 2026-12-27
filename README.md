@@ -48,7 +48,9 @@ A skirt goes round everything, and a brim outside, inside holes or both. A wall 
 
 The time comes from the speeds, accelerations and jerks of the printer. `M73` tells the printer how much is done and how many minutes are left. Without timelapse, the print itself takes as long as OrcaSlicer 2.5.0 says, give or take 3 %.
 
-Not there yet: a brim that decides by itself if it is needed (`auto_brim`), arcs and timelapse.
+With `auto_brim`, only things that are over 6 times as high as their foot is wide, or that stand on less than 50 mm², get a brim. This rule is ours, so its width is not the same as in OrcaSlicer.
+
+Not there yet: arcs and timelapse.
 
 ## Building
 
