@@ -20,6 +20,7 @@ mod contours;
 mod edge;
 mod infill;
 mod printer;
+mod support;
 mod template;
 
 use std::process::ExitCode;

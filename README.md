@@ -38,7 +38,7 @@ Still missing: filling of gaps narrower than a line.
 
 `slice` is an experiment. It writes a whole file for one filament: machine limits, temperatures, speed and acceleration of each feature, retraction with a wipe and a lift, the fan, and slower lines on layers that would not have time to cool.
 
-`FILE` has the settings under OrcaSlicer's names, one `name = value` on a line, as in the `CONFIG_BLOCK` of its G-code. A missing setting, a value out of range or a model that does not fit on the plate is an error. So are supports, vase mode, rafts, more than one nozzle and G-code flavours other than Marlin and Klipper. Settings that are left out without harm to the printer, such as ironing, are listed under `ignored` in the report.
+`FILE` has the settings under OrcaSlicer's names, one `name = value` on a line, as in the `CONFIG_BLOCK` of its G-code. A missing setting, a value out of range or a model that does not fit on the plate is an error. So are vase mode, rafts, more than one nozzle and G-code flavours other than Marlin and Klipper. Settings that are left out without harm to the printer, such as ironing, are listed under `ignored` in the report.
 
 The start, end and layer change G-code come from the settings too, with OrcaSlicer's placeholders: `[name]`, `{expression}` and `{if}` with `{elsif}`, `{else}` and `{endif}`. A name that the engine does not know is an error, so nothing unfinished gets to a printer. For nine Bambu Lab printers with one nozzle (the A2L is not supported yet) the result is the same as OrcaSlicer 2.5.0 writes, give or take 0.002 mm.
 
@@ -47,6 +47,8 @@ What the start G-code does not heat, the bed or the nozzle, is heated before it,
 A skirt goes round everything, and a brim outside, inside holes or both. A wall that hangs over the layer below slows down gradually between the `overhang_*_speed` settings, and gets the fan of a bridge from `overhang_fan_threshold` on; one with nothing under it goes as fast as a bridge.
 
 The time comes from the speeds, accelerations and jerks of the printer. `M73` tells the printer how much is done and how many minutes are left. Without timelapse, the print itself takes as long as OrcaSlicer 2.5.0 says, give or take 3 %.
+
+With `enable_support`, what hangs over further than `support_threshold_angle` allows gets an upright support, down to the plate or to the part: lines far apart, closer ones in the top layers, and gaps of whole layers above and below. Tree supports are drawn like that too, and `support_type` is then listed under `ignored`.
 
 With `auto_brim`, only things that are over 6 times as high as their foot is wide, or that stand on less than 50 mm², get a brim. This rule is ours, so its width is not the same as in OrcaSlicer.
 
