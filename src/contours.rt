@@ -622,6 +622,11 @@ pub fn inset(part: &Part, d: f64) -> Option<Vec<Part>> {
     Some(shrink(part, d)?.0)
 }
 
+/// `parts` and everything less than `d` from them.
+pub fn outset(parts: &[Part], d: f64) -> Option<Vec<Part>> {
+    Some(grow(parts, d)?.parts)
+}
+
 /// In square micrometres.
 pub fn area(part: &Part) -> f64 {
     let mut twice = 0.0;

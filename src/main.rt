@@ -16,6 +16,7 @@
 #![dialect(Rust)]
 
 mod contours;
+mod edge;
 mod infill;
 mod printer;
 mod template;
