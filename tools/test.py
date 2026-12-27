@@ -300,6 +300,14 @@ def test_slice_brim_only_where_it_is_needed():
     # Four thin legs under one table stand well.
     legs = [t for x in (100, 140) for y in (100, 140) for t in at(x, y, 4, 4, 30)]
     assert edge(legs + box(100, 100, 30, 144, 144, 33))[0] == []
+    # With a wide gap as well, and something thin in the corner of an L is not a part of it.
+    text = sliced(stl(at(100, 100, 3, 3, 10) + at(112, 95, 20, 20, 20)), brim_type="auto_brim", brim_object_gap="7")[1]
+    assert not any(112 < x < 132 and 95 < y < 115 for l in first_layer(Print(text), "Brim") for x, y in l[2:4])
+    assert edge(at(100, 100, 50, 10, 10) + at(100, 100, 10, 50, 10) + at(130, 130, 4, 4, 60))[0]
+    # A skirt round it may not fit either.
+    for x, c in ((4.5, {}), (6, dict(skirt_loops="2", skirt_distance="3"))):
+        r, text = sliced(stl(at(x, 100, 5, 5, 20)), brim_type="auto_brim", **c)
+        assert r.returncode == 0 and json.loads(r.stdout)["ignored"] == ["brim_type"] and not first_layer(Print(text), "Brim"), r
     # At the side of the plate there is no room for it, and the report says so.
     assert edge(at(0, 100, 5, 5, 20)) == ([], ["brim_type"])
 
@@ -433,6 +441,18 @@ def test_slice_support():
         v = [(x, y, 0) for x, y in a] + [(120, 120, 6), (130 + d, 120, 6), (130 + d, 130, 6), (120, 130, 6)]
         return [tuple(v[i] for i in f) for f in FACES]
     assert held(lean(50))[0] == {} and len(held(lean(65))[0]) > 25
+    # On the plate it keeps a layer of air as well, where the part is wider just above.
+    flare = box(120, 120, 0, 130, 130, 0.2) + box(116, 116, 0.2, 134, 134, 0.4) + box(100, 100, 0.4, 150, 150, 2)
+    assert not any(116 < x < 134 and 116 < y < 134 for l in held(flare)[0].get(0, []) for x, y in l[2:4])
+    # Where walls leave no room for it further down, it stands on them, a layer above.
+    for gap in (0.025, 0.05):
+        tight = box(120, 120, 0, 130, 121, 8) + box(130, 120, 6, 132, 121, 8) + box(120, 118, 0, 134, 120 - gap, 3) + box(120, 121 + gap, 0, 134, 123, 3)
+        got = held(tight, line_width="0.42", initial_layer_line_width="0.5")[0]
+        assert not got or min(got) in (0, 16), (gap, sorted(got))
+    # A brim outside leaves alone what stands in a hole.
+    ring = box(100, 100, 0, 140, 140, 8) + box(110, 110, 0, 130, 130, 6, hole=True)
+    ring = [q for q in ring] + box(110, 110, 6, 130, 130, 8)
+    assert 0 in held(ring, brim_type="outer_only", brim_width="10")[0]
     # The brim and the skirt go round it.
     for c in (dict(brim_type="outer_only", brim_width="3"), dict(skirt_loops="2", skirt_distance="2")):
         layers, _ = held(tee, **c)
