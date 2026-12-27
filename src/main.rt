@@ -15,6 +15,7 @@
 
 #![dialect(Rust)]
 
+mod clock;
 mod contours;
 mod edge;
 mod infill;
@@ -71,6 +72,8 @@ struct Settings {
     /// How many layers are solid at a top and at a bottom.
     top: u64,
     bottom: u64,
+    /// The direction of bridges, in degrees, if it is not up to them.
+    bridge: Option<f64>,
 }
 
 impl Settings {
@@ -406,6 +409,10 @@ fn fill(k: usize, height: u64, density: u64, parts: &[Part], shapes: &[Vec<Part>
     let turned = k % 2 == 1;
     let mut out = Vec::new();
     let bottom = if k > 0 { "Bridge" } else { "Bottom surface" };
+    if k > 0 {
+        out.push((bottom, infill::bridges(&places.bottom, under, spacing(w.of(bottom), height), set.bridge, turned, joined)?));
+        places.bottom = Vec::new();
+    }
     for (feature, parts) in [(bottom, &places.bottom), ("Internal solid infill", &places.solid), ("Top surface", &places.top)] {
         let line = spacing(w.of(feature), height);
         out.push((feature, infill::hatch(parts, line, line / 2.0, line / 2.0, turned, joined)?));
@@ -745,7 +752,7 @@ fn main() -> ExitCode {
         return usage();
     }
     let widths = Widths::all(420);
-    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3 };
+    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3, bridge: None };
     let (mut width, mut inner_width) = (420, None);
     let mut i = 4;
     while i < args.len() {

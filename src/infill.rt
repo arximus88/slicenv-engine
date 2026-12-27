@@ -10,6 +10,9 @@ pub type Path = Vec<Point>;
 /// Sparse places smaller than this are filled solid, as in OrcaSlicer: 15 square millimetres.
 pub const SMALL: f64 = 15.0e6;
 
+/// How many lines a bridge reaches over what it lies on.
+const ANCHOR: f64 = 3.0;
+
 /// The places of one layer inside its walls.
 pub struct Places {
     /// Nothing is above.
@@ -23,21 +26,29 @@ pub struct Places {
 
 /// Sorts out the places of `inner`, the layer without its walls. `near` are the outlines of the layers
 /// that have to cover a place for it to be sparse, `above` and `below` the next ones. `line` is the
-/// width of a line: what is thinner does not count. Sparse places under `small` are solid.
+/// width of a line: what is thinner does not count. Sparse places under `small` are solid. A place with
+/// nothing below reaches a little over what is there, so that its lines have something to lie on.
 pub fn places(inner: &[Part], near: &[&[Part]], above: &[Part], below: &[Part], line: f64, small: f64) -> Option<Places> {
     let half = line / 2.0;
     let open = contours::without(inner, &contours::covered(inner, near)?)?;
     let covered = contours::without(inner, &contours::opened(&open, half)?)?;
     let mut sparse = contours::opened(&covered, half)?;
     sparse.retain(|p| contours::area(p) >= small);
-    let solid = contours::without(inner, &sparse)?;
+    let mut solid = contours::without(inner, &sparse)?;
     if solid.is_empty() {
         return Some(Places { top: Vec::new(), bottom: Vec::new(), solid, sparse });
     }
     let top = contours::opened(&contours::without(&solid, above)?, half)?;
     let rest = contours::without(&solid, &top)?;
-    let bottom = contours::opened(&contours::without(&rest, below)?, half)?;
-    let rest = contours::without(&rest, &bottom)?;
+    let mut bottom = contours::opened(&contours::without(&rest, below)?, half)?;
+    if !bottom.is_empty() && !below.is_empty() {
+        let wide = contours::outset(&bottom, ANCHOR * line)?;
+        bottom = contours::without(&contours::covered(inner, &[wide.as_slice()])?, &top)?;
+        sparse = contours::opened(&contours::without(&sparse, &bottom)?, half)?;
+        sparse.retain(|p| contours::area(p) >= small);
+        solid = contours::without(inner, &sparse)?;
+    }
+    let rest = contours::without(&contours::without(&solid, &top)?, &bottom)?;
     let wide = contours::opened(&rest, half)?;
     // Strips between them that are thinner than a line go to a neighbour, or nothing would fill them.
     let strips = contours::without(&rest, &wide)?;
@@ -76,6 +87,9 @@ struct Hit {
 
 const NONE: usize = usize::MAX;
 
+/// A direction across the lines, `SQRT_2` long, so that whole numbers stay whole at 45 degrees.
+type Normal = (f64, f64);
+
 /// Parallel lines `step` apart over `parts`, at 45 degrees, or at 135 if `turned`. They keep `edge`
 /// from the outline. Lines of different layers are in the same places. With `joined`, the end of a line
 /// goes on along the outline to the next one, so most of a part is one path. Paths under `shortest`
@@ -84,16 +98,146 @@ pub fn hatch(parts: &[Part], step: f64, edge: f64, shortest: f64, turned: bool, 
     let mut out = Vec::new();
     for part in parts {
         for left in &contours::inset(part, edge)? {
-            lines(left, step, shortest, turned, joined, &mut out)?;
+            lines(left, step, shortest, diagonal(turned), joined, &mut out)?;
         }
     }
     Some(out)
 }
 
-fn lines(part: &Part, step: f64, shortest: f64, turned: bool, joined: bool, out: &mut Vec<Path>) -> Option<()> {
+fn diagonal(turned: bool) -> Normal {
+    if turned { (1.0, -1.0) } else { (1.0, 1.0) }
+}
+
+/// Like `hatch`, but each part has lines in the direction that lies best on `below`, or at `angle` degrees.
+pub fn bridges(parts: &[Part], below: &[Part], step: f64, angle: Option<f64>, turned: bool, joined: bool) -> Option<Vec<Path>> {
+    let mut out = Vec::new();
+    for part in parts {
+        let across = match angle {
+            Some(a) => normal(a.to_radians()),
+            None => best(part, below, step)?.map(normal).unwrap_or(diagonal(turned)),
+        };
+        for left in &contours::inset(part, step / 2.0)? {
+            lines(left, step, step / 2.0, across, joined, &mut out)?;
+        }
+    }
+    Some(out)
+}
+
+/// What is across lines at `angle`, in radians.
+fn normal(angle: f64) -> Normal {
+    let (s, c) = angle.sin_cos();
+    (-s * std::f64::consts::SQRT_2, c * std::f64::consts::SQRT_2)
+}
+
+/// The angle at which the most of a bridge has both ends on `below`, and of those the one with the shortest
+/// lines. None if hardly any line has: then it does not matter.
+fn best(part: &Part, below: &[Part], line: f64) -> Option<Option<f64>> {
+    let part = std::slice::from_ref(part);
+    let bare = contours::without(part, below)?;
+    let near = contours::outset(&bare, 4.0 * line)?;
+    let ground = contours::covered(&near, &[below])?;
+    if bare.is_empty() || ground.is_empty() {
+        return Some(None);
+    }
+    // Every 10 degrees, and along the longest edges and across them.
+    let mut angles: Vec<f64> = (0..18).map(|i| i as f64 * 10.0).collect();
+    let mut edges: Vec<(f64, f64)> = Vec::new();
+    for p in bare.iter().flatten() {
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[after(i, p.len())]);
+            let (x, y) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+            edges.push(((x * x + y * y).sqrt(), y.atan2(x).to_degrees()));
+        }
+    }
+    edges.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    for &(long, angle) in edges.iter().take(12) {
+        if long > 2.0 * line {
+            for a in [angle.rem_euclid(180.0), (angle + 90.0).rem_euclid(180.0)] {
+                if !angles.iter().any(|b| (a - b).abs() < 0.1) {
+                    angles.push(a);
+                }
+            }
+        }
+    }
+    // How much of the lines is held, and how long the longest is.
+    let mut found: Vec<(f64, f64, f64)> = Vec::new();
+    for a in angles {
+        let angle = a.to_radians();
+        let (held, long) = hold(&bare, &ground, angle, line);
+        found.push((held, long, angle));
+    }
+    let most = found.iter().fold(0.0f64, |m, f| m.max(f.0));
+    if most < 0.1 {
+        return Some(None);
+    }
+    let mut choice: Option<(f64, f64, f64)> = None;
+    for f in found {
+        if f.0 >= most - 0.03 && choice.map(|c| f.1 < c.1 * 0.999).unwrap_or(true) {
+            choice = Some(f);
+        }
+    }
+    Some(choice.map(|c| c.2))
+}
+
+/// How much of the lines at `angle` over `bare` ends on `ground` on both sides, from 0 to 1, and how
+/// long the longest of those lines is.
+fn hold(bare: &[Part], ground: &[Part], angle: f64, line: f64) -> (f64, f64) {
+    let (s, c) = angle.sin_cos();
+    // Along a line the first one grows, and the second one stays.
+    let turn = |p: Point| (p.0 as f64 * c + p.1 as f64 * s, p.1 as f64 * c - p.0 as f64 * s);
+    let (mut low, mut high) = (f64::MAX, f64::MIN);
+    for p in bare.iter().flatten().flatten() {
+        let v = turn(*p).1;
+        low = low.min(v);
+        high = high.max(v);
+    }
+    let count = ((high - low) / line).ceil().max(1.0).min(60.0) as usize;
+    let step = (high - low) / count as f64;
+    let mut cuts: Vec<Vec<f64>> = vec![Vec::new(); count];
+    let mut under: Vec<Vec<f64>> = vec![Vec::new(); count];
+    for (parts, lists) in [(bare, &mut cuts), (ground, &mut under)] {
+        for p in parts.iter().flatten() {
+            for i in 0..p.len() {
+                let (a, b) = (turn(p[i]), turn(p[after(i, p.len())]));
+                let (a, b) = if a.1 <= b.1 { (a, b) } else { (b, a) };
+                let mut k = ((a.1 - low) / step - 0.5).ceil().max(0.0) as usize;
+                while k < count && low + (k as f64 + 0.5) * step < b.1 {
+                    let v = low + (k as f64 + 0.5) * step;
+                    if v >= a.1 {
+                        lists[k].push(a.0 + (b.0 - a.0) * (v - a.1) / (b.1 - a.1));
+                    }
+                    k += 1;
+                }
+            }
+        }
+    }
+    let (mut all, mut held, mut longest) = (0.0, 0.0, 0.0f64);
+    for k in 0..count {
+        cuts[k].sort_unstable_by(|a, b| a.total_cmp(b));
+        under[k].sort_unstable_by(|a, b| a.total_cmp(b));
+        let on = |u: f64| under[k].partition_point(|&v| v < u) % 2 == 1;
+        for i in 0..cuts[k].len() / 2 {
+            let (from, to) = (cuts[k][2 * i], cuts[k][2 * i + 1]);
+            all += to - from;
+            // The walls between the infill and the edge below may hang over as well.
+            let far = [0.5, 1.0, 2.0, 3.0];
+            if far.iter().any(|f| on(from - f * line)) && far.iter().any(|f| on(to + f * line)) {
+                held += to - from;
+                longest = longest.max(to - from);
+            }
+        }
+    }
+    (if all > 0.0 { held / all } else { 0.0 }, if held > 0.0 { longest } else { f64::MAX })
+}
+
+fn lines(part: &Part, step: f64, shortest: f64, across: Normal, joined: bool, out: &mut Vec<Path>) -> Option<()> {
     let apart = step * std::f64::consts::SQRT_2;
     // Along a line `u` stays the same, and `v` grows.
-    let turn = |p: Point| if turned { (p.1 - p.0, p.0 + p.1) } else { (p.0 + p.1, p.1 - p.0) };
+    let (nx, ny) = across;
+    let turn = |p: Point| {
+        let (x, y) = (p.0 as f64, p.1 as f64);
+        ((x * nx + y * ny).round() as i64, (y * nx - x * ny).round() as i64)
+    };
     let mut corners: Vec<i64> = part.iter().flatten().map(|&p| turn(p).0).collect();
     corners.sort_unstable();
     if corners.is_empty() {
@@ -129,7 +273,8 @@ fn lines(part: &Part, step: f64, shortest: f64, turned: bool, joined: bool, out:
                 let u = at[i];
                 let along = (u - a.0) as f64 / (b.0 - a.0) as f64;
                 let v = a.1 + ((b.1 - a.1) as f64 * along).round() as i64;
-                let at = if turned { ((v - u).div_euclid(2), (u + v).div_euclid(2)) } else { ((u - v).div_euclid(2), (u + v).div_euclid(2)) };
+                let (x, y) = (u as f64, v as f64);
+                let at = (((x * nx - y * ny) / 2.0).floor() as i64, ((x * ny + y * nx) / 2.0).floor() as i64);
                 hits.push(Hit { line: low + i as i64, v, at, ring, edge, t: if from.0 <= to.0 { along } else { 1.0 - along } });
                 i += 1;
             }
