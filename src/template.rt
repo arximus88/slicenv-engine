@@ -122,8 +122,14 @@ impl<'a> Expression<'a> {
 
     fn whole(&mut self) -> Result<Value, String> {
         let v = self.choice()?;
+        self.nothing()?;
+        Ok(v)
+    }
+
+    /// Whether this is the end.
+    fn nothing(&mut self) -> Result<(), String> {
         self.space();
-        if self.at < self.text.len() { Err("the end is not clear".to_string()) } else { Ok(v) }
+        if self.at < self.text.len() { Err("the end is not clear".to_string()) } else { Ok(()) }
     }
 
     fn choice(&mut self) -> Result<Value, String> {
@@ -325,6 +331,7 @@ impl<'a> Expression<'a> {
             if self.live {
                 match i {
                     Value::Int(i) if i >= 0 && i < 1000 => index = Some(i as usize),
+                    Value::Num(v) if v >= 0.0 && v < 1000.0 && v.fract() == 0.0 => index = Some(v as usize),
                     _ => return Err(format!("{} has no such place", name)),
                 }
             }
@@ -418,6 +425,7 @@ pub fn expand(text: &str, names: &dyn Names) -> Result<String, String> {
             b.now = e.whole().and_then(|v| if test { v.yes() } else { Ok(false) }).map_err(wrong)?;
             b.done = b.done || b.now;
         } else if e.take_word("else") {
+            e.nothing().map_err(wrong)?;
             let b = match open.last_mut() {
                 Some(b) if !b.last => b,
                 _ => return Err(wrong("there is no if".to_string())),
@@ -425,6 +433,7 @@ pub fn expand(text: &str, names: &dyn Names) -> Result<String, String> {
             b.now = b.outside && !b.done;
             b.last = true;
         } else if e.take_word("endif") {
+            e.nothing().map_err(wrong)?;
             if open.pop().is_none() {
                 return Err(wrong("there is no if".to_string()));
             }
@@ -441,11 +450,16 @@ pub fn expand(text: &str, names: &dyn Names) -> Result<String, String> {
 /// Where the bracket at `start` is closed.
 fn close(all: &[char], start: usize) -> Option<usize> {
     let curly = all[start] == '{';
-    let mut quoted = false;
+    let (mut quoted, mut escaped) = (false, false);
     for i in start + 1..all.len() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
         match all[i] {
+            '\\' if quoted => escaped = true,
             '\n' if !curly => return None,
-            '"' if curly && all[i - 1] != '\\' => quoted = !quoted,
+            '"' if curly => quoted = !quoted,
             '}' if curly && !quoted => return Some(i),
             ']' if !curly => return Some(i),
             _ => {}

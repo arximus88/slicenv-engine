@@ -210,12 +210,13 @@ def test_slice_expands_placeholders():
         ("{if 0}{if 1}A{else}B{endif}{else}{if 0}C{else}D{endif}{endif}", "D"),
         ("{if 0}{no_such_thing}[nor_this]{endif}E", "E"), ("{if 1 || no_such_thing}A{endif}", "A"), ("{1 == 2 ? no_such_thing : 5}", "5"),
         ("{if !(1 > 2) && 2 <= 2}A{endif}", "A"), ("X{first_layer_print_min[0]} I{first_layer_print_size[1]}", "X98 I24"),
-        ("{nozzle_temperature[5]}", "215"), ('{filament_type[0]}{"}"}', "PLA}"),
+        ("{nozzle_temperature[5]}", "215"), ("{nozzle_temperature[wall_loops]}", "215"), ('{"a\\\\"}', "a\\"),
+        ('{if filament_ids[0] == "123"}A{endif}', "A"), ('{filament_type[0]}{"}"}', "PLA}"),
     ]:
-        got = expanded(template, filament_type="PLA")
+        got = expanded(template, filament_type="PLA", filament_ids='"123"')
         assert got == want, (template, got, want)
     for bad in ("{", "}", "[", "[layer_num", "{layer_num", "{}", "{1+}", "{(1}", "{1/0}", "{1.0/0}", "{1 2}", "{no_such_thing}", "[no_such_thing]", "{if 1}", "{endif}", "{else}",
-                "{if 1}A{else}B{else}C{endif}", "{if}A{endif}", '{"a}', '{"a" * 2}', "{nozzle_temperature[-1]}", "{sqrt(2)}", "{" + "(" * 5000 + "1" + ")" * 5000 + "}", "{" + "-" * 5000 + "1}",
+                "{if 1}A{else}B{else}C{endif}", "{if}A{endif}", "{if 0}A{else if 0}B{endif}", "{if 1}A{endif 1}", '{"a}', '{"a" * 2}', "{nozzle_temperature[-1]}", "{sqrt(2)}", "{" + "(" * 5000 + "1" + ")" * 5000 + "}", "{" + "-" * 5000 + "1}",
                 "{9223372036854775807 + 1}", "{99999999999999999999999999999999999}"):
         assert expanded(bad) is None, bad
 
@@ -247,6 +248,22 @@ def test_slice_skirt():
     assert 20 < sum(l[4] for l in long) < 25
     assert sliced(stl(box(1, 100, 0, 20, 120, 2)), skirt_loops="1", skirt_distance="3")[1] is None
     assert sliced(stl(box(1, 100, 0, 20, 120, 2)))[1]
+
+
+def test_slice_skirt_keeps_away():
+    # A block that is wider from the third layer on: a high skirt goes round all of it.
+    step = stl(box(100, 100, 0, 110, 110, 0.4) + box(90, 90, 0.4, 120, 120, 2))
+    p = Print(sliced(step, skirt_loops="2", skirt_distance="2", skirt_height="5")[1])
+    assert all(not (89 < x < 121 and 89 < y < 121) for l in p.lines if l[1] == "Skirt" for x, y in l[2:4])
+    # The place that is left out is between two corners of the skirt or the brim.
+    long = stl(box(10, 30, 0, 110, 50, 2))
+    out = "40x20,60x20,60x29,40x29"
+    for extra in (dict(skirt_loops="1", skirt_distance="5"), dict(brim_type="outer_only", brim_width="5"), dict(skirt_loops="1", skirt_distance="3", brim_type="outer_only", brim_width="5")):
+        assert sliced(long, bed_exclude_area=out, **extra)[1] is None and sliced(long, **extra)[1], extra
+    assert sliced(long, bed_exclude_area=out)[1]
+    # What the printer measures stays on the plate.
+    text = sliced(stl(box(0, 0, 0, 20, 20, 1)), skirt_distance="2", machine_start_gcode="M109 S225\\nG29 X{first_layer_print_min[0]} I{first_layer_print_size[0]}")[1]
+    assert "G29 X0 I22\n" in text
 
 
 def test_slice_brim():
