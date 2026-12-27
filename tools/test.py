@@ -320,6 +320,24 @@ def length(layer, feature):
     return sum(math.dist(a, b) for p in layer.lines.get(feature, []) for a, b in zip(p, p[1:]))
 
 
+def test_no_step_at_a_dent():
+    # Two plates that meet at 23 degrees, with a dent of 0.07 mm: the second wall has no step there.
+    _, got = run(stl(prism([(0, 0), (12, 0), (12, 10), (-11, 10), (-11, -4.75), (-0.03, -0.065)])), "--walls", "3")
+    for wall in got[0].walls["Inner wall"]:
+        for a, b, c in zip(wall, wall[1:], wall[2:]):
+            turn = math.atan2((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]), (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]))
+            assert turn > math.radians(-50), (a, b, c)
+
+
+def test_arm_as_wide_as_three_lines():
+    # The second wall would go into the arm and back on the same line.
+    for turn, wide in [(t, w) for t in (0, 12, 40, 77) for w in (1.26, 1.262, 1.265, 1.268)]:
+        s, c = math.sin(math.radians(turn)), math.cos(math.radians(turn))
+        shape = [(0, 0), (10, 0), (10, 10 - wide), (20, 10 - wide), (20, 10), (0, 10)]
+        _, got = run(stl(prism([(x * c - y * s, x * s + y * c) for x, y in shape])), "--walls", "2")
+        assert max(x * c + y * s for w in got[0].walls["Inner wall"] for x, y in w) < 10.5, (turn, wide)
+
+
 def test_solid_cube_weighs_what_it_should():
     r, got = run(stl(box(0, 0, 0, 20, 20, 4)), "--walls", "2", "--inner-width", "450", "--infill", "100")
     assert r.returncode == 0, r.stderr

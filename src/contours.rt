@@ -435,6 +435,9 @@ pub fn unite(loops: &[Loop]) -> Option<Vec<Part>> {
     Some(closed)
 }
 
+/// Edges shorter than this, in micrometres, are mostly what is left where two parts meet.
+const SMALL: f64 = 100.0;
+
 /// Adds the outline of `part` moved by `d` into the material, or out of it if `d` is negative.
 ///
 /// It is the outline of `part` less a strip `d` wide along each edge (or with the strip added), so
@@ -467,17 +470,30 @@ fn strips(part: &Part, d: f64, edges: &mut Vec<Edge>) -> bool {
                     out.push(corner(d / (1.0 + dot)));
                     // The line does not reach into the tip.
                     tight = tight || 1.0 + dot < 2.0 / 9.0;
+                    // Hardly anything is left of the edge, so the sides next to it may be a hair apart.
+                    tight = tight || shorter > (1.0 + dot) * (lu.min(lv) / 2.0 - 10.0);
                 } else {
                     tight = true;
                     out.push(point(bx - uy * d, by + ux * d));
                     out.push(b);
                     out.push(point(bx - vy * d, by + vx * d));
                 }
-            } else if 1.0 + dot >= if lu.min(lv) < 60.0 { 1.7 } else { 2.0 / 9.0 } {
+            } else if 1.0 + dot >= if lu.min(lv) < SMALL { 1.7 } else { 2.0 / 9.0 } {
                 out.push(corner(d / (1.0 + dot)));
+            } else if lu.min(lv) < SMALL {
+                // The corner of a tiny edge is round, or a dent between two parts would grow into a step in
+                // every wall. The sides of this arc touch the circle. Near the edge two are enough.
+                let whole = cross.abs().atan2(dot);
+                let count = if far < 300.0 { 2.0 } else { (whole / 0.45).ceil() };
+                let half = whole / count / 2.0;
+                let (wide, turned) = (d / half.cos(), if cross > 0.0 { 1.0 } else { -1.0 });
+                for k in 0..count as usize {
+                    let (sin, cos) = (half * (2 * k + 1) as f64 * turned).sin_cos();
+                    let (x, y) = (ux * cos - uy * sin, ux * sin + uy * cos);
+                    out.push(point(bx - y * wide, by + x * wide));
+                }
             } else {
-                // A corner over three times as far as the edges is cut off square. So is the corner of a
-                // tiny edge, or a dent between two parts would grow into a spike in every wall.
+                // A corner over three times as far as the edges is cut off square.
                 let s = ((1.0 - dot) / 2.0).max(0.0).sqrt();
                 let t = far * s / (1.0 + ((1.0 + dot) / 2.0).max(0.0).sqrt());
                 out.push(point(bx - uy * d + ux * t, by + ux * d + uy * t));
