@@ -282,6 +282,28 @@ def test_slice_brim():
     assert abs(min(l[2][0] for l in first_layer(p, "Skirt")) - (100 - 6 * line - 2 - line / 2)) < 0.003
 
 
+def test_slice_brim_only_where_it_is_needed():
+    def edge(tris):
+        r, text = sliced(stl(tris), brim_type="auto_brim")
+        assert r.returncode == 0, r.stderr
+        return [l[2] for l in first_layer(Print(text), "Brim")], json.loads(r.stdout)["ignored"]
+    at = lambda x, y, a, b, h: box(x, y, 0, x + a, y + b, h)
+    for size in ((20, 20, 20), (10, 10, 50), (150, 150, 3), (3, 3, 1)):
+        assert edge(at(50, 50, *size)) == ([], []), size
+    for size, want in (((3, 3, 10), 3), ((5, 5, 20), 4), ((10, 10, 120), 7), ((2, 40, 80), 7)):
+        got, ignored = edge(at(100, 100, *size))
+        # An even number of lines, so up to two more.
+        assert want - 0.6 < 100 - min(x for x, y in got) < want + 0.9 and not ignored, (size, min(got))
+    # Only the thin one of two, but a neighbour in the way gets it too.
+    assert max(x for x, y in edge(at(100, 100, 5, 5, 20) + at(150, 100, 20, 20, 20))[0]) < 111
+    assert max(x for x, y in edge(at(100, 100, 5, 5, 20) + at(110, 100, 20, 20, 20))[0]) > 133
+    # Four thin legs under one table stand well.
+    legs = [t for x in (100, 140) for y in (100, 140) for t in at(x, y, 4, 4, 30)]
+    assert edge(legs + box(100, 100, 30, 144, 144, 33))[0] == []
+    # At the side of the plate there is no room for it, and the report says so.
+    assert edge(at(0, 100, 5, 5, 20)) == ([], ["brim_type"])
+
+
 HANG = dict(enable_overhang_speed="1", overhang_1_4_speed="0", overhang_2_4_speed="50", overhang_3_4_speed="30", overhang_4_4_speed="10",
             overhang_fan_threshold="50%", slow_down_for_layer_cooling="0", filament_max_volumetric_speed="30")
 
@@ -370,7 +392,7 @@ def test_slice_refuses_what_it_cannot_do():
     for data in (stl(box(-5, 0, 0, 15, 20, 2)), stl(box(250, 0, 0, 260, 20, 2)), stl(box(100, 100, 0, 120, 120, 2)[:-1]), stl(box(100, 100, 0, 120, 120, 0.05))):
         r, text = sliced(data)
         assert r.returncode == 1 and r.stderr.strip() and text is None, r
-    r, _ = sliced(cube, fuzzy_skin="all", brim_type="auto_brim")
+    r, _ = sliced(cube, fuzzy_skin="all", brim_type="brim_ears")
     assert json.loads(r.stdout)["ignored"] == ["fuzzy_skin", "brim_type"]
 
 

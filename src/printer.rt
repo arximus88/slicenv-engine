@@ -171,6 +171,8 @@ struct Brim {
     gap: f64,
     outer: bool,
     inner: bool,
+    /// Whether only what could come off the plate gets it, as wide as it needs.
+    auto: bool,
 }
 
 pub struct Printer {
@@ -385,9 +387,11 @@ impl Printer {
                 gap: c.or("brim_object_gap", 0.0, 10.0, 0.0)? * 1000.0,
                 outer: c.first("brim_type") != "inner_only",
                 inner: c.first("brim_type") != "outer_only",
+                auto: false,
             }),
+            "auto_brim" => Some(Brim { width: 0.0, gap: c.or("brim_object_gap", 0.0, 10.0, 0.0)? * 1000.0, outer: true, inner: false, auto: true }),
             _ => {
-                // Whether one is needed, or only at the corners, is not worked out yet.
+                // Ears at the corners and places painted by hand.
                 ignored.push("brim_type");
                 None
             }
@@ -1137,6 +1141,13 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         }
     }
 
+    let mut ignored = p.ignored.clone();
+    // Whether a loop stays where the printer can print.
+    let fits = |ring: &Loop| {
+        let out = |&(x, y): &Point| x + left < p.plate[0] || y + front < p.plate[1] || x + left > p.plate[2] || y + front > p.plate[3];
+        let e = p.exclude.map(|e| [e[0] - left, e[1] - front, e[2] - left, e[3] - front]);
+        !ring.iter().any(out) && !e.map(|e| (0..ring.len()).any(|i| meets(ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }], e))).unwrap_or(false)
+    };
     let mut brim: Vec<Loop> = Vec::new();
     let mut skirt: Vec<Loop> = Vec::new();
     let round = set.first_widths.outer;
@@ -1153,11 +1164,22 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     }
     if let Some(b) = &p.brim {
         // An even number of loops, as in OrcaSlicer.
-        let count = (b.width / line / 2.0) as usize * 2;
-        brim = match edge::brim(ground, b.gap, line, count, b.outer, b.inner) {
+        let (own, width) = if b.auto {
+            let tops: Vec<u64> = (0..count).map(|k| heights(k as u64, set).1).collect();
+            edge::weak(ground, &layers.shapes, &layers.of, &tops)
+        } else {
+            (ground.clone(), b.width)
+        };
+        let count = if b.auto { (width / line / 2.0).ceil() as usize * 2 } else { (width / line / 2.0) as usize * 2 };
+        brim = match edge::brim(&own, b.gap, line, count, b.outer, b.inner) {
             Some(loops) => loops,
             None => return Err("the brim could not be drawn".to_string()),
         };
+        if b.auto && brim.iter().any(|ring| !fits(ring)) {
+            // It was not asked for, so without it the print goes on.
+            brim.clear();
+            ignored.push("brim_type");
+        }
         all.extend(brim.iter().flatten().flat_map(|&(x, y)| {
             let d = (line / 2.0) as i64;
             [(x - d, y - d), (x + d, y - d), (x - d, y + d), (x + d, y + d)]
@@ -1397,13 +1419,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     out.push_str("; EXECUTABLE_BLOCK_END\n\n");
     out.push_str(&format!("; filament used [mm] = {:.2}\n; filament used [cm3] = {:.2}\n; filament used [g] = {:.2}\n", used, volume, volume * p.density));
     crate::save(out_path, &out)?;
-    let mut ignored = String::new();
-    for name in &p.ignored {
-        if !ignored.is_empty() {
-            ignored.push(',');
-        }
-        ignored.push_str(&format!("\"{}\"", name));
-    }
+    let ignored = ignored.iter().map(|name| format!("\"{}\"", name)).collect::<Vec<String>>().join(",");
     println!("{{\"layers\":{},\"seconds\":{},\"filament_mm\":{:.2},\"ignored\":[{}],\"triangles\":{}}}", count, total.round() as u64, used, ignored, model.tris.len());
     Ok(())
 }

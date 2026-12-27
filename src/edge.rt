@@ -68,6 +68,123 @@ pub fn brim(parts: &[Part], gap: f64, line: f64, count: usize, outer: bool, inne
     Some(out)
 }
 
+/// The least width of a convex loop, in any direction.
+fn narrow(p: &[Point]) -> f64 {
+    if p.len() < 3 {
+        return 0.0;
+    }
+    let mut least = f64::MAX;
+    let mut far = 1;
+    for i in 0..p.len() {
+        let (a, b) = (p[i], p[if i + 1 == p.len() { 0 } else { i + 1 }]);
+        // The point furthest from an edge only goes round once.
+        for _ in 0..p.len() {
+            let next = if far + 1 == p.len() { 0 } else { far + 1 };
+            if side(a, b, p[next]) <= side(a, b, p[far]) {
+                break;
+            }
+            far = next;
+        }
+        let (x, y) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+        least = least.min(side(a, b, p[far]) as f64 / (x * x + y * y).sqrt().max(1.0));
+    }
+    least
+}
+
+/// A box round a part, and what stands on the plate under it.
+type Stack = ([i64; 4], usize);
+
+fn frame(part: &Part) -> [i64; 4] {
+    let mut b = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+    for p in part.iter().flatten() {
+        b = [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)];
+    }
+    b
+}
+
+fn overlap(a: [i64; 4], b: [i64; 4], far: i64) -> bool {
+    a[0] <= b[2] + far && b[0] <= a[2] + far && a[1] <= b[3] + far && b[1] <= a[3] + far
+}
+
+fn root(parent: &[usize], mut i: usize) -> usize {
+    while parent[i] != i {
+        i = parent[i];
+    }
+    i
+}
+
+/// The parts of the first layer that need a brim, and how wide it has to be. `shapes[of[k]]` are the parts
+/// of layer `k`, and `tops[k]` is its top. A thing that is over 6 times as high as its foot is wide, or
+/// stands on less than 50 square millimetres, could come off the plate. With the brim, the foot is as wide
+/// as a fifth of the height, if that takes no more than 15 mm.
+pub fn weak(ground: &[Part], shapes: &[Vec<Part>], of: &[usize], tops: &[u64]) -> (Vec<Part>, f64) {
+    // What is above goes with what is below it, judging by the boxes round the parts.
+    let mut parent: Vec<usize> = (0..ground.len()).collect();
+    let mut high: Vec<u64> = vec![0; ground.len()];
+    let mut last: Vec<Stack> = ground.iter().enumerate().map(|(i, p)| (frame(p), i)).collect();
+    for k in 1..of.len() {
+        if of[k] == of[k - 1] {
+            continue;
+        }
+        let mut now: Vec<Stack> = Vec::new();
+        for s in &last {
+            high[s.1] = high[s.1].max(tops[k - 1]);
+        }
+        for part in &shapes[of[k]] {
+            let b = frame(part);
+            let mut mine: Option<usize> = None;
+            for s in &last {
+                if overlap(b, s.0, 0) {
+                    let r = root(&parent, s.1);
+                    match mine {
+                        Some(m) => parent[r] = m,
+                        None => mine = Some(r),
+                    }
+                }
+            }
+            if let Some(m) = mine {
+                now.push((b, m));
+            }
+        }
+        last = now;
+    }
+    for s in &last {
+        high[s.1] = high[s.1].max(tops[of.len() - 1]);
+    }
+    let mut width = 0.0f64;
+    let mut chosen = vec![false; ground.len()];
+    for r in 0..ground.len() {
+        if parent[r] != r {
+            continue;
+        }
+        let mine: Vec<usize> = (0..ground.len()).filter(|&i| root(&parent, i) == r).collect();
+        let height = mine.iter().map(|&i| high[i]).max().unwrap_or(0) as f64;
+        let area: f64 = mine.iter().map(|&i| contours::area(&ground[i])).sum();
+        let foot = narrow(&hull(mine.iter().flat_map(|&i| ground[i].iter().flatten().copied()).collect()));
+        let small = area < 50.0e6 && height > foot;
+        if small || height > 6.0 * foot {
+            let least = if small { foot.min(4000.0) } else { 3000.0 };
+            width = width.max(((height / 5.0 - foot) / 2.0).max(least).min(15000.0));
+            for i in mine {
+                chosen[i] = true;
+            }
+        }
+    }
+    // The brim must not run into a neighbour, so that one gets it too.
+    let boxes: Vec<[i64; 4]> = ground.iter().map(frame).collect();
+    let mut more = width > 0.0;
+    while more {
+        more = false;
+        for i in 0..ground.len() {
+            if !chosen[i] && (0..ground.len()).any(|j| chosen[j] && overlap(boxes[i], boxes[j], 2 * width as i64 + 2000)) {
+                chosen[i] = true;
+                more = true;
+            }
+        }
+    }
+    ((0..ground.len()).filter(|&i| chosen[i]).map(|i| ground[i].clone()).collect(), width)
+}
+
 /// The outline of a layer, sorted into squares to find what is near a point.
 pub struct Outline {
     edges: Vec<(Point, Point)>,
