@@ -20,6 +20,9 @@ import gcode
 
 WIDTH = 0.42
 SPACING = WIDTH - 0.2 * (1 - math.pi / 4)
+# How deep the middles of the second and the third wall are, and what is inside them.
+DEPTHS = (1.5 * WIDTH, 1.5 * WIDTH + SPACING)
+INSIDE = DEPTHS[1] + SPACING / 2
 
 
 def star(r, n, spike):
@@ -125,7 +128,7 @@ def main():
             tris += sides(p, 0.2 * k, 0.2 * (k + 1))
     with tempfile.TemporaryDirectory() as d:
         Path(d, "m.stl").write_bytes(gcode.stl(tris))
-        r = subprocess.run([o.engine, "preview", f"{d}/m.stl", f"{d}/o.gcode", "--walls", "3"], capture_output=True, text=True)
+        r = subprocess.run([o.engine, "preview", f"{d}/m.stl", f"{d}/o.gcode", "--walls", "3", "--infill", "20"], capture_output=True, text=True)
         if r.returncode:
             sys.exit(f"seed {o.seed}: {r.stderr}")
         got = gcode.layers(Path(d, "o.gcode").read_text())
@@ -155,7 +158,7 @@ def main():
             if wrong.area > (1e-4 if by < 0.01 else 1e-3):
                 at = max(getattr(wrong, "geoms", [wrong]), key=lambda p: p.area).representative_point()
                 bad.append(f"{what} at {at.x:.2f} {at.y:.2f}, {wrong.area:.4f} mm2")
-        rings = [bounds(scene, filled, half + SPACING * i, strict) for i in (1, 2)]
+        rings = [bounds(scene, filled, d, strict) for d in DEPTHS]
         # Dropping points closer than 0.02 mm can move a sharp corner by twice that, and what is thinner
         # may be there or not.
         lines = shapely.MultiLineString([w for w in inner if not shapely.make_valid(Polygon(w)).buffer(-0.02).is_empty])
@@ -167,6 +170,19 @@ def main():
         wrong = less(shapely.union_all([l.buffer(-0.02).buffer(0.03).intersection(l.boundary).intersection(m.boundary.buffer(0.001)) for l, m in rings]), near)
         if wrong.length > 0.05:
             bad.append(f"an inner wall is missing at {wrong.centroid.x:.2f} {wrong.centroid.y:.2f}, {wrong.length:.3f} mm")
+        # Nothing covers these places, so they are solid: the lines leave no gap wider than a line, and stay
+        # off the walls. Small gaps in sharp corners do not count: there is no gap fill yet.
+        lines = [shapely.LineString(p) for name, ps in layer.lines.items() if name != "Sparse infill" for p in ps]
+        sparse = [shapely.LineString(p) for p in layer.lines.get("Sparse infill", [])]
+        filled_in = shapely.union_all([p.buffer(half + 0.03) for p in lines] + [p.buffer(5 * WIDTH) for p in sparse])
+        room = bounds(scene, filled, INSIDE, strict)[0]
+        for wrong, by, what in ((less(room.buffer(-half).buffer(half), filled_in), 0.1, "the infill misses a place"),
+                                (less(shapely.union_all([p.buffer(0.01) for p in lines + sparse]), filled.buffer(0.03 - INSIDE)), 0.003, "the infill is on a wall")):
+            wrong = wrong.buffer(-by, join_style="mitre")
+            worst = max(getattr(wrong, "geoms", [wrong]), key=lambda p: p.area, default=wrong)
+            if worst.area > (0.1 if by > 0.05 else 1e-4):
+                at = worst.representative_point()
+                bad.append(f"{what} at {at.x:.2f} {at.y:.2f}, {wrong.area:.4f} mm2")
         if bad:
             failed += 1
             if failed <= 5:
@@ -179,6 +195,7 @@ def main():
                 name.write_text(f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1 {-y1-1} {x1+2} {y1+2}" width="1400"><rect x="-99" y="-99" width="300" height="300" fill="#fff"/>'
                                 f'<path d="{path(rs)}" fill="#cde" fill-rule="evenodd"/><path d="{path(inner)}" fill="none" stroke="#2a2" stroke-width=".04"/>'
                                 f'<path d="{path(limits)}" fill="none" stroke="#22c" stroke-width=".01"/>'
+                                f'<path d="{path([p for ps in layer.lines.values() for p in ps])}" fill="none" stroke="#a3c" stroke-width=".04"/>'
                                 f'<path d="{path(outer)}" fill="none" stroke="#c22" stroke-width=".04"/></svg>')
                 print(f"seed {o.seed} layer {k}: {', '.join(bad)}; {name}")
     print(f"seed {o.seed}: {o.scenes - failed} of {o.scenes} scenes agree, {exact} within strict bounds")

@@ -113,14 +113,16 @@ def test_neck_between_two_plates():
 
 def test_inner_walls():
     _, got = run(stl(box(0, 0, 0, 10, 10, 1)), "--walls", "3")
-    spacing = 0.42 - 0.2 * (1 - math.pi / 4)
+    # The second wall is a whole line from the outer one, the next ones overlap a little.
     for g in got:
         assert areas(g) == [round(9.58 ** 2, 2)]
-        want = [(9.58 - 2 * k * spacing) ** 2 for k in (2, 1)]
+        want = [(9.58 - 2 * d) ** 2 for d in (0.42 + 0.42 - 0.2 * (1 - math.pi / 4), 0.42)]
         assert all(abs(a - b) < 0.02 for a, b in zip(areas(g, "Inner wall"), want, strict=True))
+    _, got = run(stl(box(0, 0, 0, 10, 10, 1)), "--walls", "2", "--inner-width", "450")
+    assert all(abs(areas(g, "Inner wall")[0] - (9.58 - 0.87) ** 2) < 0.02 for g in got)
     # Only as many as fit.
     _, got = run(stl(box(0, 0, 0, 10, 2, 1)), "--walls", "50")
-    assert all(len(areas(g, "Inner wall")) == 2 for g in got)
+    assert all(len(areas(g, "Inner wall")) == 1 for g in got)
     # One wall by default.
     assert all("Inner wall" not in g.walls for g in run(stl(box(0, 0, 0, 10, 10, 1)))[1])
 
@@ -137,6 +139,58 @@ def test_wall_stays_inside_at_a_blunt_tip():
     tip = [(4.986, 0), (5.014, 0), (5.734, 2), (5.734, 3), (5.007, 3), (5.007, 3.2), (4.993, 3.2), (4.993, 3), (4.266, 3), (4.266, 2)]
     r, got = run(stl(prism(tip) + box(0, -2, 0, 1, -1, 1)), "--width", "60")
     assert r.returncode == 0 and all(min(y for w in g.walls["Outer wall"] for x, y in w if x > 2) >= 0 for g in got), r.stderr
+
+
+def features(layer):
+    return sorted(layer.lines)
+
+
+def length(layer, feature):
+    return sum(math.dist(a, b) for p in layer.lines.get(feature, []) for a, b in zip(p, p[1:]))
+
+
+def test_solid_cube_weighs_what_it_should():
+    r, got = run(stl(box(0, 0, 0, 20, 20, 4)), "--walls", "2", "--inner-width", "450", "--infill", "100")
+    assert r.returncode == 0, r.stderr
+    for g in got:
+        assert abs(g.plastic / (20 * 20 * 0.2) - 1) < 0.02, g.plastic
+
+
+def test_solid_bottom_and_top():
+    _, got = run(stl(box(0, 0, 0, 20, 20, 4)), "--walls", "2", "--infill", "15", "--top", "4", "--bottom", "3")
+    solid, sparse = ["Internal solid infill"], ["Sparse infill"]
+    assert [features(g) for g in got] == [["Bottom surface"]] + [solid] * 2 + [sparse] * 13 + [solid] * 3 + [["Top surface"]]
+    # Three layers of 20 need as much plastic as the density says.
+    inside = 20 - 2 * (0.42 + 0.42 + 0.0)
+    want = 0.15 * inside ** 2 / (0.42 - 0.2 * (1 - math.pi / 4))
+    assert all(abs(length(g, "Sparse infill") / want - 1) < 0.05 for g in got[3:16])
+    # Nothing without --infill, and only the skin with --infill 0.
+    assert not any(g.lines for g in run(stl(box(0, 0, 0, 20, 20, 4)))[1])
+    _, got = run(stl(box(0, 0, 0, 20, 20, 4)), "--infill", "0")
+    assert features(got[0]) == ["Bottom surface"] and features(got[10]) == []
+
+
+def test_solid_only_where_nothing_covers():
+    # A tower 10 wide on a plate 30 wide: the plate is solid round the tower, sparse under it.
+    _, got = run(stl(box(0, 0, 0, 30, 30, 4) + box(10, 10, 3.9, 20, 20, 8)), "--walls", "2", "--infill", "15")
+    last = got[19]
+    assert "Top surface" in features(last) and "Sparse infill" in features(last)
+    assert all(9 < x < 21 and 9 < y < 21 for p in last.lines["Sparse infill"] for x, y in p)
+    assert not any(10.5 < x < 19.5 and 10.5 < y < 19.5 for p in last.lines["Top surface"] for x, y in p)
+    # A roof wider than its stem: a bridge round the stem.
+    _, got = run(stl(box(10, 10, 0, 20, 20, 4) + box(0, 0, 4, 30, 30, 8)), "--walls", "2", "--infill", "15")
+    assert "Bridge" in features(got[20]) and "Bridge" not in features(got[21])
+
+
+def test_fine_circle_stays_round():
+    # However many sides it has, no point of the wall is over 0.01 mm off, corners and middles alike.
+    for sides in (200, 1000, 5000):
+        ring = [(19 * math.cos(2 * math.pi * i / sides), 19 * math.sin(2 * math.pi * i / sides)) for i in range(sides)]
+        _, got = run(stl(prism(ring)))
+        for g in got:
+            (wall,) = g.walls["Outer wall"]
+            points = wall + [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in zip(wall, wall[1:])]
+            assert max(abs(math.hypot(*p) - 18.79) for p in points) < 0.01, sides
 
 
 def test_open_mesh_is_counted():
@@ -163,7 +217,7 @@ def test_bad_input_is_an_error():
     for data in (b"", b"solid x\n", good[:-1], bytes(84), bytes(80) + b"\xff" * 4, bytes(nan)):
         r, got = run(data)
         assert r.returncode == 1 and r.stderr and got is None, data[:20]
-    for options in (["--layer", "0"], ["--layer"], ["--width", "x"], ["--what", "5"]):
+    for options in (["--layer", "0"], ["--layer"], ["--width", "x"], ["--what", "5"], ["--infill", "101"], ["--infill", "-1"]):
         assert run(good, *options)[0].returncode == 2
 
 

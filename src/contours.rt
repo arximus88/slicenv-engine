@@ -72,7 +72,7 @@ fn length(e: &Edge) -> f64 {
 }
 
 /// Is the point of `e` nearest to `p` between its ends?
-fn beside(e: &Edge, p: Point) -> bool {
+fn faces(e: &Edge, p: Point) -> bool {
     let (x, y) = (e.r.0 - e.l.0, e.r.1 - e.l.1);
     let along = x * (p.0 - e.l.0) + y * (p.1 - e.l.1);
     0 < along && along < x * x + y * y
@@ -114,7 +114,7 @@ fn meet(edges: &[Edge], a: usize, b: usize, snap: i64, cuts: &mut Vec<(usize, i6
             let mut near = 1.5;
             for (end, twice, other, long) in [(eb.l, s0, ea, la), (eb.r, s1, ea, la), (ea.l, t0, eb, lb), (ea.r, t1, eb, lb)] {
                 let off = (twice as f64).abs() / long;
-                if off < near && beside(&other, end) {
+                if off < near && faces(&other, end) {
                     near = off;
                     p = end;
                 }
@@ -543,13 +543,87 @@ pub fn thin(part: &Part, middle: &[Part], width: f64, least: f64) -> Option<Vec<
     common(&rest, &grow(&core, least / 2.0)?.parts)
 }
 
+fn push_parts(edges: &mut Vec<Edge>, parts: &[Part], turns: i64) {
+    for part in parts {
+        for p in part {
+            push_loop(edges, p, turns);
+        }
+    }
+}
+
 /// The places that are in both.
 fn common(a: &[Part], b: &[Part]) -> Option<Vec<Part>> {
     let mut edges = Vec::new();
-    for part in a.iter().chain(b.iter()) {
-        for p in part {
-            push_loop(&mut edges, p, 1);
+    push_parts(&mut edges, a, 1);
+    push_parts(&mut edges, b, 1);
+    Some(resolve(edges, Rule::AtLeast(2))?.parts)
+}
+
+/// The places of `a` that every one of `others` covers.
+pub fn covered(a: &[Part], others: &[&[Part]]) -> Option<Vec<Part>> {
+    let mut edges = Vec::new();
+    push_parts(&mut edges, a, 1);
+    for parts in others {
+        push_parts(&mut edges, parts, 1);
+    }
+    Some(resolve(edges, Rule::AtLeast(others.len() as i64 + 1))?.parts)
+}
+
+/// The places of `a` that are not in `b`.
+pub fn without(a: &[Part], b: &[Part]) -> Option<Vec<Part>> {
+    if a.is_empty() || b.is_empty() {
+        return Some(a.to_vec());
+    }
+    let mut edges = Vec::new();
+    push_parts(&mut edges, a, 1);
+    push_parts(&mut edges, b, -1);
+    Some(resolve(edges, Rule::AtLeast(1))?.parts)
+}
+
+/// Parts that may overlap or touch, as parts that do not.
+pub fn joined(parts: &[Part]) -> Option<Vec<Part>> {
+    let mut edges = Vec::new();
+    push_parts(&mut edges, parts, 1);
+    Some(resolve(edges, Rule::AtLeast(1))?.parts)
+}
+
+/// `parts` without the places that are less than `2 * d` wide. A part without any stays exactly as it is.
+pub fn opened(parts: &[Part], d: f64) -> Option<Vec<Part>> {
+    let mut out = Vec::new();
+    for part in parts {
+        let (core, lost) = shrink(part, d)?;
+        if !lost {
+            out.push(part.clone());
+        } else if !core.is_empty() {
+            out.append(&mut common(&[part.clone()], &grow(&core, d)?.parts)?);
         }
     }
-    Some(resolve(edges, Rule::AtLeast(2))?.parts)
+    Some(out)
+}
+
+/// What is left of `part` further than `d` from its outline.
+pub fn inset(part: &Part, d: f64) -> Option<Vec<Part>> {
+    Some(shrink(part, d)?.0)
+}
+
+/// In square micrometres.
+pub fn area(part: &Part) -> f64 {
+    let mut twice = 0.0;
+    for p in part {
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[if i + 1 == p.len() { 0 } else { i + 1 }]);
+            twice += a.0 as f64 * b.1 as f64 - a.1 as f64 * b.0 as f64;
+        }
+    }
+    twice / 2.0
+}
+
+/// Whether `p` is within `far` of the edge from `a` to `b`.
+pub fn beside(p: Point, a: Point, b: Point, far: f64) -> bool {
+    let (x, y) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+    let (px, py) = ((p.0 - a.0) as f64, (p.1 - a.1) as f64);
+    let long = x * x + y * y;
+    let t = if long > 0.0 { ((px * x + py * y) / long).max(0.0).min(1.0) } else { 0.0 };
+    let (dx, dy) = (px - x * t, py - y * t);
+    dx * dx + dy * dy <= far * far
 }

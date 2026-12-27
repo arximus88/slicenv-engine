@@ -14,10 +14,12 @@
 #![dialect(Rust)]
 
 mod contours;
+mod infill;
 
 use std::process::ExitCode;
 
-use contours::{Loop, Point};
+use contours::{Loop, Part, Point};
+use infill::Path;
 
 /// Coordinates must stay below this many micrometres, as `slicing` requires.
 const LIMIT: u64 = 1 << 30;
@@ -30,6 +32,19 @@ struct Settings {
     layer: u64,
     width: u64,
     walls: u64,
+    /// The width of every line but the outer wall. 0 is the same width.
+    inner_width: u64,
+    /// How much of the inside is plastic, in percent. Without it there are only walls.
+    infill: Option<u64>,
+    /// How many layers are solid at a top and at a bottom.
+    top: u64,
+    bottom: u64,
+}
+
+impl Settings {
+    fn inner(&self) -> u64 {
+        if self.inner_width == 0 { self.width } else { self.inner_width }
+    }
 }
 
 struct Model {
@@ -158,6 +173,11 @@ fn stitch(segs: &[Seg]) -> (Vec<Vec<usize>>, usize) {
     (loops, open)
 }
 
+/// Positive if `b` is to the left of `a`.
+fn turn(a: (f64, f64), b: (f64, f64)) -> f64 {
+    a.0 * b.1 - a.1 * b.0
+}
+
 /// Drops points closer than `tol` to the last one kept, so that offsets don't wobble.
 fn simplify(p: &[(u64, u64)], tol: f64) -> Poly {
     let mut out: Poly = Vec::with_capacity(p.len());
@@ -168,23 +188,40 @@ fn simplify(p: &[(u64, u64)], tol: f64) -> Poly {
             _ => out.push(q),
         }
     }
-    // One pass: drop points within `tol / 4` of the line from the last point kept to the next one.
+    // From the last point kept, go on for as long as one line passes within `tol / 4` of all the points
+    // in between: each point narrows the directions that such a line can take.
     if out.len() > 3 {
-        let mut kept: Poly = Vec::with_capacity(out.len());
+        let far = tol / 4.0;
         let n = out.len();
-        for i in 0..n {
-            let b = out[i];
-            if kept.is_empty() {
-                kept.push(b);
-                continue;
-            }
+        let mut kept: Poly = Vec::with_capacity(n);
+        kept.push(out[0]);
+        // The outermost directions, as vectors, once there is a point far enough to limit them.
+        let mut limits: Option<((f64, f64), (f64, f64))> = None;
+        for i in 1..n {
             let a = kept[kept.len() - 1];
-            let c = out[(i + 1) % n];
-            let (ux, uy) = (c.0 - a.0, c.1 - a.1);
-            let len = (ux * ux + uy * uy).sqrt();
-            let off = if len > 0.0 { ((b.0 - a.0) * uy - (b.1 - a.1) * ux).abs() / len } else { 0.0 };
-            if off >= tol / 4.0 || n - (i - kept.len()) <= 3 {
+            let b = out[i];
+            let c = out[if i + 1 == n { 0 } else { i + 1 }];
+            let (x, y) = (b.0 - a.0, b.1 - a.1);
+            let long = (x * x + y * y).sqrt();
+            if long > far {
+                let along = (long * long - far * far).sqrt();
+                // The tangents to the circle round `b`.
+                let right = (x * along + y * far, y * along - x * far);
+                let left = (x * along - y * far, y * along + x * far);
+                limits = match limits {
+                    None => Some((right, left)),
+                    Some((r, l)) => Some((if turn(r, right) > 0.0 { right } else { r }, if turn(l, left) < 0.0 { left } else { l })),
+                };
+            }
+            let d = (c.0 - a.0, c.1 - a.1);
+            let fits = match limits {
+                None => true,
+                Some((r, l)) => turn(r, d) >= 0.0 && turn(d, l) >= 0.0,
+            };
+            // The line has to reach past `b`, or the contour turned back.
+            if !fits || d.0 * x + d.1 * y < long * long || n - i <= 3 - kept.len().min(3) {
                 kept.push(b);
+                limits = None;
             }
         }
         out = kept;
@@ -207,12 +244,20 @@ fn mm(um: i64) -> String {
     format!("{}{}.{:03}", if um < 0 { "-" } else { "" }, a / 1000, a % 1000)
 }
 
-/// Adds one closed wall to the G-code. E is relative: it starts from 0 at each wall.
-fn wall(p: &[Point], model: &Model, cross: u64, area: u64, out: &mut String) -> Result<(), String> {
+/// How far apart lines `width` wide and `height` high are. They overlap a little, because their sides
+/// are round, and a line has as much plastic as a box of this width. OrcaSlicer does the same.
+fn spacing(width: u64, height: u64) -> f64 {
+    let width = width as f64;
+    (width - height as f64 * 0.21460183660255172).max(width / 2.0)
+}
+
+/// Adds one path to the G-code, closed or not. E is relative: it starts from 0 at each path.
+fn path(p: &[Point], closed: bool, model: &Model, cross: u64, area: u64, out: &mut String) -> Result<(), String> {
     let pts: Vec<(u64, u64)> = p.iter().map(|q| (q.0 as u64, q.1 as u64)).collect();
     let n = pts.len();
-    let mut lens = Vec::with_capacity(n);
-    for i in 0..n {
+    let moves = if closed { n } else { n - 1 };
+    let mut lens = Vec::with_capacity(moves);
+    for i in 0..moves {
         let a = pts[i];
         let b = pts[(i + 1) % n];
         if a.0 >= LIMIT || a.1 >= LIMIT || b.0 >= LIMIT || b.1 >= LIMIT {
@@ -227,7 +272,7 @@ fn wall(p: &[Point], model: &Model, cross: u64, area: u64, out: &mut String) -> 
     let x = |v: u64| mm(v as i64 + model.low[0]);
     let y = |v: u64| mm(v as i64 + model.low[1]);
     out.push_str(&format!("G92 E0\nG0 X{} Y{} F30000\n", x(pts[0].0), y(pts[0].1)));
-    for i in 0..n {
+    for i in 0..moves {
         let b = pts[(i + 1) % n];
         let e = es[i];
         out.push_str(&format!("G1 X{} Y{} E{}.{:05}{}\n", x(b.0), y(b.1), e / 100000, e % 100000, if i == 0 { " F12000" } else { "" }));
@@ -235,13 +280,18 @@ fn wall(p: &[Point], model: &Model, cross: u64, area: u64, out: &mut String) -> 
     Ok(())
 }
 
-/// The outer and the inner walls of a layer `height` high.
-fn walls(loops: &[Loop], set: &Settings, height: u64) -> Option<(Vec<Loop>, Vec<Loop>)> {
-    let width = set.width as f64;
-    // Lines next to each other overlap a little, because their sides are round. OrcaSlicer does the same.
-    let spacing = (width - height as f64 * 0.21460183660255172).max(width / 2.0);
+/// What one layer draws. The lines of each feature follow each other.
+struct Drawing {
+    outer: Vec<Loop>,
+    inner: Vec<Loop>,
+    fill: Vec<(&'static str, Vec<Path>)>,
+}
+
+/// The walls of a layer `height` high.
+fn walls(parts: &[Part], set: &Settings, height: u64) -> Option<Drawing> {
+    let (width, inner_width) = (set.width as f64, set.inner() as f64);
     let (mut outer, mut inner): (Vec<Loop>, Vec<Loop>) = (Vec::new(), Vec::new());
-    for part in &contours::unite(loops)? {
+    for part in parts {
         // The middle of the wall is half a line inside.
         let (middle, lost) = contours::inside(part, width / 2.0)?;
         if lost {
@@ -250,7 +300,7 @@ fn walls(loops: &[Loop], set: &Settings, height: u64) -> Option<(Vec<Loop>, Vec<
             outer.extend(thin.into_iter().flatten());
         }
         for k in 1..set.walls {
-            let (more, _) = contours::inside(part, width / 2.0 + spacing * k as f64)?;
+            let (more, _) = contours::inside(part, (width + inner_width / 2.0) + spacing(set.inner(), height) * (k - 1) as f64)?;
             if more.is_empty() {
                 break;
             }
@@ -258,16 +308,84 @@ fn walls(loops: &[Loop], set: &Settings, height: u64) -> Option<(Vec<Loop>, Vec<
         }
         outer.extend(middle.into_iter().flatten());
     }
-    Some((outer, inner))
+    Some(Drawing { outer, inner, fill: Vec::new() })
 }
 
-/// The moves of all walls of a layer, sorted by their smallest x for the proved check that none cross.
-fn edges(outer: &[Loop], inner: &[Loop]) -> Vec<Seg> {
+/// What is inside the walls of `parts`, with a small overlap that joins the infill to them.
+fn within(parts: &[Part], set: &Settings, height: u64) -> Option<Vec<Part>> {
+    let line = spacing(set.inner(), height);
+    let walls = if set.walls < 2 { (set.width as f64 + spacing(set.width, height)) / 2.0 } else { set.width as f64 + set.inner() as f64 / 2.0 + line * (set.walls as f64 - 1.5) };
+    let mut out = Vec::new();
+    for part in parts {
+        out.append(&mut contours::inset(part, walls - 0.15 * line)?);
+    }
+    Some(out)
+}
+
+/// The infill of layer `k`, `height` high. `shapes[of[k]]` are its parts.
+fn fill(k: usize, height: u64, density: u64, shapes: &[Vec<Part>], of: &[usize], set: &Settings) -> Option<Vec<(&'static str, Vec<Path>)>> {
+    let inner = within(&shapes[of[k]], set, height)?;
+    if inner.is_empty() {
+        return Some(Vec::new());
+    }
+    let none: &[Part] = &[];
+    let layer = |i: usize| if i < of.len() { shapes[of[i]].as_slice() } else { none };
+    let mut near: Vec<&[Part]> = Vec::new();
+    let mut last = of[k];
+    for i in 1..set.top as usize + 1 {
+        if k + i >= of.len() || of[k + i] != last {
+            near.push(layer(k + i));
+            last = if k + i < of.len() { of[k + i] } else { usize::MAX };
+        }
+        if last == usize::MAX {
+            break;
+        }
+    }
+    last = of[k];
+    for i in 1..set.bottom as usize + 1 {
+        if i > k {
+            near.push(none);
+            break;
+        }
+        if of[k - i] != last {
+            last = of[k - i];
+            near.push(layer(k - i));
+        }
+    }
+    let line = spacing(set.inner(), height);
+    let under = if k > 0 { layer(k - 1) } else { none };
+    let mut places = infill::places(&inner, &near, layer(k + 1), under, line)?;
+    if density == 100 {
+        places.solid.append(&mut places.sparse);
+        places.solid = contours::joined(&places.solid)?;
+    }
+    let turned = k % 2 == 1;
+    let mut out = Vec::new();
+    let bottom = if k > 0 { "Bridge" } else { "Bottom surface" };
+    for (feature, parts) in [(bottom, &places.bottom), ("Internal solid infill", &places.solid), ("Top surface", &places.top)] {
+        out.push((feature, infill::hatch(parts, line, line / 2.0, line / 2.0, turned, true)?));
+    }
+    if density > 0 {
+        out.push(("Sparse infill", infill::hatch(&places.sparse, line * 100.0 / density as f64, line / 2.0, line, turned, false)?));
+    }
+    out.retain(|f| !f.1.is_empty());
+    Some(out)
+}
+
+/// The moves of a layer, sorted by their smallest x for the proved check that none cross.
+fn edges(d: &Drawing) -> Vec<Seg> {
     let mut out: Vec<Seg> = Vec::new();
-    for p in outer.iter().chain(inner.iter()) {
+    for p in d.outer.iter().chain(d.inner.iter()) {
         for i in 0..p.len() {
             let (a, b) = (p[i], p[if i + 1 == p.len() { 0 } else { i + 1 }]);
             out.push((a.0 as u64, a.1 as u64, b.0 as u64, b.1 as u64));
+        }
+    }
+    for (_, paths) in &d.fill {
+        for p in paths {
+            for i in 1..p.len() {
+                out.push((p[i - 1].0 as u64, p[i - 1].1 as u64, p[i].0 as u64, p[i].1 as u64));
+            }
         }
     }
     out.sort_unstable_by_key(|s| s.0.min(s.2));
@@ -286,6 +404,53 @@ fn layer_count(height: u64, first: u64, layer: u64) -> u64 {
     }
 }
 
+/// Whether the contours are the same, give or take 11 micrometres: `simplify` moves each of them by up to 5.
+fn alike(a: &[Part], b: &[Part]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    // The parts do not overlap, so each one can only be like one other. Rounding may change their order.
+    for i in 0..a.len() {
+        if !same(&a[i], &b[i]) && !b.iter().any(|q| same(&a[i], q)) {
+            return false;
+        }
+    }
+    true
+}
+
+fn same(p: &Part, q: &Part) -> bool {
+    p.len() == q.len() && p.iter().all(|l| q.iter().any(|m| follows(l, m) && follows(m, l)))
+}
+
+/// Whether each corner of `a` is next to `b`, in the same order round it.
+fn follows(a: &[Point], b: &[Point]) -> bool {
+    let mut edge = 0;
+    // One round from where the first corner is.
+    let mut end = b.len();
+    for i in 0..a.len() {
+        while !contours::beside(a[i], b[edge % b.len()], b[(edge + 1) % b.len()], 11.0) {
+            edge += 1;
+            if edge > end {
+                return false;
+            }
+        }
+        if i == 0 {
+            end = edge + b.len();
+        }
+    }
+    true
+}
+
+/// The height of layer `k`, and where its top is.
+fn heights(k: u64, set: &Settings) -> (u64, u64) {
+    if k == 0 { (set.first, set.first) } else { (set.layer, set.first + k * set.layer) }
+}
+
+/// The cross-section of a line, for E in hundredths of a micrometre of filament.
+fn plastic(width: u64, height: u64) -> u64 {
+    (spacing(width, height) * height as f64).round() as u64 * 100
+}
+
 fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> {
     let tris = &model.tris;
     let n = tris.len();
@@ -301,20 +466,19 @@ fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> 
     if layers > 100000 {
         return Err("over 100000 layers".to_string());
     }
-    // 1.75 mm filament: pi * 875^2 square micrometres.
-    let area = 2405282;
-    let mut out = String::new();
-    out.push_str("; HEADER_BLOCK_START\n; Slicenv fast preview, not for printing\n");
-    out.push_str(&format!("; total layer number: {}\n; HEADER_BLOCK_END\nG90\nM82\n", layers));
     let mut next = 0;
     let mut active: Vec<usize> = Vec::new();
     let mut segs: Vec<Seg> = Vec::new();
-    let (mut total_loops, mut total_open, mut open_layers) = (0usize, 0usize, 0usize);
-    let (mut before, mut outer, mut inner): (Vec<Loop>, Vec<Loop>, Vec<Loop>) = (Vec::new(), Vec::new(), Vec::new());
-    let mut drawn = None;
+    let (mut total_open, mut open_layers) = (0usize, 0usize);
+    // Straight sides give the same contours on many layers in a row: they share a shape. Others differ
+    // only by rounding, and `like` has the first shape that is like it: the infill needs no more.
+    let mut like: Vec<usize> = Vec::new();
+    let mut shapes: Vec<Vec<Part>> = Vec::new();
+    let mut of: Vec<usize> = Vec::new();
+    let mut before: Vec<Loop> = Vec::new();
     for k in 0..layers {
         // The layer is cut half way up.
-        let (h, top) = if k == 0 { (set.first, set.first) } else { (set.layer, set.first + k * set.layer) };
+        let (h, top) = heights(k, set);
         let z = top - h + h / 2;
         while next < n && order[next].0 <= z {
             active.push(order[next].1);
@@ -338,10 +502,6 @@ fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> 
         if open > 0 {
             open_layers += 1;
         }
-        out.push_str(&format!(
-            "; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\nG0 Z{} F1200\n",
-            mm(top as i64), mm(h as i64), mm(top as i64)
-        ));
         let mut loops: Vec<Loop> = Vec::new();
         for chain in &chains {
             // Proved check: each segment ends where the next starts, round the ring.
@@ -365,26 +525,77 @@ fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> 
                 loops.push(p.iter().map(|q| (q.0 as i64, q.1 as i64)).collect());
             }
         }
-        // Straight sides give the same contours on many layers in a row.
-        if drawn != Some(h) || loops != before {
-            (outer, inner) = match walls(&loops, set, h) {
-                Some(w) => w,
+        if shapes.is_empty() || loops != before {
+            match contours::unite(&loops) {
+                Some(parts) => shapes.push(parts),
                 None => return Err(format!("the contours of layer {} could not be joined", k + 1)),
-            };
-            if !slicing::uncrossed(&edges(&outer, &inner)) {
-                return Err(format!("the walls of layer {} cross", k + 1));
             }
-            drawn = Some(h);
             before = loops;
+            let new = shapes.len() - 1;
+            let same = like.last().copied().filter(|&l| alike(&shapes[l], &shapes[new]));
+            like.push(same.unwrap_or(new));
         }
-        for (feature, group) in [("Outer wall", &outer), ("Inner wall", &inner)] {
+        of.push(shapes.len() - 1);
+    }
+    // 1.75 mm filament: pi * 875^2 square micrometres.
+    let area = 2405282;
+    let mut out = String::new();
+    out.push_str("; HEADER_BLOCK_START\n; Slicenv fast preview, not for printing\n");
+    out.push_str(&format!("; total layer number: {}\n; HEADER_BLOCK_END\nG90\nM82\n", layers));
+    let of_fill: Vec<usize> = of.iter().map(|&s| like[s]).collect();
+    let mut total_loops = 0;
+    let mut drawn = (usize::MAX, 0);
+    let mut walls_of = Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new() };
+    // The infill of the last even and of the last odd layer, and the layers that it depends on.
+    let mut filled: [(Vec<usize>, Vec<(&'static str, Vec<Path>)>); 2] = [(Vec::new(), Vec::new()), (Vec::new(), Vec::new())];
+    for k in 0..of.len() {
+        let (h, top) = heights(k as u64, set);
+        let mut fresh = false;
+        if drawn != (of[k], h) {
+            walls_of = match walls(&shapes[of[k]], set, h) {
+                Some(w) => w,
+                None => return Err(format!("the walls of layer {} could not be drawn", k + 1)),
+            };
+            drawn = (of[k], h);
+            fresh = true;
+        }
+        if let Some(density) = set.infill {
+            let mut key = vec![h as usize];
+            for i in 0..(set.top.max(1) + set.bottom.max(1)) as usize + 1 {
+                let at = k + i;
+                let first = set.bottom.max(1) as usize;
+                key.push(if at < first || at - first >= of.len() { usize::MAX } else { of_fill[at - first] });
+            }
+            if filled[k % 2].0 != key {
+                match fill(k, h, density, &shapes, &of_fill, set) {
+                    Some(f) => filled[k % 2] = (key, f),
+                    None => return Err(format!("the infill of layer {} could not be drawn", k + 1)),
+                }
+                fresh = true;
+            }
+            walls_of.fill = filled[k % 2].1.clone();
+        }
+        if fresh && !slicing::uncrossed(&edges(&walls_of)) {
+            return Err(format!("the lines of layer {} cross", k + 1));
+        }
+        out.push_str(&format!(
+            "; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\nG0 Z{} F1200\n",
+            mm(top as i64), mm(h as i64), mm(top as i64)
+        ));
+        for (feature, group, width) in [("Outer wall", &walls_of.outer, set.width), ("Inner wall", &walls_of.inner, set.inner())] {
             if group.is_empty() {
                 continue;
             }
             total_loops += group.len();
-            out.push_str(&format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(set.width as i64)));
+            out.push_str(&format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(width as i64)));
             for p in group {
-                wall(p, model, set.width * h * 100, area, &mut out)?;
+                path(p, true, model, plastic(width, h), area, &mut out)?;
+            }
+        }
+        for (feature, lines) in &walls_of.fill {
+            out.push_str(&format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(set.inner() as i64)));
+            for p in lines {
+                path(p, false, model, plastic(set.inner(), h), area, &mut out)?;
             }
         }
     }
@@ -397,7 +608,7 @@ fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> 
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]\n       slicenv-engine --version");
+    eprintln!("usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]\n           [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]\n       slicenv-engine --version");
     ExitCode::from(2)
 }
 
@@ -410,12 +621,17 @@ fn main() -> ExitCode {
     if args.len() < 4 || args[1] != "preview" {
         return usage();
     }
-    let mut set = Settings { first: 200, layer: 200, width: 420, walls: 1 };
+    let mut set = Settings { first: 200, layer: 200, width: 420, walls: 1, inner_width: 0, infill: None, top: 4, bottom: 3 };
     let mut i = 4;
     while i < args.len() {
-        let value = if i + 1 < args.len() { args[i + 1].parse::<u64>().unwrap_or(0) } else { 0 };
-        if value == 0 || value > 10000 {
-            eprintln!("{} needs 1..10000", args[i]);
+        let (least, most) = match args[i].as_str() {
+            "--infill" => (0, 100),
+            "--top" | "--bottom" => (0, 1000),
+            _ => (1, 10000),
+        };
+        let value = if i + 1 < args.len() { args[i + 1].parse::<u64>().unwrap_or(u64::MAX) } else { u64::MAX };
+        if value < least || value > most {
+            eprintln!("{} needs {}..{}", args[i], least, most);
             return ExitCode::from(2);
         }
         match args[i].as_str() {
@@ -423,6 +639,10 @@ fn main() -> ExitCode {
             "--layer" => set.layer = value,
             "--width" => set.width = value,
             "--walls" => set.walls = value,
+            "--inner-width" => set.inner_width = value,
+            "--infill" => set.infill = Some(value),
+            "--top" => set.top = value,
+            "--bottom" => set.bottom = value,
             _ => return usage(),
         }
         i += 2;
