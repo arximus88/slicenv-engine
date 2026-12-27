@@ -355,6 +355,10 @@ def test_bridge_takes_the_short_way():
             long = [l for l in lines if math.dist(l[2], l[3]) > 6]
             off = [abs((math.degrees(math.atan2(l[3][1] - l[2][1], l[3][0] - l[2][0])) - want + 90) % 180 - 90) for l in long]
             assert len(long) > (0 if option else 40) and max(off) < 0.1, (angle, option, max(off))
+    # A bridge does not go on behind a narrow top surface.
+    parts = box(100, 100, 0, 120, 120, 4) + box(130, 100, 0, 140, 120, 4) + box(100, 100, 4, 140, 120, 4.2)
+    p = Print(sliced(stl(parts + box(100, 100, 4.2, 119.2, 120, 6.2) + box(120, 100, 4.2, 140, 120, 6.2)))[1])
+    assert min(x for l in p.lines if l[1] == "Bridge" for x, y in l[2:4]) > 119
     plastic = lambda **c: sum(l[4] for l in Print(sliced(stl(turned(room, 0)), **c)[1]).lines if l[1] == "Bridge")
     assert abs(plastic(bridge_flow="0.8") / plastic() - 0.8) < 0.001
 
@@ -377,6 +381,18 @@ def test_slice_tells_the_time():
     more = "\\nM204 S1000\\nG90\\nG1 X0 Y0 F6000" + "\\nG1 X100\\nG1 X0" * 50 + "\\nG4 S7\\nM400 P3000\\nG3 X0 Y0 I50 J0 F600"
     base, longer = (json.loads(sliced(data, machine_start_gcode="G28" + m, **limits)[0].stdout)["seconds"] for m in ("", more))
     assert abs(longer - base - (110 + 10 + 0.1 * math.pi * 100)) < 2, longer - base
+    # A slow Y does not matter to a move along X.
+    for axis, want in (("Y", 0), ("X", 90)):
+        start = "G28\\nG90\\nG1 X0 Y0 F6000" + f"\\nG1 {'X' if axis == 'Y' else 'Y'}100\\nG1 X0 Y0" * 5
+        times = [json.loads(sliced(data, machine_start_gcode=start, machine_max_speed_y=v, **limits)[0].stdout)["seconds"] for v in ("500", "10")]
+        plain = [json.loads(sliced(data, machine_start_gcode="G28", machine_max_speed_y=v, **limits)[0].stdout)["seconds"] for v in ("500", "10")]
+        assert abs(times[1] - plain[1] - (times[0] - plain[0]) - want) < 3, (axis, times, plain)
+    # Nothing is told where the printer may not read it.
+    start = "M622 J1\\nG4 S200\\nG4 S200\\nM623\\nM620 S0A\\nG4 S200\\nG4 S200\\nM621 S0A"
+    text = sliced(table(), machine_start_gcode=start, wipe_distance="5")[1]
+    for a, b in (("M622 J1", "M623"), ("M620 S0A", "M621 S0A"), ("; WIPE_START", "; WIPE_END")):
+        assert text.count(a) and not any("M73 P" in piece.split(b + "\n")[0] for piece in text.split(a + "\n")[1:]), a
+    assert text.count("M73 P100") == 1
 
 
 def test_slice_refuses_what_it_cannot_do():

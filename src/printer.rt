@@ -615,7 +615,7 @@ impl Printer {
             ),
             limits,
             pace: pace_limits,
-            levelling: c.or("machine_prepare_compensation_time", 0.0, 10000.0, 260.0)?,
+            levelling: c.or("machine_prepare_compensation_time", 0.0, 10000.0, 0.0)?,
             loading: c.or("machine_load_filament_time", 0.0, 10000.0, 0.0)?,
             tell: !c.on("disable_m73"),
             advance,
@@ -1102,12 +1102,24 @@ fn timed(body: &str, p: &Printer) -> (String, f64, f64) {
     let total = ends.last().copied().unwrap_or(0.0);
     let mut out = String::with_capacity(body.len() + body.len() / 50);
     let mut told = None;
+    // How many blocks are open, and whether this line closes one.
+    let (mut within, mut shut) = (0usize, false);
     let mut before = 0.0;
     for (i, line) in body.lines().enumerate() {
-        let now = ((before / total.max(1.0) * 100.0) as u64, ((total - before) / 60.0).round() as u64);
-        if p.tell && told != Some(now) {
+        let now = (((before / total.max(1.0) * 100.0) as u64).min(99), ((total - before) / 60.0).round() as u64);
+        // Not where the printer may skip it, nor while it changes the filament or wipes.
+        let code = line.trim_start();
+        if code.starts_with("M623") || code.starts_with("M621") || code.starts_with("; WIPE_END") {
+            within = within.saturating_sub(1);
+            shut = true;
+        }
+        if p.tell && within == 0 && !shut && told != Some(now) {
             told = Some(now);
             out.push_str(&format!("M73 P{} R{}\n", now.0, now.1));
+        }
+        shut = false;
+        if code.starts_with("M622 ") || code.starts_with("M620 S") || code.starts_with("; WIPE_START") {
+            within += 1;
         }
         before = ends[i];
         out.push_str(line);

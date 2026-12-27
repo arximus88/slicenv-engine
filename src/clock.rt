@@ -132,7 +132,8 @@ pub fn times(text: &str, limits: &Limits) -> Vec<f64> {
                 let (mut start, mut end, mut across) = ((d[0], d[1]), (d[0], d[1]), flat);
                 let (i, j) = (words[5].unwrap_or(0.0), words[6].unwrap_or(0.0));
                 let radius = (i * i + j * j).sqrt();
-                if (code == "G2" || code == "G3") && radius > 0.0 {
+                let arc = (code == "G2" || code == "G3") && radius > 0.0;
+                if arc {
                     let (x, y) = (d[0] - i, d[1] - j);
                     let mut angle = (-i * y + j * x).atan2(-i * x - j * y);
                     let sign = if code == "G3" { 1.0 } else { -1.0 };
@@ -157,7 +158,8 @@ pub fn times(text: &str, limits: &Limits) -> Vec<f64> {
                     force = 1000.0;
                 }
                 for a in 0..4 {
-                    let part = if a < 2 { across / length } else { first[a].abs() };
+                    // Somewhere on an arc all of the speed is along one axis.
+                    let part = if a < 2 && arc { across / length } else { first[a].abs() };
                     if part > 0.0 {
                         if limits.speed[a] > 0.0 {
                             most = most.min(limits.speed[a] / part);
