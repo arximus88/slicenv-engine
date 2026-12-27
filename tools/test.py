@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Runs the built engine on small models and reads its G-code back: `tools/test.py [ENGINE]`."""
+"""Runs the built engine on small models and reads its G-code back: `tools/test.py [ENGINE [PART/PARTS]]`,
+for example `1/4` for the first of four parts to run at the same time."""
 import json, math, re, struct, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -423,10 +424,11 @@ def test_bad_input_is_an_error():
 
 
 failed = 0
-for name, test in [(n, t) for n, t in globals().items() if n.startswith("test_")]:
+part, parts = map(int, sys.argv[2].split("/")) if len(sys.argv) > 2 else (1, 1)
+for name, test in [(n, t) for n, t in globals().items() if n.startswith("test_")][part - 1::parts]:
     try:
         test()
-        print("ok    ", name)
+        print("ok    ", name, flush=True)
     except Exception as e:
         failed += 1
         print("FAILED", name, type(e).__name__, e)
