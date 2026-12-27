@@ -1,7 +1,7 @@
 -- Copyright 2026 Open Rattle contributors
 -- SPDX-License-Identifier: Apache-2.0
 
-from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌
+from Prim.Native.Nat use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌≤◌, min
 from RattleGenerated.Prelude use Bool, None, Option, Some, false, true, ltb, not, ◌&&◌, ◌||◌, ◌≡◌
 from std.Bool use cond
 from RattleGenerated.Prelude use List, [], ◌∷◌, ◌/◌, ◌<◌, take
@@ -83,3 +83,39 @@ abbrev pub Joins : List (ℕ × ℕ × ℕ × ℕ) → List ℕ → ℕ → Type
 Joins segs chain k = (get_or chain k 0 < length segs)
     × ((s t : ℕ × ℕ × ℕ × ℕ) → get_elem? segs (get_or chain k 0) ≡ Some s
         → get_elem? segs (get_or chain (after (length chain) k) 0) ≡ Some t → (s.2 ≡ t.0) × (s.3 ≡ t.1))
+
+-- A segment (x0, y0, x1, y1), from (x0, y0) to (x1, y1).
+abbrev pub Segment : Type 0
+Segment = ℕ × ℕ × ℕ × ℕ
+
+-- The positive half of the cross product (b - a) × (p - a). The other half is `turn b a p`.
+abbrev pub turn : ℕ × ℕ → ℕ × ℕ → ℕ × ℕ → ℕ
+turn a b p = a.0 * b.1 + b.0 * p.1 + p.0 * a.1
+
+-- Point `p` is strictly to the left of the line from `a` to `b`: (b - a) × (p - a) > 0.
+abbrev pub left : ℕ × ℕ → ℕ × ℕ → ℕ × ℕ → Bool
+left a b p = ltb (turn b a p) (turn a b p)
+
+-- Points `p` and `q` are strictly on opposite sides of the line through `a` and `b`.
+abbrev pub splits : ℕ × ℕ → ℕ × ℕ → ℕ × ℕ → ℕ × ℕ → Bool
+splits a b p q = (left a b p && left b a q) || (left b a p && left a b q)
+
+-- The segments cross: the ends of each are strictly on opposite sides of the other's line. So they
+-- meet in one point, inside both. Segments that touch at an end, or overlap along a line, do not.
+abbrev pub crossing : Segment → Segment → Bool
+crossing s t = splits (s.0, s.1) (s.2, s.3) (t.0, t.1) (t.2, t.3) && splits (t.0, t.1) (t.2, t.3) (s.0, s.1) (s.2, s.3)
+
+-- No two segments of the list cross.
+abbrev pub Uncrossed : List Segment → Type 0
+Uncrossed segs = (i j : ℕ) → i < j → (s t : Segment) → get_elem? segs i ≡ Some s → get_elem? segs j ≡ Some t
+    → crossing s t ≡ false
+
+-- All four coordinates are below 2^30.
+abbrev pub in_range : Segment → Bool
+in_range s = ltb s.0 1073741824 && ltb s.1 1073741824 && ltb s.2 1073741824 && ltb s.3 1073741824
+
+-- Every segment is in range, and they are sorted by their smallest x.
+abbrev pub Ready : List Segment → Type 0
+Ready segs = ((i : ℕ) (s : Segment) → get_elem? segs i ≡ Some s → in_range s ≡ true)
+    × ((i j : ℕ) → i < j → (s t : Segment) → get_elem? segs i ≡ Some s → get_elem? segs j ≡ Some t
+        → min s.0 s.2 ≤ min t.0 t.2)
