@@ -4,9 +4,11 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.slicing.crate.given use isqrt-given, extrusions-given, fits-given, section-given, closed-given
-from Rattle.slicing.specs use total, feeds, hits, skips, Joins
-from RattleGenerated.Prelude use length
+from Rattle.slicing.crate.given use isqrt-given, extrusions-given, fits-given, section-given, closed-given, uncrossed-given
+from Rattle.slicing.specs use total, feeds, hits, skips, Joins, Ready, Segment, crossing, in_range
+from RattleGenerated.Prelude use Some, false, length, true
+from Prim.Native.Nat use min
+from native.List use get_elem?
 from RattleGenerated.Prelude use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌, ◌++◌
 
 abbrev pub isqrt {𝓁} : isqrt-given {𝓁, _}
@@ -38,4 +40,27 @@ closed = record {
   loop-k = λ now. (now.n ≡ length now.chain.now) × (now.k ≤ now.n)
     × ((j : ℕ) → j < now.k → Joins now.segs.now now.chain.now j);
   loop-k-measure = λ now. now.n - now.k;
+}
+
+abbrev pub uncrossed {𝓁} : uncrossed-given {𝓁, _}
+uncrossed = record {
+  -- The segments before `k` are ready, and `last` is the least bound on their smallest x.
+  loop-k = λ now. (now.n ≡ length now.segs.now) × (now.k ≤ now.n)
+    × ((i : ℕ) (s : Segment) → i < now.k → get_elem? now.segs.now i ≡ Some s
+        → (in_range s ≡ true) × (min s.0 s.2 ≤ now.last))
+    × ((i j : ℕ) → i < j → j < now.k → (s t : Segment) → get_elem? now.segs.now i ≡ Some s
+        → get_elem? now.segs.now j ≡ Some t → min s.0 s.2 ≤ min t.0 t.2)
+    × ((bound : ℕ) → ((i : ℕ) (s : Segment) → i < now.k → get_elem? now.segs.now i ≡ Some s → min s.0 s.2 ≤ bound)
+        → now.last ≤ bound);
+  loop-k-measure = λ now. now.n - now.k;
+  -- The segments before `i` cross none after them.
+  loop-i = λ now. (now.n ≡ length now.segs.now) × (now.i ≤ now.n) × Ready now.segs.now
+    × ((i j : ℕ) → i < now.i → i < j → (s t : Segment) → get_elem? now.segs.now i ≡ Some s
+        → get_elem? now.segs.now j ≡ Some t → crossing s t ≡ false);
+  loop-i-measure = λ now. now.n - now.i;
+  -- Segment `i` crosses none of those between it and `j`.
+  loop-j = λ now. (now.i < now.j) × (now.j ≤ now.n)
+    × ((j : ℕ) → now.i < j → j < now.j → (t : Segment) → get_elem? now.segs.now j ≡ Some t
+        → crossing now.s t ≡ false);
+  loop-j-measure = λ now. now.n - now.j;
 }
