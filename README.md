@@ -2,11 +2,12 @@
 
 The slicing engine of [Slicenv](https://github.com/arximus88/slicenv), written in [Rattle](https://github.com/openrattleorg/rattle), a Rust-like language whose compiler checks proofs about the code.
 
-**It cannot print yet.** Version 0.1 draws a fast preview: the walls and the infill of every layer, in milliseconds, for Slicenv to show while OrcaSlicer or Bambu Studio is still slicing. The goal is a full engine.
+**No printer has tried it yet, so do not print with it.** Version 0.1 draws a fast preview: the walls and the infill of every layer, in milliseconds, for Slicenv to show while OrcaSlicer or Bambu Studio is still slicing. The goal is a full engine.
 
 ```sh
 slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]
                  [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]
+slicenv-engine slice MODEL.stl OUT.gcode --settings FILE
 slicenv-engine --version    # slicenv-engine 0.1.1 protocol 1
 ```
 
@@ -29,7 +30,17 @@ Parts that overlap or touch are merged, and slits under 0.1 mm are closed. The o
 
 A place is solid if one of the next `--top` layers does not cover it, or one of the last `--bottom` layers is not under it; the rest gets lines at 45 degrees, turned on every layer. E is the volume of a line with round sides, so a cube with 100 % infill weighs what it should, within 2 %.
 
-Still missing: filling of gaps narrower than a line, directions for bridges, and everything that a printer needs, such as temperatures, speeds, retraction and cooling.
+Still missing: filling of gaps narrower than a line and directions for bridges.
+
+## G-code for a printer
+
+`slice` is an experiment. It writes a whole file for one filament: machine limits, temperatures, speed and acceleration of each feature, retraction with a wipe and a lift, the fan, and slower lines on layers that would not have time to cool.
+
+`FILE` has the settings under OrcaSlicer's names, one `name = value` on a line, as in the `CONFIG_BLOCK` of its G-code. A missing setting, a value out of range or a model that does not fit on the plate is an error. So are supports, vase mode, rafts, more than one nozzle and G-code flavours other than Marlin and Klipper. Settings that are left out without harm to the printer, such as a skirt or a brim, are listed under `ignored` in the report.
+
+The start, end and layer change G-code come from the settings too. `{layer_num}`, `{layer_num+1}`, `{layer_z}`, `{max_layer_z}` and `{total_layer_count}` are filled in; any other placeholder or `{if}` has to be worked out beforehand, or the engine stops. The bed and the nozzle are heated before the start G-code unless it does that itself, and both are turned off at the end in any case.
+
+Not there yet: a skirt, a brim, slower overhangs, arcs, timelapse, and the time left.
 
 ## Building
 

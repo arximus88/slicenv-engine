@@ -5,7 +5,7 @@ import json, math, re, struct, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gcode import area, layers, stl
+from gcode import Print, area, layers, stl
 
 ENGINE = sys.argv[1] if len(sys.argv) > 1 else str(Path(__file__).parent.parent / "bazel-bin/slicenv_engine")
 FACES = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4),
@@ -36,6 +36,126 @@ def prism(points, z1=1.0):
 
 def areas(layer, feature="Outer wall"):
     return sorted(round(area(p), 2) for p in layer.walls.get(feature, []))
+
+
+PRINTER = {
+    "gcode_flavor": "marlin", "nozzle_diameter": "0.4", "printable_area": "0x0,256x0,256x256,0x256", "printable_height": "256",
+    "layer_height": "0.2", "initial_layer_print_height": "0.2", "wall_loops": "2", "sparse_infill_density": "15%",
+    "top_shell_layers": "4", "bottom_shell_layers": "3", "line_width": "0.42", "outer_wall_line_width": "0.42",
+    "inner_wall_line_width": "0.45", "sparse_infill_line_width": "0.45", "internal_solid_infill_line_width": "0.42",
+    "top_surface_line_width": "0", "initial_layer_line_width": "125%", "elefant_foot_compensation": "0.1",
+    "default_acceleration": "6000", "outer_wall_acceleration": "5000", "inner_wall_acceleration": "0", "bridge_acceleration": "50%",
+    "initial_layer_acceleration": "500", "travel_acceleration": "10000", "travel_speed": "500", "outer_wall_speed": "200",
+    "inner_wall_speed": "300", "sparse_infill_speed": "270", "internal_solid_infill_speed": "250", "top_surface_speed": "180",
+    "bridge_speed": "50", "initial_layer_speed": "50", "initial_layer_infill_speed": "105", "filament_diameter": "1.75",
+    "filament_flow_ratio": "0.98", "filament_density": "1.24", "filament_max_volumetric_speed": "12", "retraction_length": "0.8",
+    "retraction_speed": "30", "retraction_minimum_travel": "1", "z_hop": "0.4", "wipe": "1", "wipe_distance": "2",
+    "fan_min_speed": "60", "fan_max_speed": "80", "overhang_fan_speed": "100", "enable_overhang_bridge_fan": "1",
+    "close_fan_the_first_x_layers": "1", "reduce_fan_stop_start_freq": "1", "slow_down_layer_time": "6",
+    "fan_cooling_layer_time": "80", "slow_down_for_layer_cooling": "1", "slow_down_min_speed": "20",
+    "nozzle_temperature_initial_layer": "225", "nozzle_temperature": "215", "curr_bed_type": "Textured PEI Plate",
+    "textured_plate_temp_initial_layer": "65", "textured_plate_temp": "60", "seam_gap": "10%", "wall_sequence": "inner wall/outer wall",
+    "machine_start_gcode": "G28 ; home {really}\\nG1 Z5 F600", "machine_end_gcode": "G1 Z{max_layer_z} F600\\nM84",
+    "layer_change_gcode": "M73 L{layer_num+1}",
+}
+
+
+def sliced(data, **changes):
+    """Runs `slice` with some settings changed, or left out if they are None."""
+    with tempfile.TemporaryDirectory() as d:
+        model, out, conf = Path(d, "m.stl"), Path(d, "o.gcode"), Path(d, "s.txt")
+        model.write_bytes(data)
+        conf.write_text("".join(f"; {k} = {v}\n" for k, v in {**PRINTER, **changes}.items() if v is not None), encoding="utf-8")
+        r = subprocess.run([ENGINE, "slice", str(model), str(out), "--settings", str(conf)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        return r, out.read_text() if out.exists() else None
+
+
+def table(at=100):
+    """A plate on two legs, so that there is a bridge."""
+    a = at
+    return stl(box(a, a, 0, a + 8, a + 20, 4) + box(a + 16, a, 0, a + 24, a + 20, 4) + box(a, a, 4, a + 24, a + 20, 8))
+
+
+def test_slice_is_safe_to_follow():
+    for data in (table(), stl(box(100, 100, 0, 120, 120, 6)), stl(prism([(128 + 9 * math.cos(i / 32 * math.pi), 128 + 9 * math.sin(i / 32 * math.pi)) for i in range(64)], 5.0))):
+        for flavor in ("marlin", "klipper"):
+            r, text = sliced(data, gcode_flavor=flavor)
+            assert r.returncode == 0, r.stderr
+            Print(text)
+            assert json.loads(r.stdout)["ignored"] == []
+
+
+def test_slice_draws_what_the_preview_draws():
+    data = stl(box(100, 100, 0, 120, 120, 6))
+    _, text = sliced(data)
+    _, seen = run(data, "--walls", "2", "--inner-width", "450", "--infill", "15")
+    p = Print(text)
+    length = lambda k, f: sum(math.dist(l[2], l[3]) for l in p.lines if l[0] == k and l[1] == f)
+    for k in (5, 29):
+        for f, walls in seen[k].walls.items():
+            # Each wall stops 0.04 mm before its start.
+            want = sum(math.dist(a, b) for w in walls for a, b in zip(w, w[1:])) - 0.04 * len(walls)
+            assert abs(length(k, f) - want) < 0.005 * len(walls), (k, f)
+    # The first layer has lines of 0.5 mm and is pulled in by 0.1.
+    xs = [l[2][0] for l in p.lines if l[0] == 0 and l[1] == "Outer wall"]
+    assert (min(xs), max(xs)) == (100.35, 119.65)
+    used = sum(l[4] for l in p.lines)
+    assert abs(used - json.loads(sliced(data)[0].stdout)["filament_mm"]) < 0.02
+
+
+def test_slice_plastic_and_speed():
+    _, text = sliced(stl(box(60, 60, 0, 160, 160, 2)))
+    p = Print(text)
+    for layer, feature, a, b, feed, speed, push, fan in p.lines:
+        d = math.dist(a, b)
+        if d < 5:
+            continue
+        width = 0.5 if layer == 0 else {"Outer wall": 0.42, "Inner wall": 0.45, "Sparse infill": 0.45}.get(feature, 0.42)
+        area = (width - 0.2 * (1 - math.pi / 4)) * 0.2 * 0.98
+        assert abs(feed * math.pi * 0.875 ** 2 - d * area) < 0.002 * d * area
+        want = (50 if feature.endswith("wall") else 105) if layer == 0 else {"Outer wall": 200, "Inner wall": 300, "Sparse infill": 270, "Top surface": 180}.get(feature, 250)
+        assert abs(speed - min(want, 12 / area)) < 0.02, (layer, feature, speed)
+        assert push == (500 if layer == 0 else {"Outer wall": 5000}.get(feature, 6000)), (layer, feature, push)
+
+
+def test_slice_cools_small_layers():
+    small = stl(box(100, 100, 0, 112, 112, 4))
+    p = Print(sliced(small)[1])
+    assert all(t > 5.9 for t in p.times[1:-1]), p.times
+    assert p.fans[-2][1] == 204 and all(f == 0 for k, f in p.fans if k == 0), p.fans
+    # A tiny layer stops at the slowest speed.
+    assert abs(min(l[5] for l in Print(sliced(stl(box(100, 100, 0, 104, 104, 4)))[1]).lines) - 20) < 0.02
+    fast = Print(sliced(small, slow_down_for_layer_cooling="0")[1])
+    assert fast.times[5] < 5
+    # Only the bridge gets the full fan.
+    bridge = Print(sliced(table())[1])
+    assert {l[1] for l in bridge.lines if l[7] == 255} == {"Bridge"}
+
+
+def test_slice_temperatures():
+    data = stl(box(100, 100, 0, 120, 120, 2))
+    steps = Print(sliced(data)[1]).steps
+    assert steps == [(-1, "M140 S65"), (-1, "M190 S65"), (-1, "M104 S225"), (-1, "M109 S225"), (1, "M104 S215"), (1, "M140 S60"), (9, "M104 S0"), (9, "M140 S0")], steps
+    # A start G-code that heats does it alone.
+    steps = Print(sliced(data, machine_start_gcode="M190 S65\\nM109 S225")[1]).steps
+    assert steps[:3] == [(-1, "M190 S65"), (-1, "M109 S225"), (1, "M104 S215")], steps
+
+
+def test_slice_refuses_what_it_cannot_do():
+    cube = stl(box(100, 100, 0, 120, 120, 2))
+    for name, value in [("enable_support", "1"), ("spiral_mode", "1"), ("raft_layers", "2"), ("z_offset", "0.1"), ("gcode_flavor", "reprapfirmware"),
+                        ("nozzle_diameter", "0.4,0.4"), ("nozzle_temperature", "20"), ("nozzle_temperature", None), ("nozzle_temperature", "nan"),
+                        ("outer_wall_speed", "0"), ("layer_height", "0.5"), ("printable_area", None), ("printable_height", "1"),
+                        ("curr_bed_type", "Glass"), ("bed_exclude_area", "0x0,110x0,110x110,0x110"), ("textured_plate_temp", "500"),
+                        ("machine_start_gcode", "M104 S{nozzle_temperature[0]}"), ("layer_change_gcode", "{if layer_num > 3}M1{endif}"),
+                        ("machine_end_gcode", "G1 X[first_layer_center]")]:
+        r, text = sliced(cube, **{name: value})
+        assert r.returncode == 1 and r.stderr.strip() and text is None, (name, value, r)
+    for data in (stl(box(-5, 0, 0, 15, 20, 2)), stl(box(250, 0, 0, 260, 20, 2)), stl(box(100, 100, 0, 120, 120, 2)[:-1]), stl(box(100, 100, 0, 120, 120, 0.05))):
+        r, text = sliced(data)
+        assert r.returncode == 1 and r.stderr.strip() and text is None, r
+    r, _ = sliced(cube, skirt_loops="2", brim_type="auto_brim")
+    assert json.loads(r.stdout)["ignored"] == ["skirt_loops", "brim_type"]
 
 
 def test_version():

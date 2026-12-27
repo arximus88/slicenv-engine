@@ -52,3 +52,66 @@ def layers(text):
 
 def area(p):
     return sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(p, p[1:])) / 2
+
+
+class Print:
+    """What a printer would do with a file. Fails on a command that could harm it or the part."""
+
+    def __init__(self, text, plate=(0, 0, 256, 256), hop=0.4, least=1.0):
+        self.lines, self.fans, self.times, self.heat, self.steps = [], [], [], {}, []
+        x = y = None
+        z, e, back, speed, layer, feature, push, fan = 0.0, 0.0, 0.0, 0.0, -1, None, None, 0
+        relative = printing = False
+        for line in text.splitlines():
+            if line == "; CHANGE_LAYER":
+                layer += 1
+                self.times.append(0.0)
+            elif line.startswith("; FEATURE:"):
+                feature = line.split(": ")[1]
+            elif line.startswith("; Z_HEIGHT:"):
+                top = float(line.split(":")[1])
+            code = line.split(";")[0].split()
+            if not code:
+                continue
+            word = {c[0]: float(c[1:]) for c in code[1:] if re.fullmatch(r"[A-Z]-?[0-9.]+", c)}
+            if code[0] in ("M104", "M109", "M140", "M190"):
+                self.heat[code[0]] = word["S"]
+                self.steps.append((layer, line))
+            elif code[0] == "M83":
+                # The start G-code of the printer may move in its own way before this.
+                relative = relative or layer >= 0 or "use relative" in line
+            elif code[0] == "M82":
+                relative = False
+            elif code[0] == "M106":
+                fan = word["S"]
+                self.fans.append((layer, fan))
+            elif code[0] == "M204" and "S" in word:
+                push = word["S"]
+            elif code[0] == "G1" and relative:
+                assert all(c[0] in "XYZEF" for c in code[1:]), line
+                speed = word.get("F", speed)
+                assert speed > 0, line
+                to = (word.get("X", x), word.get("Y", y), word.get("Z", z))
+                far = 0.0 if x is None or to[0] is None else math.dist((x, y), to[:2])
+                feed = word.get("E", 0.0)
+                if layer >= 0:
+                    self.times[layer] += 60 * max(far, abs(to[2] - z), abs(feed) if not far else 0) / speed
+                if "X" in word:
+                    assert plate[0] <= to[0] <= plate[2] and plate[1] <= to[1] <= plate[3], line
+                if feed > 0 and "X" in word:
+                    assert self.heat.get("M109", 0) >= 150, "cold extrusion"
+                    assert back == 0 and abs(z - top) < 1e-9, line
+                    self.lines.append((layer, feature, (x, y), to[:2], feed, speed / 60, push, fan))
+                elif feed > 0:
+                    back = round(back - feed, 5)
+                    assert back <= 0, line
+                    back = 0.0
+                elif feed < 0:
+                    back = round(back - feed, 5)
+                elif "X" in word and (x is None or far >= least):
+                    # A long way over the part is made high and with the filament pulled back, except inside the infill.
+                    high = back > 0 and z >= min(top + hop, top + 100) - 1e-9
+                    assert high or feature in ("Sparse infill", "Internal solid infill"), line
+                x, y, z = to
+        assert back > 0, "the filament is left in the nozzle"
+        assert self.heat["M104"] == 0 and self.heat["M140"] == 0, "the heaters stay on"

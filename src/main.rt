@@ -2,10 +2,12 @@
 // Copyright 2026 Borys Kharchenko
 // SPDX-License-Identifier: Apache-2.0
 
-//! The slicing engine of Slicenv. For now it draws a fast preview: the outer wall of each layer of
-//! a binary STL, as G-code with Bambu Studio's comments. The file is for viewing only.
+//! The slicing engine of Slicenv. `preview` draws the walls and the infill of a binary STL as G-code
+//! with Bambu Studio's comments, for viewing only. `slice` adds what a printer needs; no printer has
+//! tried it yet.
 //!
-//! `slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]`
+//! `slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N] ...`
+//! `slicenv-engine slice MODEL.stl OUT.gcode --settings FILE`
 //! `slicenv-engine --version`
 //!
 //! Lengths are whole micrometres. The geometry kernel and the extrusion arithmetic are the proved
@@ -15,6 +17,7 @@
 
 mod contours;
 mod infill;
+mod printer;
 
 use std::process::ExitCode;
 
@@ -27,13 +30,40 @@ const LIMIT: u64 = 1 << 30;
 /// The number after the version is the protocol: what the options and the output mean.
 const VERSION: &str = "slicenv-engine 0.1.1 protocol 1";
 
+/// The widths of the lines, in micrometres.
+#[derive(Clone, Copy)]
+struct Widths {
+    outer: u64,
+    inner: u64,
+    sparse: u64,
+    solid: u64,
+    top: u64,
+}
+
+impl Widths {
+    fn all(width: u64) -> Widths {
+        Widths { outer: width, inner: width, sparse: width, solid: width, top: width }
+    }
+
+    fn of(&self, feature: &str) -> u64 {
+        match feature {
+            "Outer wall" => self.outer,
+            "Inner wall" => self.inner,
+            "Sparse infill" => self.sparse,
+            "Top surface" => self.top,
+            _ => self.solid,
+        }
+    }
+}
+
 struct Settings {
     first: u64,
     layer: u64,
-    width: u64,
     walls: u64,
-    /// The width of every line but the outer wall. 0 is the same width.
-    inner_width: u64,
+    first_widths: Widths,
+    widths: Widths,
+    /// How far the first layer is pulled in, because it is pressed wide.
+    foot: u64,
     /// How much of the inside is plastic, in percent. Without it there are only walls.
     infill: Option<u64>,
     /// How many layers are solid at a top and at a bottom.
@@ -42,8 +72,8 @@ struct Settings {
 }
 
 impl Settings {
-    fn inner(&self) -> u64 {
-        if self.inner_width == 0 { self.width } else { self.inner_width }
+    fn widths(&self, k: usize) -> Widths {
+        if k == 0 { self.first_widths } else { self.widths }
     }
 }
 
@@ -287,17 +317,20 @@ struct Drawing {
     fill: Vec<(&'static str, Vec<Path>)>,
 }
 
+/// The shape and the height of walls, and whether they are of the first layer.
+type Shape = (usize, u64, bool);
+
 struct Filled {
     /// The height and the shapes that the infill depends on.
     key: Vec<usize>,
-    /// The shape and the height of the walls that it was checked with.
-    shape: (usize, u64),
+    /// The walls that it was checked with.
+    shape: Shape,
     fill: Vec<(&'static str, Vec<Path>)>,
 }
 
 /// The walls of a layer `height` high.
-fn walls(parts: &[Part], set: &Settings, height: u64) -> Option<Drawing> {
-    let (width, inner_width) = (set.width as f64, set.inner() as f64);
+fn walls(parts: &[Part], count: u64, w: Widths, height: u64) -> Option<Drawing> {
+    let (width, inner_width) = (w.outer as f64, w.inner as f64);
     let (mut outer, mut inner): (Vec<Loop>, Vec<Loop>) = (Vec::new(), Vec::new());
     for part in parts {
         // The middle of the wall is half a line inside.
@@ -307,8 +340,8 @@ fn walls(parts: &[Part], set: &Settings, height: u64) -> Option<Drawing> {
             let thin = contours::thin(part, &middle, width, 100.0)?;
             outer.extend(thin.into_iter().flatten());
         }
-        for k in 1..set.walls {
-            let (more, _) = contours::inside(part, (width + inner_width / 2.0) + spacing(set.inner(), height) * (k - 1) as f64)?;
+        for k in 1..count {
+            let (more, _) = contours::inside(part, (width + inner_width / 2.0) + spacing(w.inner, height) * (k - 1) as f64)?;
             if more.is_empty() {
                 break;
             }
@@ -320,9 +353,9 @@ fn walls(parts: &[Part], set: &Settings, height: u64) -> Option<Drawing> {
 }
 
 /// What is inside the walls of `parts`, with a small overlap that joins the infill to them.
-fn within(parts: &[Part], set: &Settings, height: u64) -> Option<Vec<Part>> {
-    let line = spacing(set.inner(), height);
-    let walls = if set.walls < 2 { (set.width as f64 + spacing(set.width, height)) / 2.0 } else { set.width as f64 + set.inner() as f64 / 2.0 + line * (set.walls as f64 - 1.5) };
+fn within(parts: &[Part], count: u64, w: Widths, height: u64) -> Option<Vec<Part>> {
+    let line = spacing(w.inner, height);
+    let walls = if count < 2 { (w.outer as f64 + spacing(w.outer, height)) / 2.0 } else { w.outer as f64 + w.inner as f64 / 2.0 + line * (count as f64 - 1.5) };
     let mut out = Vec::new();
     for part in parts {
         out.append(&mut contours::inset(part, (walls - 0.15 * line).max(walls / 2.0))?);
@@ -330,9 +363,10 @@ fn within(parts: &[Part], set: &Settings, height: u64) -> Option<Vec<Part>> {
     Some(out)
 }
 
-/// The infill of layer `k`, `height` high. `shapes[of[k]]` are its parts.
-fn fill(k: usize, height: u64, density: u64, shapes: &[Vec<Part>], of: &[usize], set: &Settings, joined: bool) -> Option<Vec<(&'static str, Vec<Path>)>> {
-    let inner = within(&shapes[of[k]], set, height)?;
+/// The infill of layer `k`, `height` high, whose parts are `parts`. `shapes[of[i]]` are those of layer `i`.
+fn fill(k: usize, height: u64, density: u64, parts: &[Part], shapes: &[Vec<Part>], of: &[usize], set: &Settings, joined: bool) -> Option<Vec<(&'static str, Vec<Path>)>> {
+    let w = set.widths(k);
+    let inner = within(parts, set.walls, w, height)?;
     if inner.is_empty() {
         return Some(Vec::new());
     }
@@ -360,7 +394,7 @@ fn fill(k: usize, height: u64, density: u64, shapes: &[Vec<Part>], of: &[usize],
             near.push(layer(k - i));
         }
     }
-    let line = spacing(set.inner(), height);
+    let line = spacing(w.inner, height);
     let under = if k > 0 { layer(k - 1) } else { none };
     let mut places = infill::places(&inner, &near, layer(k + 1), under, line, if density > 0 { infill::SMALL } else { 0.0 })?;
     if density == 100 {
@@ -371,9 +405,11 @@ fn fill(k: usize, height: u64, density: u64, shapes: &[Vec<Part>], of: &[usize],
     let mut out = Vec::new();
     let bottom = if k > 0 { "Bridge" } else { "Bottom surface" };
     for (feature, parts) in [(bottom, &places.bottom), ("Internal solid infill", &places.solid), ("Top surface", &places.top)] {
+        let line = spacing(w.of(feature), height);
         out.push((feature, infill::hatch(parts, line, line / 2.0, line / 2.0, turned, joined)?));
     }
     if density > 0 {
+        let line = spacing(w.sparse, height);
         out.push(("Sparse infill", infill::hatch(&places.sparse, line * 100.0 / density as f64, line / 2.0, line, turned, false)?));
     }
     out.retain(|f| !f.1.is_empty());
@@ -466,7 +502,18 @@ fn plastic(width: u64, height: u64) -> u64 {
     (spacing(width, height) * height as f64).round() as u64 * 100
 }
 
-fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> {
+/// The parts of every layer.
+struct Layers {
+    shapes: Vec<Vec<Part>>,
+    /// Which shape each layer has.
+    of: Vec<usize>,
+    /// The same, but shapes that differ only by rounding are one.
+    like: Vec<usize>,
+    open_chains: usize,
+    open_layers: usize,
+}
+
+fn survey(model: &Model, set: &Settings) -> Result<Layers, String> {
     let tris = &model.tris;
     let n = tris.len();
     let mut high = Vec::with_capacity(n);
@@ -552,93 +599,134 @@ fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> 
         }
         of.push(shapes.len() - 1);
     }
-    // 1.75 mm filament: pi * 875^2 square micrometres.
-    let area = 2405282;
-    let mut out = String::new();
-    out.push_str("; HEADER_BLOCK_START\n; Slicenv fast preview, not for printing\n");
-    out.push_str(&format!("; total layer number: {}\n; HEADER_BLOCK_END\nG90\nM82\n", layers));
-    let of_fill: Vec<usize> = of.iter().map(|&s| like[s]).collect();
-    let mut total_loops = 0;
-    let mut drawn = (usize::MAX, 0);
-    let mut walls_of = Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new() };
-    // Of the last even and of the last odd layer.
-    let mut filled = [Filled { key: Vec::new(), shape: drawn, fill: Vec::new() }, Filled { key: Vec::new(), shape: drawn, fill: Vec::new() }];
-    for k in 0..of.len() {
-        let (h, top) = heights(k as u64, set);
-        let shape = (of[k], h);
-        if drawn != shape {
-            walls_of = match walls(&shapes[of[k]], set, h) {
+    let like = of.iter().map(|&s| like[s]).collect();
+    Ok(Layers { shapes, of, like, open_chains: total_open, open_layers })
+}
+
+/// Draws the layers one after another and keeps what the next ones can use again.
+struct Painter {
+    now: Drawing,
+    drawn: Shape,
+    /// Of the last even and of the last odd layer.
+    filled: [Filled; 2],
+}
+
+impl Painter {
+    fn new() -> Painter {
+        let none = (usize::MAX, 0, false);
+        let filled = || Filled { key: Vec::new(), shape: none, fill: Vec::new() };
+        Painter { now: Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new() }, drawn: none, filled: [filled(), filled()] }
+    }
+
+    /// Leaves the lines of layer `k` in `now`, after a proved check that they do not cross.
+    fn draw(&mut self, k: usize, layers: &Layers, set: &Settings) -> Result<(), String> {
+        let (h, _) = heights(k as u64, set);
+        let of = &layers.like;
+        let shape = (layers.of[k], h, k == 0);
+        let mut pulled: Vec<Part> = Vec::new();
+        let mut parts: &[Part] = &layers.shapes[layers.of[k]];
+        // The infill needs less precision than the walls.
+        let mut round: &[Part] = &layers.shapes[of[k]];
+        if k == 0 && set.foot > 0 {
+            for part in parts {
+                match contours::inset(part, set.foot as f64) {
+                    Some(mut p) => pulled.append(&mut p),
+                    None => return Err("the first layer could not be pulled in".to_string()),
+                }
+            }
+            parts = &pulled;
+            round = &pulled;
+        }
+        if self.drawn != shape {
+            self.now = match walls(parts, set.walls, set.widths(k), h) {
                 Some(w) => w,
                 None => return Err(format!("the walls of layer {} could not be drawn", k + 1)),
             };
-            drawn = shape;
+            self.drawn = shape;
         }
         let mut key = vec![h as usize];
         if set.infill.is_some() {
             let first = set.bottom.max(1) as usize;
             for i in 0..first + set.top.max(1) as usize + 1 {
-                key.push(if k + i < first || k + i - first >= of.len() { usize::MAX } else { of_fill[k + i - first] });
+                key.push(if k + i < first || k + i - first >= of.len() { usize::MAX } else { of[k + i - first] });
             }
         }
-        let old = &mut filled[k % 2];
+        let old = &mut self.filled[k % 2];
         let known = old.key == key;
         if known && old.shape == shape {
             // These walls and this infill have been checked together.
-            walls_of.fill = old.fill.clone();
-        } else {
-            walls_of.fill = if known { old.fill.clone() } else { Vec::new() };
-            let mut good = false;
-            // Lines on their own are the way out if rounding makes the ends that join them cross something.
-            for joined in [true, false] {
-                if let Some(density) = set.infill {
-                    if !known || !joined {
-                        walls_of.fill = match fill(k, h, density, &shapes, &of_fill, set, joined) {
-                            Some(f) => f,
-                            None => return Err(format!("the infill of layer {} could not be drawn", k + 1)),
-                        };
-                    }
-                }
-                if slicing::uncrossed(&edges(&walls_of)) {
-                    good = true;
-                    break;
-                }
-            }
-            if !good {
-                return Err(format!("the lines of layer {} cross", k + 1));
-            }
-            *old = Filled { key, shape, fill: walls_of.fill.clone() };
+            self.now.fill = old.fill.clone();
+            return Ok(());
         }
+        self.now.fill = if known { old.fill.clone() } else { Vec::new() };
+        // Lines on their own are the way out if rounding makes the ends that join them cross something.
+        for joined in [true, false] {
+            if let Some(density) = set.infill {
+                if !known || !joined {
+                    self.now.fill = match fill(k, h, density, round, &layers.shapes, of, set, joined) {
+                        Some(f) => f,
+                        None => return Err(format!("the infill of layer {} could not be drawn", k + 1)),
+                    };
+                }
+            }
+            if slicing::uncrossed(&edges(&self.now)) {
+                *old = Filled { key, shape, fill: self.now.fill.clone() };
+                return Ok(());
+            }
+        }
+        Err(format!("the lines of layer {} cross", k + 1))
+    }
+}
+
+fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> {
+    let layers = survey(model, set)?;
+    // 1.75 mm filament: pi * 875^2 square micrometres.
+    let area = 2405282;
+    let mut out = String::new();
+    out.push_str("; HEADER_BLOCK_START\n; Slicenv fast preview, not for printing\n");
+    out.push_str(&format!("; total layer number: {}\n; HEADER_BLOCK_END\nG90\nM82\n", layers.of.len()));
+    let mut total_loops = 0;
+    let mut painter = Painter::new();
+    for k in 0..layers.of.len() {
+        painter.draw(k, &layers, set)?;
+        let now = &painter.now;
+        let (h, top) = heights(k as u64, set);
+        let w = set.widths(k);
         out.push_str(&format!(
             "; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\nG0 Z{} F1200\n",
             mm(top as i64), mm(h as i64), mm(top as i64)
         ));
-        for (feature, group, width) in [("Outer wall", &walls_of.outer, set.width), ("Inner wall", &walls_of.inner, set.inner())] {
+        for (feature, group) in [("Outer wall", &now.outer), ("Inner wall", &now.inner)] {
             if group.is_empty() {
                 continue;
             }
             total_loops += group.len();
-            out.push_str(&format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(width as i64)));
+            out.push_str(&format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(w.of(feature) as i64)));
             for p in group {
-                path(p, true, model, plastic(width, h), area, &mut out)?;
+                path(p, true, model, plastic(w.of(feature), h), area, &mut out)?;
             }
         }
-        for (feature, lines) in &walls_of.fill {
-            out.push_str(&format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(set.inner() as i64)));
+        for (feature, lines) in &now.fill {
+            out.push_str(&format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(w.of(feature) as i64)));
             for p in lines {
-                path(p, false, model, plastic(set.inner(), h), area, &mut out)?;
+                path(p, false, model, plastic(w.of(feature), h), area, &mut out)?;
             }
         }
     }
-    std::fs::write(out_path, out.as_bytes()).map_err(|_| "cannot write the G-code".to_string())?;
+    save(out_path, &out)?;
     println!(
         "{{\"layers\":{},\"loops\":{},\"open_chains\":{},\"open_layers\":{},\"triangles\":{}}}",
-        layers, total_loops, total_open, open_layers, n
+        layers.of.len(), total_loops, layers.open_chains, layers.open_layers, model.tris.len()
     );
     Ok(())
 }
 
+fn save(path: &str, text: &str) -> Result<(), String> {
+    std::fs::write(path, text.as_bytes()).map_err(|_| "cannot write the G-code".to_string())
+}
+
 fn usage() -> ExitCode {
-    eprintln!("usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]\n           [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]\n       slicenv-engine --version");
+    eprintln!("usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]\n           [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]\n       slicenv-engine slice MODEL.stl OUT.gcode --settings FILE\n       slicenv-engine --version");
     ExitCode::from(2)
 }
 
@@ -648,10 +736,15 @@ fn main() -> ExitCode {
         println!("{}", VERSION);
         return ExitCode::SUCCESS;
     }
+    if args.len() == 6 && args[1] == "slice" && args[4] == "--settings" {
+        return finish(slice(&args[2], &args[3], &args[5]));
+    }
     if args.len() < 4 || args[1] != "preview" {
         return usage();
     }
-    let mut set = Settings { first: 200, layer: 200, width: 420, walls: 1, inner_width: 0, infill: None, top: 4, bottom: 3 };
+    let widths = Widths::all(420);
+    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3 };
+    let (mut width, mut inner_width) = (420, None);
     let mut i = 4;
     while i < args.len() {
         let (least, most) = match args[i].as_str() {
@@ -667,9 +760,9 @@ fn main() -> ExitCode {
         match args[i].as_str() {
             "--first-layer" => set.first = value,
             "--layer" => set.layer = value,
-            "--width" => set.width = value,
+            "--width" => width = value,
             "--walls" => set.walls = value,
-            "--inner-width" => set.inner_width = value,
+            "--inner-width" => inner_width = Some(value),
             "--infill" => set.infill = Some(value),
             "--top" => set.top = value,
             "--bottom" => set.bottom = value,
@@ -677,17 +770,28 @@ fn main() -> ExitCode {
         }
         i += 2;
     }
-    let data = match std::fs::read(&args[2]) {
-        Ok(d) => d,
-        Err(_) => {
-            eprintln!("cannot read {}", args[2]);
-            return ExitCode::from(1);
-        }
+    set.widths = Widths { outer: width, ..Widths::all(inner_width.unwrap_or(width)) };
+    set.first_widths = set.widths;
+    finish(open(&args[2]).and_then(|model| preview(&model, &set, &args[3])))
+}
+
+fn open(path: &str) -> Result<Model, String> {
+    match std::fs::read(path) {
+        Ok(data) => read_stl(&data),
+        Err(_) => Err(format!("cannot read {}", path)),
+    }
+}
+
+fn slice(model: &str, out: &str, settings: &str) -> Result<(), String> {
+    let text = match std::fs::read(settings) {
+        Ok(data) => String::from_utf8_lossy(&data).to_string(),
+        Err(_) => return Err(format!("cannot read {}", settings)),
     };
-    let done = match read_stl(&data) {
-        Ok(model) => preview(&model, &set, &args[3]),
-        Err(e) => Err(e),
-    };
+    let printer = printer::Printer::read(&text)?;
+    printer::print(&open(model)?, &printer, out)
+}
+
+fn finish(done: Result<(), String>) -> ExitCode {
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
