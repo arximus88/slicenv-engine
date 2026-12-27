@@ -57,7 +57,7 @@ def area(p):
 class Print:
     """What a printer would do with a file. Fails on a command that could harm it or the part."""
 
-    def __init__(self, text, plate=(0, 0, 256, 256), hop=0.4, least=1.0):
+    def __init__(self, text, plate=(0, 0, 256, 256), hop=0.4, least=1.0, lazy=False):
         self.lines, self.fans, self.times, self.heat, self.steps = [], [], [], {}, []
         x = y = None
         z, e, back, speed, layer, feature, push, fan = 0.0, 0.0, 0.0, 0.0, -1, None, None, 0
@@ -108,10 +108,10 @@ class Print:
                     back = 0.0
                 elif feed < 0:
                     back = round(back - feed, 5)
-                elif "X" in word and (x is None or far >= least):
-                    # A long way over the part is made high and with the filament pulled back, except inside the infill.
+                elif "X" in word and x is not None and far >= least and not (lazy and feature == "Sparse infill"):
+                    # A long way over the part is made high and with the filament pulled back.
                     high = back > 0 and z >= min(top + hop, top + 100) - 1e-9
-                    assert high or feature in ("Sparse infill", "Internal solid infill"), line
+                    assert high, line
                 x, y, z = to
         assert back > 0, "the filament is left in the nozzle"
         assert self.heat["M104"] == 0 and self.heat["M140"] == 0, "the heaters stay on"
