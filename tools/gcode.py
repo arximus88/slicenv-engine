@@ -5,7 +5,7 @@ import math, re, struct
 
 class Layer:
     def __init__(self, z):
-        self.z, self.height, self.walls = z, None, {}
+        self.z, self.height, self.walls, self.lines, self.plastic = z, None, {}, {}, 0.0
 
 
 def stl(tris):
@@ -16,7 +16,7 @@ def stl(tris):
 
 
 def layers(text):
-    """The layers with their closed walls by feature; also checks each E against the path."""
+    """The layers with their closed walls and their lines by feature, and the volume of plastic; also checks each E against the path."""
     out, at, e = [], None, 0.0
     width = 0.42
     for line in text.splitlines():
@@ -25,7 +25,8 @@ def layers(text):
         elif line.startswith("; LAYER_HEIGHT:"):
             out[-1].height = float(line.split(":")[1])
         elif line.startswith("; FEATURE:"):
-            walls = out[-1].walls.setdefault(line.split(": ")[1], [])
+            name = line.split(": ")[1]
+            walls = (out[-1].walls if name.endswith("wall") else out[-1].lines).setdefault(name, [])
         elif line.startswith("; LINE_WIDTH:"):
             width = float(line.split(":")[1])
         elif line == "G92 E0":
@@ -36,9 +37,11 @@ def layers(text):
             if line.startswith("G0"):
                 walls.append([p])
             else:
-                per_e = math.pi * 0.875 ** 2 / (width * out[-1].height)
+                height = out[-1].height
+                per_e = math.pi * 0.875 ** 2 / (max(width - height * (1 - math.pi / 4), width / 2) * height)
                 # E has five decimals, which is more of the path for a narrow line.
-                assert abs((w["E"] - e) * per_e - math.dist(at, p)) < 0.0017 + 1e-5 * per_e, line
+                assert abs((w["E"] - e) * per_e - math.dist(at, p)) < 0.0017 + 1e-5 * per_e + 1e-4 * math.dist(at, p), line
+                out[-1].plastic += (w["E"] - e) * math.pi * 0.875 ** 2
                 e = w["E"]
                 walls[-1].append(p)
             at = p

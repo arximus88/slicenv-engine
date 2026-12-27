@@ -1,0 +1,264 @@
+// Copyright 2026 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! What goes inside the walls: which places are solid, and the lines that fill them.
+
+use crate::contours::{self, Part, Point};
+
+pub type Path = Vec<Point>;
+
+/// Sparse places smaller than this are filled solid, as in OrcaSlicer: 15 square millimetres.
+const SMALL: f64 = 15.0e6;
+
+/// The places of one layer inside its walls.
+pub struct Places {
+    /// Nothing is above.
+    pub top: Vec<Part>,
+    /// Nothing is below.
+    pub bottom: Vec<Part>,
+    /// Close to such a place, a few layers under or over it.
+    pub solid: Vec<Part>,
+    pub sparse: Vec<Part>,
+}
+
+/// Sorts out the places of `inner`, the layer without its walls. `near` are the outlines of the layers
+/// that have to cover a place for it to be sparse, `above` and `below` the next ones. `line` is the
+/// width of a line: what is thinner does not count.
+pub fn places(inner: &[Part], near: &[&[Part]], above: &[Part], below: &[Part], line: f64) -> Option<Places> {
+    let half = line / 2.0;
+    let open = contours::without(inner, &contours::covered(inner, near)?)?;
+    let covered = contours::without(inner, &contours::opened(&open, half)?)?;
+    let mut sparse = contours::opened(&covered, half)?;
+    sparse.retain(|p| contours::area(p) >= SMALL);
+    let solid = contours::without(inner, &sparse)?;
+    if solid.is_empty() {
+        return Some(Places { top: Vec::new(), bottom: Vec::new(), solid, sparse });
+    }
+    let top = contours::opened(&contours::without(&solid, above)?, half)?;
+    let rest = contours::without(&solid, &top)?;
+    let bottom = contours::opened(&contours::without(&rest, below)?, half)?;
+    let rest = contours::without(&rest, &bottom)?;
+    let wide = contours::opened(&rest, half)?;
+    // Strips between them that are thinner than a line go to a neighbour, or nothing would fill them.
+    let strips = contours::without(&rest, &wide)?;
+    if strips.is_empty() {
+        return Some(Places { top, bottom, solid: wide, sparse });
+    }
+    let bottom = with(&bottom, &strips, half)?;
+    let strips = contours::without(&strips, &bottom)?;
+    let top = with(&top, &strips, half)?;
+    let solid = contours::without(&contours::without(&solid, &top)?, &bottom)?;
+    Some(Places { top, bottom, solid, sparse })
+}
+
+/// `parts` and those strips next to them that make them wider.
+fn with(parts: &[Part], strips: &[Part], half: f64) -> Option<Vec<Part>> {
+    if parts.is_empty() || strips.is_empty() {
+        return Some(parts.to_vec());
+    }
+    let mut all = parts.to_vec();
+    all.extend_from_slice(strips);
+    contours::opened(&contours::joined(&all)?, half)
+}
+
+/// Where a line meets the outline.
+#[derive(Clone, Copy)]
+struct Hit {
+    /// Which line, and how far along it.
+    line: i64,
+    v: i64,
+    at: Point,
+    /// The loop, its edge, and how far along the edge.
+    ring: usize,
+    edge: usize,
+    t: f64,
+}
+
+const NONE: usize = usize::MAX;
+
+/// Parallel lines `step` apart over `parts`, at 45 degrees, or at 135 if `turned`. They keep `edge`
+/// from the outline. Lines of different layers are in the same places. With `joined`, the end of a line
+/// goes on along the outline to the next one, so most of a part is one path. Paths under `shortest`
+/// are left out.
+pub fn hatch(parts: &[Part], step: f64, edge: f64, shortest: f64, turned: bool, joined: bool) -> Option<Vec<Path>> {
+    let mut out = Vec::new();
+    for part in parts {
+        for left in &contours::inset(part, edge)? {
+            lines(left, step, shortest, turned, joined, &mut out)?;
+        }
+    }
+    Some(out)
+}
+
+fn lines(part: &Part, step: f64, shortest: f64, turned: bool, joined: bool, out: &mut Vec<Path>) -> Option<()> {
+    let apart = step * std::f64::consts::SQRT_2;
+    // Along a line `u` stays the same, and `v` grows.
+    let turn = |p: Point| if turned { (p.1 - p.0, p.0 + p.1) } else { (p.0 + p.1, p.1 - p.0) };
+    let mut corners: Vec<i64> = part.iter().flatten().map(|&p| turn(p).0).collect();
+    corners.sort_unstable();
+    if corners.is_empty() {
+        return Some(());
+    }
+    // A line that passes within a micrometre of a corner could end up on the wrong side of it, so it moves
+    // a little. `at[k - low]` is the `u` of line `k`.
+    let low = (corners[0] as f64 / apart).floor() as i64;
+    let high = (corners[corners.len() - 1] as f64 / apart).ceil() as i64;
+    let mut at: Vec<i64> = Vec::new();
+    for line in low..high + 1 {
+        let u = (line as f64 * apart).round() as i64;
+        let mut best = u;
+        for move_by in 0..60 {
+            let v = if move_by % 2 == 0 { u + move_by / 2 } else { u - (move_by + 1) / 2 };
+            let near = corners.partition_point(|&c| c < v - 3);
+            if near == corners.len() || corners[near] > v + 3 {
+                best = v;
+                break;
+            }
+        }
+        at.push(best);
+    }
+    let mut hits: Vec<Hit> = Vec::new();
+    for ring in 0..part.len() {
+        let p = &part[ring];
+        for edge in 0..p.len() {
+            let (from, to) = (turn(p[edge]), turn(p[after(edge, p.len())]));
+            let (a, b) = if from.0 <= to.0 { (from, to) } else { (to, from) };
+            // An end belongs to the edge that goes on from it, so each line meets a loop an even number of times.
+            let mut i = at.partition_point(|&u| u < a.0);
+            while i < at.len() && at[i] < b.0 {
+                let u = at[i];
+                let along = (u - a.0) as f64 / (b.0 - a.0) as f64;
+                let v = a.1 + ((b.1 - a.1) as f64 * along).round() as i64;
+                let at = if turned { ((v - u).div_euclid(2), (u + v).div_euclid(2)) } else { ((u - v).div_euclid(2), (u + v).div_euclid(2)) };
+                hits.push(Hit { line: low + i as i64, v, at, ring, edge, t: if from.0 <= to.0 { along } else { 1.0 - along } });
+                i += 1;
+            }
+        }
+    }
+    hits.sort_unstable_by(|a, b| (a.line, a.v).cmp(&(b.line, b.v)));
+    // Hits 2i and 2i + 1 are the ends of a line.
+    let n = hits.len();
+    let mut used = vec![false; n];
+    for i in 0..n / 2 {
+        let (a, b) = (hits[2 * i], hits[2 * i + 1]);
+        if a.line != b.line {
+            return None;
+        }
+    }
+    // The hits in the order of the outline, and the next and the last one on the same loop.
+    let mut round: Vec<usize> = (0..n).collect();
+    round.sort_unstable_by(|&a, &b| {
+        let (a, b) = (&hits[a], &hits[b]);
+        (a.ring, a.edge).cmp(&(b.ring, b.edge)).then(a.t.total_cmp(&b.t))
+    });
+    let mut next = vec![NONE; n];
+    let mut last = vec![NONE; n];
+    let mut start = 0;
+    while start < n {
+        let mut end = start;
+        while end < n && hits[round[end]].ring == hits[round[start]].ring {
+            end += 1;
+        }
+        for i in start..end {
+            let to = round[if i + 1 == end { start } else { i + 1 }];
+            next[round[i]] = to;
+            last[to] = round[i];
+        }
+        start = end;
+    }
+    let mut back = false;
+    for first in 0..n / 2 {
+        if used[2 * first] {
+            continue;
+        }
+        // Single lines go there and back in turn.
+        let mut from = if back { 2 * first + 1 } else { 2 * first };
+        let mut path: Path = Vec::new();
+        loop {
+            let to = from ^ 1;
+            used[from] = true;
+            used[to] = true;
+            path.push(hits[from].at);
+            path.push(hits[to].at);
+            if !joined {
+                back = !back;
+                break;
+            }
+            let mut found = NONE;
+            // The outline between two hits next to each other never leaves the band between their lines,
+            // so it fills the band's end, however long it is.
+            for (other, forward) in [(next[to], true), (last[to], false)] {
+                if other != NONE && !used[other] && (hits[other].line - hits[to].line).abs() == 1 {
+                    if forward {
+                        path.append(&mut along(part, &hits[to], &hits[other]));
+                    } else {
+                        path.extend(along(part, &hits[other], &hits[to]).into_iter().rev());
+                    }
+                    found = other;
+                    break;
+                }
+            }
+            if found == NONE {
+                break;
+            }
+            from = found;
+        }
+        path.dedup();
+        if path.len() > 1 && length(&path) >= shortest {
+            out.push(path);
+        }
+    }
+    // Where the outline leaves a line and comes back to it, there is a cap beyond the last line, or the
+    // tip of a hole before the next one. If the gap there is over half a line, the outline is drawn.
+    for i in 0..n {
+        let to = next[i];
+        if !joined || to == i || hits[i].line != hits[to].line {
+            continue;
+        }
+        let mut path = along(part, &hits[i], &hits[to]);
+        let mut deep: f64 = 0.0;
+        for &p in &path {
+            deep = deep.max((turn(p).0 as f64 - hits[i].line as f64 * apart).abs() / std::f64::consts::SQRT_2);
+        }
+        let gap = if i ^ 1 == to { deep } else { step - deep };
+        if !path.is_empty() && gap > step / 2.0 {
+            path.insert(0, hits[i].at);
+            path.push(hits[to].at);
+            path.dedup();
+            if length(&path) >= shortest {
+                out.push(path);
+            }
+        }
+    }
+    Some(())
+}
+
+fn after(i: usize, n: usize) -> usize {
+    if i + 1 == n { 0 } else { i + 1 }
+}
+
+/// The corners of the outline on the way from `a` to `b`.
+fn along(part: &Part, a: &Hit, b: &Hit) -> Path {
+    let p = &part[a.ring];
+    let mut out = Vec::new();
+    let mut edge = a.edge;
+    if edge == b.edge && a.t <= b.t {
+        return out;
+    }
+    loop {
+        edge = after(edge, p.len());
+        out.push(p[edge]);
+        if edge == b.edge || out.len() > p.len() {
+            return out;
+        }
+    }
+}
+
+fn length(path: &[Point]) -> f64 {
+    let mut total = 0.0;
+    for i in 1..path.len() {
+        let (x, y) = ((path[i].0 - path[i - 1].0) as f64, (path[i].1 - path[i - 1].1) as f64);
+        total += (x * x + y * y).sqrt();
+    }
+    total
+}
