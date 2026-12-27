@@ -141,6 +141,56 @@ def test_slice_temperatures():
     assert steps[:3] == [(-1, "M190 S65"), (-1, "M109 S225"), (1, "M104 S215")], steps
 
 
+def test_slice_start_gcode():
+    data = stl(box(100, 100, 0, 120, 120, 2))
+    # What the start G-code does not heat is heated before it.
+    for start, want in [("M190 S65", ["M104 S225", "M109 S225", "M190 S65"]), ("M109 S225", ["M140 S65", "M190 S65", "M109 S225"]),
+                        ("M190 S65\\nM104 S150", ["M190 S65", "M104 S150", "M109 S225"])]:
+        steps = [c for k, c in Print(sliced(data, machine_start_gcode=start)[1]).steps if k < 0]
+        assert steps == want, steps
+    # The nozzle comes down only over the part.
+    text = sliced(data, z_hop="0")[1]
+    moves = [l for l in text[text.index("use relative"):].splitlines() if l.startswith(("G1 X", "G1 Z"))]
+    assert moves[0].startswith("G1 X") and moves[1].startswith("G1 Z0.200"), moves[:2]
+
+
+def test_slice_filament_goes_first():
+    data = stl(box(100, 100, 0, 120, 120, 2))
+    plain = sliced(data)[1]
+    for empty in ('""', '"nil"', "nil", ""):
+        assert sliced(data, filament_retraction_length=empty, filament_z_hop=empty, filament_wipe=empty)[1] == plain, empty
+    assert "E-1.20000" in sliced(data, filament_retraction_length="1.2", wipe="0")[1]
+
+
+def test_slice_fan():
+    small = stl(box(100, 100, 0, 112, 112, 2))
+    p = Print(sliced(small, slow_down_layer_time="10", fan_cooling_layer_time="10", reduce_fan_stop_start_freq="0")[1])
+    assert {l[7] for l in p.lines if l[0] > 0} == {204}
+    # The fan comes back after a layer change that turns it off.
+    p = Print(sliced(small, layer_change_gcode="M106 S0")[1])
+    assert {l[7] for l in p.lines if l[0] > 0} == {204}
+
+
+def test_slice_pulls_back_over_what_is_seen():
+    # Two towers on a plate, with a top surface between them.
+    data = stl(box(100, 100, 0, 150, 120, 4) + box(102, 102, 3.9, 114, 118, 8) + box(136, 102, 3.9, 148, 118, 8))
+    Print(sliced(data)[1])
+    lazy = sliced(data, reduce_infill_retraction="1")[1]
+    Print(lazy, lazy=True)
+    # Under the top surface the way between the towers is free, across it is not.
+    def bare(text, z):
+        """The long ways with the filament not pulled back."""
+        out, at, back = [], None, True
+        for line in text[text.index(f"; Z_HEIGHT: {z}"):].split("; CHANGE_LAYER")[0].splitlines():
+            m = re.match(r"G1 X([0-9.]+) Y([0-9.]+)( E)?", line)
+            to = (float(m[1]), float(m[2])) if m else at
+            if m and not m[3] and not back and at and math.dist(at, to) > 15:
+                out.append(line)
+            at, back = to, True if " E-" in line else False if re.match("G1 E", line) else back
+        return out
+    assert bare(lazy, "3.400") and not bare(lazy, "4.000")
+
+
 def test_slice_refuses_what_it_cannot_do():
     cube = stl(box(100, 100, 0, 120, 120, 2))
     for name, value in [("enable_support", "1"), ("spiral_mode", "1"), ("raft_layers", "2"), ("z_offset", "0.1"), ("gcode_flavor", "reprapfirmware"),
@@ -283,7 +333,9 @@ def test_solid_bottom_and_top():
     # Three layers of 20 need as much plastic as the density says.
     inside = 20 - 2 * (0.42 + 0.42 + 0.0)
     want = 0.15 * inside ** 2 / (0.42 - 0.2 * (1 - math.pi / 4))
-    assert all(abs(length(g, "Sparse infill") / want - 1) < 0.05 for g in got[3:16])
+    # The way along the wall from one line to the next comes on top of that.
+    across = lambda g: sum(math.dist(a, b) for p in g.lines["Sparse infill"] for a, b in zip(p, p[1:]) if min(abs(a[0] - b[0]), abs(a[1] - b[1])) > 0.01)
+    assert all(abs(across(g) / want - 1) < 0.05 for g in got[3:16])
     # Nothing without --infill, and only the skin with --infill 0.
     assert not any(g.lines for g in run(stl(box(0, 0, 0, 20, 20, 4)))[1])
     _, got = run(stl(box(0, 0, 0, 20, 20, 4)), "--infill", "0")

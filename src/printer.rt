@@ -26,9 +26,10 @@ impl Config {
     /// The value. What the filament says about retraction goes before what the printer says.
     fn get(&self, name: &str) -> Option<&str> {
         let own = format!("filament_{}", name);
-        let find = |n: &str| self.all.iter().find(|s| s.0 == n).map(|s| s.1.as_str());
+        // The last one counts, so that a line at the end can change a setting.
+        let find = |n: &str| self.all.iter().rev().find(|s| s.0 == n).map(|s| s.1.as_str());
         match find(&own) {
-            Some(v) if !v.is_empty() && !v.starts_with("nil") => Some(v),
+            Some(v) if !matches!(v.split(',').next().unwrap_or("").trim().trim_matches('"'), "" | "nil") => Some(v),
             _ => find(name),
         }
     }
@@ -67,7 +68,7 @@ impl Config {
     }
 
     fn text(&self, name: &str) -> String {
-        let raw = self.all.iter().find(|s| s.0 == name).map(|s| s.1.as_str()).unwrap_or("");
+        let raw = self.all.iter().rev().find(|s| s.0 == name).map(|s| s.1.as_str()).unwrap_or("");
         let raw = match raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
             Some(r) => r,
             None => raw,
@@ -154,6 +155,8 @@ pub struct Printer {
     retract_speed: f64,
     return_speed: f64,
     least_travel: f64,
+    /// Whether short of a wall the filament stays where it is between two lines of sparse infill.
+    lazy: bool,
     hop: u64,
     /// Micrometres to wipe along the line while pulling back.
     wipe: f64,
@@ -297,6 +300,9 @@ impl Printer {
                 return Err(format!("{} = {} is not a speed", speed, c.first(speed)));
             }
             let a = if c.first(name).is_empty() { 0.0 } else { c.part(name, base)? };
+            if !(a >= 0.0 && a <= 100000.0) {
+                return Err(format!("{} = {} is not an acceleration", name, c.first(name)));
+            }
             Ok(Pace { speed: v, push: if a > 0.0 { a } else { push } })
         };
         let outer = pace("outer_wall_speed", 0.0, "outer_wall_acceleration", push)?;
@@ -381,6 +387,7 @@ impl Printer {
             retract_speed,
             return_speed: if return_speed > 0.0 { return_speed } else { retract_speed },
             least_travel: c.or("retraction_minimum_travel", 0.0, 100.0, 0.0)? * 1000.0,
+            lazy: c.on("reduce_infill_retraction"),
             hop: um(c.or("z_hop", 0.0, 5.0, 0.0)?),
             wipe: if c.on("wipe") { c.or("wipe_distance", 0.0, 50.0, 0.0)? * 1000.0 } else { 0.0 },
             wipe_speed: if c.first("wipe_speed").is_empty() { travel.speed } else { c.part("wipe_speed", travel.speed)?.max(1.0).min(travel.speed) },
@@ -434,7 +441,8 @@ impl Printer {
         if k < self.fan_from {
             return self.fan_first;
         }
-        let speed = if time < self.short {
+        // A layer that was slowed down takes just as long as it has to.
+        let speed = if time < self.short + 0.01 {
             self.fan_high
         } else if time < self.long {
             self.fan_low + (self.fan_high - self.fan_low) * (self.long - time) / (self.long - self.short)
@@ -578,7 +586,12 @@ impl<'a> Pen<'a> {
         let pace = if self.first { p.first_travel } else { p.travel };
         if pull {
             self.pull();
-            self.lift(self.z.max((self.top + p.hop).min(p.tall)));
+            // Nobody knows where the start G-code leaves the nozzle. The plate is empty, so it comes down only
+            // over the part. Later it must be above the part before it goes back there.
+            let hop = if self.at.is_none() { p.hop.max(400) } else { p.hop };
+            if !self.first || self.at.is_some() {
+                self.lift(self.z.max((self.top + hop).min(p.tall)));
+            }
         }
         self.accelerate(pace.push);
         let from = self.at.map(|a| far(a, to)).unwrap_or(0.0);
@@ -637,7 +650,8 @@ impl<'a> Pen<'a> {
         if bridge {
             self.steps.push(Step::Fan(true));
         }
-        let hidden = feature == "Sparse infill" || feature == "Internal solid infill";
+        let lazy = self.p.lazy && feature == "Sparse infill";
+        let mut started = false;
         // The visible seam is always at the back, the others are where the nozzle is.
         let back = feature == "Outer wall";
         let mut seams: Vec<usize> = Vec::new();
@@ -702,10 +716,11 @@ impl<'a> Pen<'a> {
                 }
             }
             let inside = match self.at {
-                Some(at) if hidden && !self.back => clear(at, points[0], now),
+                Some(at) if lazy && started && !self.back => clear(at, points[0], now),
                 _ => false,
             };
             self.travel(points[0], inside);
+            started = true;
             self.draw(&points, feature, width, height)?;
             self.way = if closed { points } else { points.into_iter().rev().collect() };
         }
@@ -716,19 +731,22 @@ impl<'a> Pen<'a> {
     }
 }
 
-/// Whether the way from `a` to `b` meets no wall.
+/// Whether the way from `a` to `b` meets no wall and no line that could be seen.
 fn clear(a: Point, b: Point, now: &Drawing) -> bool {
+    let seen = now.fill.iter().filter(|f| f.0 != "Sparse infill" && f.0 != "Internal solid infill");
+    now.outer.iter().chain(now.inner.iter()).all(|p| misses(a, b, p, true)) && seen.flat_map(|f| f.1.iter()).all(|p| misses(a, b, p, false))
+}
+
+fn misses(a: Point, b: Point, path: &[Point], closed: bool) -> bool {
     let side = |p: Point, q: Point, r: Point| ((q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)).signum();
     let (low, high) = ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1)));
-    for ring in now.outer.iter().chain(now.inner.iter()) {
-        let mut p = ring[ring.len() - 1];
-        for &q in ring {
-            let apart = p.0.max(q.0) < low.0 || p.0.min(q.0) > high.0 || p.1.max(q.1) < low.1 || p.1.min(q.1) > high.1;
-            if !apart && side(a, b, p) * side(a, b, q) <= 0 && side(p, q, a) * side(p, q, b) <= 0 {
-                return false;
-            }
-            p = q;
+    let mut p = path[if closed { path.len() - 1 } else { 0 }];
+    for &q in path {
+        let apart = p.0.max(q.0) < low.0 || p.0.min(q.0) > high.0 || p.1.max(q.1) < low.1 || p.1.min(q.1) > high.1;
+        if !apart && side(a, b, p) * side(a, b, q) <= 0 && side(p, q, a) * side(p, q, b) <= 0 {
+            return false;
         }
+        p = q;
     }
     true
 }
@@ -772,11 +790,20 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let end = expand("the end G-code", &p.end, &[total.clone(), tall.clone()])?;
 
     let mut body = String::new();
-    // Heating is up to the start G-code if it does any of it.
-    if !["M104", "M109", "M140", "M190"].iter().any(|c| has(&start, c)) {
-        body.push_str(&format!("M140 S{}\nM190 S{}\nM104 S{}\nM109 S{}\n", p.bed.0, p.bed.0, p.nozzle.0, p.nozzle.0));
+    // The start G-code may heat the bed, the nozzle or both by itself.
+    let bed = has(&start, "M140") || has(&start, "M190");
+    let nozzle = has(&start, "M104") || has(&start, "M109");
+    if !bed {
+        body.push_str(&format!("M140 S{}\nM190 S{}\n", p.bed.0, p.bed.0));
+    }
+    if !nozzle {
+        body.push_str(&format!("M104 S{}\nM109 S{}\n", p.nozzle.0, p.nozzle.0));
     }
     body.push_str(&start);
+    if nozzle && !has(&start, "M109") {
+        // It has not waited, and cold plastic must not be pushed.
+        body.push_str(&format!("M109 S{}\n", p.nozzle.0));
+    }
     body.push_str("G90\nG21\nM83 ; use relative distances for extrusion\n");
     body.push_str(&p.advance);
     body.push_str("M106 S0\n");
@@ -801,7 +828,6 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             ("layer_z", mm(top as i64)),
         ])?;
         pen.steps.push(Step::Text(format!("; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\n", mm(top as i64), mm(h as i64))));
-        pen.steps.push(Step::Fan(false));
         if !change.trim().is_empty() {
             // Moves and macros may leave the nozzle anywhere, other commands do not.
             let moves = commands(&change).lines().any(|l| !l.is_empty() && !l.starts_with('M'));
@@ -814,6 +840,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
                 pen.way.clear();
             }
         }
+        pen.steps.push(Step::Fan(false));
         if k == 1 && p.nozzle.0 != p.nozzle.1 {
             pen.steps.push(Step::Text(format!("M104 S{}\n", p.nozzle.1)));
         }
@@ -854,6 +881,9 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
                     body.push_str(t);
                     // A command of the printer's own may have its own speed.
                     speed = 0;
+                    if has(t, "M106") || has(t, "M107") {
+                        fan = u64::MAX;
+                    }
                 }
                 Step::Fan(b) => {
                     let v = ((if *b { bridge } else { normal }) * 2.55).round() as u64;

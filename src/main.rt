@@ -410,7 +410,7 @@ fn fill(k: usize, height: u64, density: u64, parts: &[Part], shapes: &[Vec<Part>
     }
     if density > 0 {
         let line = spacing(w.sparse, height);
-        out.push(("Sparse infill", infill::hatch(&places.sparse, line * 100.0 / density as f64, line / 2.0, line, turned, false)?));
+        out.push(("Sparse infill", infill::hatch(&places.sparse, line * 100.0 / density as f64, line / 2.0, line, turned, joined)?));
     }
     out.retain(|f| !f.1.is_empty());
     Some(out)

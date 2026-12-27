@@ -28,7 +28,7 @@ The command line around it is proved memory safe and nothing more. Reading the S
 
 Parts that overlap or touch are merged, and slits under 0.1 mm are closed. The outer wall keeps half a line from the contour, the second one is a whole line further, and the next ones overlap a little, as in OrcaSlicer. Where a detail is thinner than a line, its contour is drawn instead, down to 0.1 mm.
 
-A place is solid if one of the next `--top` layers does not cover it, or one of the last `--bottom` layers is not under it; the rest gets lines at 45 degrees, turned on every layer. E is the volume of a line with round sides, so a cube with 100 % infill weighs what it should, within 2 %.
+A place is solid if one of the next `--top` layers does not cover it, or one of the last `--bottom` layers is not under it; the rest gets lines at 45 degrees, turned on every layer and joined along the walls. E is the volume of a line with round sides, so a cube with 100 % infill weighs what it should, within 2 %.
 
 Still missing: filling of gaps narrower than a line and directions for bridges.
 
