@@ -261,6 +261,19 @@ fn walls(loops: &[Loop], set: &Settings, height: u64) -> Option<(Vec<Loop>, Vec<
     Some((outer, inner))
 }
 
+/// The moves of all walls of a layer, sorted by their smallest x for the proved check that none cross.
+fn edges(outer: &[Loop], inner: &[Loop]) -> Vec<Seg> {
+    let mut out: Vec<Seg> = Vec::new();
+    for p in outer.iter().chain(inner.iter()) {
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[if i + 1 == p.len() { 0 } else { i + 1 }]);
+            out.push((a.0 as u64, a.1 as u64, b.0 as u64, b.1 as u64));
+        }
+    }
+    out.sort_unstable_by_key(|s| s.0.min(s.2));
+    out
+}
+
 /// How many layers a model `height` high has, as OrcaSlicer counts them: a layer is there if its
 /// middle is inside the model.
 fn layer_count(height: u64, first: u64, layer: u64) -> u64 {
@@ -358,6 +371,9 @@ fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> 
                 Some(w) => w,
                 None => return Err(format!("the contours of layer {} could not be joined", k + 1)),
             };
+            if !slicing::uncrossed(&edges(&outer, &inner)) {
+                return Err(format!("the walls of layer {} cross", k + 1));
+            }
             drawn = Some(h);
             before = loops;
         }
