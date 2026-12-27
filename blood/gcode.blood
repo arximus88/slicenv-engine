@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace slicenv
+
+// Decimal output goes straight to the shared byte buffer, with no per-move
+// strings. Each pair has a leading zero when the high digit is missing.
+@inline
+priv fn pair(mut buf: std.bytes.Bytes, v: u64) {
+    let tens = (v / 10).to_u16()
+    let ones = (v % 10).to_u16()
+    buf.push_u16_le(0x3030 | tens | (ones << 8))
+}
+
+@inline
+priv fn fraction(mut buf: std.bytes.Bytes, v: u64) {
+    buf.push_byte('0' + (v / 100).to_u8())
+    pair(mut buf, v % 100)
+}
+
+priv fn millimetres(mut buf: std.bytes.Bytes, um: u64) {
+    buf.push_u64(um / 1000)
+    buf.push_byte('.')
+    fraction(mut buf, um % 1000)
+}
+
+@inline
+priv fn coordinate(mut buf: std.bytes.Bytes, value: i64) {
+    if value < 0 { buf.push_byte('-') }
+    let v = value.unsigned_abs()
+    millimetres(mut buf, v / 1000)
+    if v % 1000 != 0 { fraction(mut buf, v % 1000) }
+}
+
+@inline
+priv fn xy(mut buf: std.bytes.Bytes, p: XY) {
+    coordinate(mut buf, p.x)
+    buf.push_str(" Y")
+    coordinate(mut buf, p.y)
+}
+
+priv fn emit_header(mut buf: std.bytes.Bytes, layers: u64) {
+    buf.push_str("; HEADER_BLOCK_START\n; Slicenv fast preview, not for printing\n; total layer number: ")
+    buf.push_u64(layers)
+    buf.push_str("\n; HEADER_BLOCK_END\nG90\nM82\n")
+}
+
+priv fn emit_layer(mut buf: std.bytes.Bytes, top: u64, height: u64, width: u64) {
+    buf.push_str("; CHANGE_LAYER\n; Z_HEIGHT: ")
+    millimetres(mut buf, top)
+    buf.push_str("\n; LAYER_HEIGHT: ")
+    millimetres(mut buf, height)
+    buf.push_str("\nG0 Z")
+    millimetres(mut buf, top)
+    buf.push_str(" F1200\n; FEATURE: Outer wall\n; LINE_WIDTH: ")
+    millimetres(mut buf, width)
+    buf.push_byte('\n')
+}
+
+priv fn extrusion(mut buf: std.bytes.Bytes, e: u64) {
+    buf.push_u64(e / 10_000_000_000)
+    buf.push_byte('.')
+    pair(mut buf, e / 100_000_000 % 100)
+    pair(mut buf, e / 1_000_000 % 100)
+    pair(mut buf, e / 10_000 % 100)
+    pair(mut buf, e / 100 % 100)
+    pair(mut buf, e % 100)
+}
+
+// M82 is absolute. Sum the length of the *emitted* edges in nm, carrying
+// the lost low bits to the next addition. Reset at each wall with G92 E0.
+// Feed in 10^-10 mm per nm = 10^4 times the ratio of areas (both in µm²).
+priv fn emit_wall(mut buf: std.bytes.Bytes, p: [XY], width: u64, height: u64) fails { Invalid } {
+    // The smallest allowed cross-sections need two more decimal places
+    // for a visible 0.0001 mm move to advance the extruder.
+    let fine = width * height < 3
+    let scale = if fine { 1000000.0 } else { 10000.0 }
+    let factor = (width * height).to_f64() * scale / (std.f64.PI * 875.0 * 875.0)
+    let length: f64 = 0.0
+    let error: f64 = 0.0
+    let a = p[0]
+    buf.push_str("G92 E0\nG0 X")
+    xy(mut buf, a)
+    buf.push_str(" F30000\n")
+    for i in 1..=p.len() {
+        let b = p[if i == p.len() { 0 } else { i }]
+        let dx = (b.x - a.x).to_f64()
+        let dy = (b.y - a.y).to_f64()
+        let increment = (dx * dx + dy * dy).sqrt() - error
+        let sum = length + increment
+        error = (sum - length) - increment
+        length = sum
+        let e = length * factor
+        if !(e < std.u64.MAX.to_f64()) { fail Invalid { reason: "extrusion out of range" } }
+        buf.push_str("G1 X")
+        xy(mut buf, b)
+        buf.push_str(" E")
+        let value = e.round().to_u64()
+        if fine {
+            extrusion(mut buf, value / 100)
+            pair(mut buf, value % 100)
+        } else {
+            extrusion(mut buf, value)
+        }
+        if i == 1 { buf.push_str(" F12000") }
+        buf.push_byte('\n')
+        a = b
+    }
+}

@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace slicenv
+
+// Most slices have no intersecting outlines. Avoid constructing an
+// arrangement until two rings actually meet or a vertex has degree > 2.
+priv fn contact(out: Contours) -> bool {
+    let pts = out.points.view_of()
+    for i in 0..out.rings.len() {
+        let a = out.rings[i]
+        for j in (i + 1)..out.rings.len() {
+            let b = out.rings[j]
+            if b.lo.x > a.hi.x { break }
+            if b.lo.y > a.hi.y || b.hi.y < a.lo.y { continue }
+            if b.parent == i && (a.area2 > 0.0) == (b.area2 > 0.0) { return true }
+            if a.end - a.begin == 4 && b.lo.x > a.lo.x && b.lo.y > a.lo.y &&
+               b.hi.x < a.hi.x && b.hi.y < a.hi.y &&
+               a.area2.abs() == 2.0 * (a.hi.x - a.lo.x) * (a.hi.y - a.lo.y) { continue }
+            let u = pts[a.end - 1]
+            for v in pts[a.begin..a.end] {
+                if overlaps(extend(Bounds { lo: u, hi: u }, v), Bounds { lo: b.lo, hi: b.hi }) {
+                    let w = pts[b.end - 1]
+                    for x in pts[b.begin..b.end] {
+                        if crossing(u, v, w, x) is .Some(_) { return true }
+                        w = x
+                    }
+                }
+                u = v
+            }
+        }
+    }
+    false
+}
+
+@derive(Copy)
+priv struct Cut { edge: u64, along: f64, point: Point }
+
+priv fn split_at(mut cuts: Vec<Cut>, e: Segment, i: u64, p: Point) {
+    let u = sub(e.b, e.a)
+    let t = dot(sub(p, e.a), u)
+    if t > 0.0 && t < dot(u, u) { cuts.push(Cut { edge: i, along: t, point: p }) }
+}
+
+@derive(Copy)
+priv struct Extent { lo: f64, hi: f64, id: u64 }
+
+// Sort by the lower end of a projection, once for intersections and
+// once for each ray direction. Only overlapping intervals can interact.
+priv fn project(edges: [Segment], x: bool) -> Vec<Extent> {
+    let spans = Vec.with_capacity<Extent>(edges.len())
+    for i in 0..edges.len() {
+        let a = if x { edges[i].a.x } else { edges[i].a.y }
+        let b = if x { edges[i].b.x } else { edges[i].b.y }
+        spans.push(Extent { lo: a.min(b), hi: a.max(b), id: i })
+    }
+    spans.sort_unstable_by { a, b => a.lo.cmp(b.lo).then(a.id.cmp(b.id)) }
+    spans
+}
+
+// A missed intersection must not let a run pass through another curve.
+// Treat anything closer than this as a contact, even if it is not a cut.
+priv const NEAR: f64 = 1.0e-9
+
+priv fn beside(p: Point, a: Point, b: Point) -> bool {
+    let u = sub(b, a)
+    let v = sub(p, a)
+    let len2 = dot(u, u)
+    let t = if len2 > 0.0 { (dot(u, v) / len2).max(0.0).min(1.0) } else { 0.0 }
+    let w = Point { x: v.x - u.x * t, y: v.y - u.y * t }
+    dot(w, w) <= NEAR * NEAR
+}
+
+priv struct Cuts {
+    points: Vec<Cut> = []
+    // Edges meeting anything besides their neighbours in the same chain.
+    touched: Vec<u8>
+}
+
+priv fn meet(mut cuts: Cuts, edges: [Segment], i: u64, j: u64) {
+    let a = edges[i]
+    let b = edges[j]
+    let parallel = cross(sub(a.b, a.a), sub(b.b, b.a)) == 0.0
+    if i + 1 == j && a.b == b.a && !parallel { return }
+    let .Some(p) = crossing(a.a, a.b, b.a, b.b) else {
+        if beside(a.a, b.a, b.b) || beside(a.b, b.a, b.b) || beside(b.a, a.a, a.b) || beside(b.b, a.a, a.b) {
+            cuts.touched[i] = 1
+            cuts.touched[j] = 1
+        }
+        return
+    }
+    cuts.touched[i] = 1
+    cuts.touched[j] = 1
+    if parallel {
+        // Collinear overlap may have two distinct ends.
+        split_at(mut cuts.points, a, i, b.a)
+        split_at(mut cuts.points, a, i, b.b)
+        split_at(mut cuts.points, b, j, a.a)
+        split_at(mut cuts.points, b, j, a.b)
+    } else {
+        split_at(mut cuts.points, a, i, p)
+        split_at(mut cuts.points, b, j, p)
+    }
+}
+
+@inline
+priv fn around(e: Segment) -> Bounds {
+    Bounds {
+        lo: Point { x: e.a.x.min(e.b.x) - NEAR, y: e.a.y.min(e.b.y) - NEAR }
+        hi: Point { x: e.a.x.max(e.b.x) + NEAR, y: e.a.y.max(e.b.y) + NEAR }
+    }
+}
+
+// Edges arrive chain by chain, so eight in a row have a small box.
+priv fn find_cuts(edges: [Segment]) -> Cuts {
+    let n = edges.len()
+    let cuts = Cuts { touched: Vec.filled(n, 0u8) }
+    let boxes = Vec.with_capacity<Bounds>(n)
+    for e in edges { boxes.push(around(e)) }
+    let blocks = Vec.with_capacity<Block>(n / 8 + 1)
+    let start: u64 = 0
+    while start < n {
+        let end = std.num.min(start + 8, n)
+        let bounds = boxes[start]
+        for k in (start + 1)..end { bounds = extend(extend(bounds, boxes[k].lo), boxes[k].hi) }
+        blocks.push(Block { begin: start, end, bounds })
+        start = end
+    }
+    blocks.sort_unstable_by { a, b => a.bounds.lo.x.cmp(b.bounds.lo.x).then(a.begin.cmp(b.begin)) }
+    for l in 0..blocks.len() {
+        let left = blocks[l]
+        for r in l..blocks.len() {
+            let right = blocks[r]
+            if right.bounds.lo.x > left.bounds.hi.x { break }
+            if !overlaps(left.bounds, right.bounds) { continue }
+            for i in left.begin..left.end {
+                let box = boxes[i]
+                if l != r && !overlaps(box, right.bounds) { continue }
+                let from = if l == r { i + 1 } else { right.begin }
+                for j in from..right.end {
+                    if overlaps(box, boxes[j]) { meet(mut cuts, edges, std.num.min(i, j), std.num.max(i, j)) }
+                }
+            }
+        }
+    }
+    cuts.points.sort_unstable_by { a, b => a.edge.cmp(b.edge).then(a.along.cmp(b.along)) }
+    cuts
+}
+
+// A fragment to sample. It may speak for a whole run of source edges:
+// winding cannot change along a chain that touches nothing else.
+@derive(Copy)
+priv struct Piece { line: Segment, first: u64 = 0, last: u64 = 0 }
+
+priv fn split_edges(edges: [Segment]) -> Vec<Piece> {
+    let cuts = find_cuts(edges)
+    let pieces: Vec<Piece> = []
+    let k: u64 = 0
+    let i: u64 = 0
+    while i < edges.len() {
+        if cuts.touched[i] == 0 {
+            let first = i
+            let line = edges[i]
+            let longest: f64 = 0.0
+            while true {
+                let v = sub(edges[i].b, edges[i].a)
+                if dot(v, v) > longest {
+                    longest = dot(v, v)
+                    line = edges[i]
+                }
+                i += 1
+                if i == edges.len() || cuts.touched[i] != 0 || edges[i - 1].b != edges[i].a { break }
+            }
+            pieces.push(Piece { line, first, last: i })
+            continue
+        }
+        let a = edges[i].a
+        while k < cuts.points.len() && cuts.points[k].edge == i {
+            let b = cuts.points[k].point
+            if a != b { pieces.push(Piece { line: Segment { a, b } }) }
+            a = b
+            k += 1
+        }
+        if a != edges[i].b { pieces.push(Piece { line: Segment { a, b: edges[i].b } }) }
+        i += 1
+    }
+    pieces
+}
+
+@derive(Copy)
+priv struct Sample { x: f64, y: f64, id: u64 }
+
+@inline
+priv fn axes(p: Point, rotate: bool) -> Point {
+    if rotate { Point { x: -p.y, y: p.x } } else { p }
+}
+
+@inline
+priv fn on_grid(p: Point) -> Point {
+    Point { x: nm(p.x).to_f64() * 1.0e-6, y: nm(p.y).to_f64() * 1.0e-6 }
+}
+
+// The input accepts either global winding. An offset can also contain
+// reverse loops left by vanished edges, so keep its original sign only.
+@derive(Copy)
+priv enum Fill { Nonzero, Positive }
+
+@inline
+priv fn filled(value: i64, rule: Fill) -> bool {
+    match rule {
+        .Nonzero => value != 0,
+        .Positive => value > 0,
+    }
+}
+
+@inline
+priv fn keep(s: Segment, forward: bool, mut kept: Vec<Segment>) {
+    let a = on_grid(s.a)
+    let b = on_grid(s.b)
+    if a == b { return }
+    kept.push(if forward { Segment { a, b } } else { Segment { a: b, b: a } })
+}
+
+// Sample both sides of each fragment with a ray across its longer axis.
+// A nonzero winding number denotes solid material, so a 1 ↔ 2 transition
+// inside overlapping parts, or a shared face, is not a wall.
+priv fn boundary(edges: [Segment], pieces: [Piece], spans: [Extent], rotate: bool, rule: Fill, mut kept: Vec<Segment>) {
+    let samples: Vec<Sample> = []
+    for i in 0..pieces.len() {
+        let part = pieces[i].line
+        let delta = sub(part.b, part.a)
+        if (delta.x.abs() > delta.y.abs()) != rotate { continue }
+        let a = axes(part.a, rotate)
+        let b = axes(part.b, rotate)
+        samples.push(Sample { x: (a.x + b.x) * 0.5, y: (a.y + b.y) * 0.5, id: i })
+    }
+    samples.sort_unstable_by { a, b => a.y.cmp(b.y) }
+    let active: Vec<Extent> = []
+    let k: u64 = 0
+    for p in samples {
+        while k < spans.len() && spans[k].lo <= p.y {
+            if spans[k].hi > p.y { active.push(spans[k]) }
+            k += 1
+        }
+        let left: i64 = 0
+        let right: i64 = 0
+        let n: u64 = 0
+        for j in 0..active.len() {
+            let item = active[j]
+            if item.hi <= p.y { continue }
+            active[n] = item
+            n += 1
+            let e = edges[item.id]
+            let a = axes(e.a, rotate)
+            let b = axes(e.b, rotate)
+            let x = a.x + (b.x - a.x) * ((p.y - a.y) / (b.y - a.y))
+            let sign: i64 = if b.y > a.y { 1 } else { -1 }
+            // Allow for rounding in the ray intersection. Keep this much
+            // smaller than the separation of distinct, nearly parallel edges.
+            let eps = (p.x.abs() + p.y.abs() + 1.0) * 1.0e-14
+            if x > p.x - eps { left += sign }
+            if x > p.x + eps { right += sign }
+        }
+        active.truncate(n)
+        let solid_left = filled(left, rule)
+        if solid_left == filled(right, rule) { continue }
+        let piece = pieces[p.id]
+        let s = piece.line
+        let forward = (axes(s.b, rotate).y > axes(s.a, rotate).y) == solid_left
+        if piece.first == piece.last { keep(s, forward, mut kept) }
+        for e in edges[piece.first..piece.last] { keep(e, forward, mut kept) }
+    }
+}
+
+priv fn arrange(edges: [Segment], rule: Fill, mut g: Graph, mut path: Vec<Point>) -> Option<Contours> {
+    let pieces = split_edges(edges)
+    let kept: Vec<Segment> = []
+    boundary(edges, pieces, project(edges, true), true, rule, mut kept)
+    boundary(edges, pieces, project(edges, false), false, rule, mut kept)
+    kept.sort_unstable_by { a, b =>
+        a.a.x.cmp(b.a.x).then(a.a.y.cmp(b.a.y)).then(a.b.x.cmp(b.b.x)).then(a.b.y.cmp(b.b.y))
+    }
+    let count: u64 = 0
+    for i in 0..kept.len() {
+        if count > 0 && kept[i].a == kept[count - 1].a && kept[i].b == kept[count - 1].b { continue }
+        kept[count] = kept[i]
+        count += 1
+    }
+    kept.truncate(count)
+    let merged = Contours { tolerance: 0.000002 }
+    // Inconsistent facet orientations can invalidate winding. Keep the
+    // original closed outlines if the new boundary would have gaps.
+    if count > 0 && stitch(kept, mut g, mut path, mut merged) == 0 && !merged.rings.is_empty() {
+        return .Some(move merged)
+    }
+    .None
+}
+
+priv fn unite(edges: [Segment], mut g: Graph, mut path: Vec<Point>, mut contours: Contours) {
+    if !g.junction && !contact(contours) { return }
+    let walked = Vec.with_capacity<Segment>(edges.len())
+    for id in g.order { walked.push(edges[id]) }
+    if arrange(walked, .Nonzero, mut g, mut path) is .Some(merged) {
+        contours = move merged
+    }
+}

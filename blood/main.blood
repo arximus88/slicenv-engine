@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+// Slicenv's experimental Blood preview. Protocol 1, for viewing only.
+namespace slicenv
+
+priv const VERSION: str = "slicenv-engine 0.2.0 protocol 1"
+priv const USAGE: str = "usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM]\n       slicenv-engine --version"
+
+@derive(Copy, std.Json)
+priv struct Report {
+    layers: u64
+    loops: u64 = 0
+    open_chains: u64 = 0
+    open_layers: u64 = 0
+    triangles: u64
+}
+
+priv fn options(args: [str]) -> Settings fails { Invalid } {
+    if args.len() < 3 || args[0] != "preview" { fail Invalid { reason: USAGE } }
+    let s = Settings {}
+    let i: u64 = 3
+    while i < args.len() {
+        let v = if i + 1 < args.len() { std.num.parse_u64(args[i + 1]) ?? 0 } else { 0 }
+        if v == 0 || v > 10000 { fail Invalid { reason: "${args[i]} needs 1..10000 um" } }
+        match args[i] {
+            "--first-layer" => s.first = v,
+            "--layer" => s.step = v,
+            "--width" => s.width = v,
+            _ => fail Invalid { reason: USAGE },
+        }
+        i += 2
+    }
+    s
+}
+
+priv fn preview(input: str, output: str, s: Settings) -> Report
+    needs { std.sys.Fs, std.tasks.Tasks } fails { Invalid, std.sys.IoError, std.os.Errno } {
+    let source = std.path.OsPath.from_str(input)
+    let data = std.sys.Fs.mmap_ro_os(source)?
+    defer std.ReadMap.close(move data)?
+    let mesh = read_mesh(data.view_of(), s)?
+    if (try std.sys.Fs.stat(output)) is .Ok(dst) {
+        let src = std.sys.Fs.stat_follow_os(source)?
+        if !(dst.kind is .File) || (src.dev == dst.dev && src.inode == dst.inode && src.inode_hi == dst.inode_hi) {
+            fail Invalid { reason: "choose a different regular file for the G-code" }
+        }
+    }
+    let file = std.sys.AtomicFile.create(output, 0o644)?
+    let report = try {
+        generate(data.view_of(), mesh, s, file)?
+    } catch {
+        e => {
+            std.sys.AtomicFile.abort(move file)
+            fail e
+        }
+    }
+    std.sys.AtomicFile.commit(move file)?
+    report
+}
+
+priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
+    if args.len() == 1 && args[0] == "--version" {
+        std.sys.Stdio.write_out("$VERSION\n")?
+        return 0
+    }
+    let s = try { options(args)? } catch {
+        Invalid { reason } => {
+            std.sys.Stdio.eprintln(reason)
+            return 2
+        }
+    }
+    let report = try { preview(args[1], args[2], s)? } catch {
+        Invalid { reason } => {
+            std.sys.Stdio.eprintln(reason)
+            return 1
+        },
+        std.os.Errno { .. } => {
+            std.sys.Stdio.eprintln("cannot close the STL")
+            return 1
+        },
+        _ => ?,
+    }
+    std.sys.Stdio.write_out("${std.json.encode(report)}\n")?
+    0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        try { run(std.os.args())? } catch {
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("I/O error on $path ($kind)")
+                1
+            }
+        }
+    }
+}

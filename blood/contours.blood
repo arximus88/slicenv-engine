@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace slicenv
+
+@inline
+priv fn sub(a: Point, b: Point) -> Point { Point { x: a.x - b.x, y: a.y - b.y } }
+
+@inline
+priv fn dot(a: Point, b: Point) -> f64 { a.x * b.x + a.y * b.y }
+
+@inline
+priv fn cross(a: Point, b: Point) -> f64 { a.x * b.y - a.y * b.x }
+
+@inline
+priv fn less(a: Point, b: Point) -> bool { a.x < b.x || (a.x == b.x && a.y < b.y) }
+
+// Both ends are indexed. Walking the reverse half of an edge recovers a
+// mis-wound facet without bridging a gap. Links are bucket chains, so a
+// hash collision never identifies distinct points.
+priv const NONE: u64 = std.u64.MAX
+
+priv struct Graph {
+    heads: Vec<u64> = []
+    links: Vec<u64> = []
+    used: Vec<u8> = []
+    // Edge ids in the order of the last walk, for spatial locality.
+    order: Vec<u64> = []
+    junction: bool = false
+}
+
+@inline
+priv fn bucket(p: Point, mask: u64) -> u64 {
+    // Canonicalise signed zero before mixing the two IEEE bit patterns.
+    let x = (p.x + 0.0).to_bits()
+    let y = (p.y + 0.0).to_bits()
+    let h = (x ^ y.rotate_left(27)).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    (h ^ (h >> 32)) & mask
+}
+
+@inline
+priv fn endpoint(edges: [Segment], id: u64) -> Point {
+    let s = edges[id >> 1]
+    if id & 1 == 0 { s.a } else { s.b }
+}
+
+priv fn index_edges(mut g: Graph, edges: [Segment]) {
+    let size: u64 = 16
+    while size < 2 * edges.len() { size *= 2 }
+    g.junction = false
+    if size > g.heads.len() || size * 4 < g.heads.len() {
+        g.heads = Vec.filled(size, NONE)
+    } else {
+        for head in mut g.heads { head = NONE }
+    }
+    let mask = g.heads.len() - 1
+    g.used.resize_u8(edges.len(), 0)
+    g.links.clear()
+    g.order.clear()
+    g.links.reserve(2 * edges.len())
+    for i in 0..edges.len() {
+        g.used[i] = 0
+        let a = bucket(edges[i].a, mask)
+        let b = bucket(edges[i].b, mask)
+        g.links.push(g.heads[a])
+        g.heads[a] = 2 * i
+        g.links.push(g.heads[b])
+        g.heads[b] = 2 * i + 1
+    }
+}
+
+// At a vertex shared by touching shells take the leftmost continuation,
+// keeping the solid on the left. Avoid turning right back onto a duplicate.
+priv fn turn(a: Point, b: Point, c: Point) -> f64 {
+    let u = sub(b, a)
+    let v = sub(c, b)
+    let s = cross(u, v)
+    let d = dot(u, v)
+    if s == 0.0 && d < 0.0 { -std.f64.PI } else { s.atan2(d) }
+}
+
+priv fn continuation(mut g: Graph, edges: [Segment], prev: Point, at: Point) -> u64 {
+    let id = g.heads[bucket(at, g.heads.len() - 1)]
+    let best = NONE
+    while id != NONE {
+        if g.used[id >> 1] == 0 && endpoint(edges, id) == at {
+            if best != NONE { g.junction = true }
+            if best == NONE || turn(prev, at, endpoint(edges, id ^ 1)) > turn(prev, at, endpoint(edges, best ^ 1)) {
+                best = id
+            }
+        }
+        id = g.links[id]
+    }
+    best
+}
+
+// An edge is consumed exactly once. A dead end in the middle of an open
+// chain still has a second half behind the starting edge. Drain that too.
+priv fn trace(mut g: Graph, edges: [Segment], start: u64, mut path: Vec<Point>) -> bool {
+    path.clear()
+    let first = edges[start].a
+    let id = 2 * start
+    while id != NONE {
+        g.used[id >> 1] = 1
+        let a = endpoint(edges, id)
+        let b = endpoint(edges, id ^ 1)
+        path.push(a)
+        g.order.push(id >> 1)
+        if b == first { return true }
+        id = continuation(mut g, edges, a, b)
+    }
+    id = continuation(mut g, edges, edges[start].b, first)
+    while id != NONE {
+        g.used[id >> 1] = 1
+        id = continuation(mut g, edges, endpoint(edges, id), endpoint(edges, id ^ 1))
+    }
+    false
+}
+
+priv struct Ring {
+    begin: u64
+    end: u64
+    lo: Point
+    hi: Point
+    area2: f64
+    hole: bool = false
+    parent: u64 = NONE
+    // First hole of a solid or next sibling of a hole.
+    link: u64 = NONE
+}
+
+// Subtract the first vertex before multiplying. A tiny loop far from the
+// origin otherwise loses significant digits through cancellation.
+priv fn twice_area(p: [Point]) -> f64 {
+    let sum: f64 = 0.0
+    if p.len() < 3 { return sum }
+    let a = p[0]
+    for i in 2..p.len() { sum += cross(sub(p[i - 1], a), sub(p[i], a)) }
+    sum
+}
+
+// Extend each chord while all intervening vertices are within tolerance.
+// At the first failure retain the farthest vertex, not necessarily the
+// latest one (often a triangle diagonal right next to the real corner).
+// A bounded window keeps even a highly subdivided straight line linear.
+priv fn reduce(mut pts: Vec<Point>, begin: u64, tol2: f64) {
+    let end = pts.len()
+    pts.push(pts[begin])
+    let a = begin
+    let stop = a + 2
+    let keep = begin + 1
+    while stop <= end {
+        let u = sub(pts[stop], pts[a])
+        let len2 = dot(u, u)
+        let scale = if len2 > 0.0 { len2 } else { 1.0 }
+        let far = tol2 * scale
+        let corner = a
+        for i in (a + 1)..stop {
+            let v = sub(pts[i], pts[a])
+            let along = dot(u, v)
+            // Squared distance to the finite chord, multiplied by scale.
+            let error = if along <= 0.0 {
+                dot(v, v) * scale
+            } else if along >= len2 {
+                let w = sub(pts[i], pts[stop])
+                dot(w, w) * scale
+            } else {
+                let d = cross(u, v)
+                d * d
+            }
+            if error > far {
+                far = error
+                corner = i
+            } else if corner == a && error > 4.0e-12 * scale {
+                // A short face can be close to its chord and still change
+                // the angle enough to move a mitre by the full line width.
+                let w = sub(pts[i], pts[stop])
+                if error > 0.0025 * scale * dot(v, v).min(dot(w, w)) { corner = i }
+            }
+        }
+        if corner == a {
+            if stop - a < 64 || stop == end { stop += 1; continue }
+            corner = stop
+        }
+        pts[keep] = pts[corner]
+        keep += 1
+        a = corner
+        stop = a + 2
+    }
+    pts.truncate(keep)
+}
+
+priv struct Contours {
+    points: Vec<Point> = []
+    rings: Vec<Ring> = []
+    tolerance: f64 = 0.001
+}
+
+priv fn add_ring(mut out: Contours, path: [Point]) {
+    let n = path.len()
+    if n < 3 { return }
+    let start: u64 = 0
+    let lo = path[0]
+    let hi = lo
+    for i in 1..n {
+        let p = path[i]
+        if less(p, path[start]) { start = i }
+        lo = Point { x: lo.x.min(p.x), y: lo.y.min(p.y) }
+        hi = Point { x: hi.x.max(p.x), y: hi.y.max(p.y) }
+    }
+    let begin = out.points.len()
+    out.points.reserve(n + 1)
+    for i in start..n { out.points.push(path[i]) }
+    for i in 0..start { out.points.push(path[i]) }
+    let tol = ((hi.x - lo.x).min(hi.y - lo.y) * 0.001).min(out.tolerance)
+    reduce(mut out.points, begin, tol * tol)
+    let end = out.points.len()
+    let area2 = twice_area(out.points.view_of()[begin..end])
+    if area2 == 0.0 { out.points.truncate(begin); return }
+    out.rings.push(Ring { begin, end, lo, hi, area2 })
+}
+
+priv fn inside(p: Point, ring: [Point]) -> bool {
+    let hit = false
+    let a = ring[ring.len() - 1]
+    for b in ring {
+        if (a.y > p.y) != (b.y > p.y) {
+            if (cross(sub(b, a), sub(p, a)) > 0.0) == (b.y > a.y) { hit = !hit }
+        }
+        a = b
+    }
+    hit
+}
+
+// Resolve winding by containment, independently of STL facet orientation.
+// X order also gives stable output after a permutation of the triangles.
+priv fn classify(mut out: Contours) {
+    out.rings.sort_unstable_by { a, b =>
+        a.lo.x.cmp(b.lo.x).then(a.lo.y.cmp(b.lo.y)).then(b.area2.abs().cmp(a.area2.abs()))
+    }
+    for i in 0..out.rings.len() {
+        let a = out.rings[i]
+        for j in (i + 1)..out.rings.len() {
+            let b = out.rings[j]
+            if b.lo.x >= a.hi.x { break }
+            if b.lo.y >= a.lo.y && b.hi.x <= a.hi.x && b.hi.y <= a.hi.y && b.area2.abs() < a.area2.abs() {
+                if inside(out.points[b.begin], out.points.view_of()[a.begin..a.end]) {
+                    out.rings[j].hole = !b.hole
+                    out.rings[j].parent = i
+                }
+            }
+        }
+    }
+    // Offset each island together with its own holes. Sorting by the
+    // lower corner ensured the nearest enclosing ring was visited last.
+    for n in 0..out.rings.len() {
+        let i = out.rings.len() - n - 1
+        let ring = out.rings[i]
+        if ring.hole {
+            out.rings[i].link = out.rings[ring.parent].link
+            out.rings[ring.parent].link = i
+        }
+    }
+}
+
+priv fn stitch(edges: [Segment], mut g: Graph, mut path: Vec<Point>, mut out: Contours) -> u64 {
+    out.points.clear()
+    out.rings.clear()
+    if edges.is_empty() { return 0 }
+    index_edges(mut g, edges)
+    let open: u64 = 0
+    for i in 0..edges.len() {
+        if g.used[i] != 0 { continue }
+        if trace(mut g, edges, i, mut path) {
+            add_ring(mut out, path)
+        } else {
+            open += 1
+        }
+    }
+    classify(mut out)
+    open
+}
+
+@derive(Copy)
+priv struct LooseEnd {
+    p: Point
+    id: u64
+    nearest: u64 = NONE
+    distance2: f64 = std.f64.INFINITY
+}
+
+priv fn consider(mut ends: Vec<LooseEnd>, i: u64, j: u64, d2: f64) {
+    if d2 == ends[i].distance2 { ends[i].nearest = NONE }
+    if d2 < ends[i].distance2 {
+        ends[i].nearest = j
+        ends[i].distance2 = d2
+    }
+}
+
+// Inexact exporters sometimes split an edge on just one adjacent facet,
+// or its two copies disagree by one f32 ulp. Only after exact stitching
+// fails, pair mutually nearest degree-one endpoints below the viewer's
+// resolution. Never move an already joined vertex or bridge a visible gap.
+priv fn repair(mut edges: Vec<Segment>, g: Graph) -> bool {
+    let ends: Vec<LooseEnd> = []
+    for id in 0..g.links.len() {
+        let p = endpoint(edges, id)
+        let other = g.heads[bucket(p, g.heads.len() - 1)]
+        while other != NONE {
+            if other != id && endpoint(edges, other) == p { break }
+            other = g.links[other]
+        }
+        if other == NONE { ends.push(LooseEnd { p, id }) }
+    }
+    ends.sort_unstable_by { a, b => a.p.x.cmp(b.p.x).then(a.p.y.cmp(b.p.y)) }
+    for i in 0..ends.len() {
+        let a = ends[i]
+        let tol = (a.p.x.abs().max(a.p.y.abs()) * 1.5e-7).max(0.000001).min(0.0001)
+        for j in (i + 1)..ends.len() {
+            let b = ends[j]
+            if b.p.x - a.p.x > tol { break }
+            if a.id >> 1 == b.id >> 1 { continue }
+            let v = sub(b.p, a.p)
+            let d2 = dot(v, v)
+            if d2 < tol * tol {
+                consider(mut ends, i, j, d2)
+                consider(mut ends, j, i, d2)
+            }
+        }
+    }
+    let changed = false
+    for i in 0..ends.len() {
+        let j = ends[i].nearest
+        if j == NONE || j <= i || ends[j].nearest != i { continue }
+        let id = ends[j].id
+        if id & 1 == 0 { edges[id >> 1].a = ends[i].p } else { edges[id >> 1].b = ends[i].p }
+        changed = true
+    }
+    changed
+}

@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace slicenv
+
+// The sweep is sequential. Workers get disjoint, ordered groups of layers
+// and borrow the original STL. Balance by triangle/plane hits, not height.
+@derive(Copy)
+priv struct Active { id: u32, stop: u32 }
+
+priv struct Batch {
+    first: u64
+    ids: Vec<u32>
+    ends: Vec<u64> = []
+}
+
+priv fn schedule(mesh: Mesh, mut active: Vec<Active>, first: u64, target: u64) -> Batch {
+    let batch = Batch { first, ids: Vec.with_capacity(target) }
+    let k = first
+    while k < mesh.heads.len() && batch.ids.len() < target && batch.ends.len() < 512 {
+        let it = mesh.heads[k]
+        while it != END {
+            let span = mesh.spans[it.to_u64()]
+            active.push(Active { id: it, stop: span.stop })
+            it = span.link
+        }
+        let keep: u64 = 0
+        k += 1
+        for i in 0..active.len() {
+            let item = active[i]
+            batch.ids.push(item.id)
+            if item.stop.to_u64() > k {
+                active[keep] = item
+                keep += 1
+            }
+        }
+        active.truncate(keep)
+        batch.ends.push(batch.ids.len())
+    }
+    batch
+}
+
+priv struct Rendered {
+    bytes: std.bytes.Bytes
+    loops: u64 = 0
+    open_chains: u64 = 0
+    open_layers: u64 = 0
+}
+
+priv fn emit_ring(mut result: Rendered, curves: Contours, ring: Ring, mut pts: Vec<XY>, width: u64, height: u64)
+    fails { Invalid } {
+    let reverse = (ring.area2 < 0.0) != ring.hole
+    snap(curves.points.view_of()[ring.begin..ring.end], reverse, mut pts)
+    if pts.len() < 3 { return }
+    emit_wall(mut result.bytes, pts, width, height)?
+    result.loops += 1
+}
+
+priv fn emit_curves(mut result: Rendered, curves: Contours, mut pts: Vec<XY>, width: u64, height: u64)
+    -> bool fails { Invalid } {
+    let before_count = result.loops
+    for ring in curves.rings {
+        emit_ring(mut result, curves, ring, mut pts, width, height)?
+    }
+    result.loops != before_count
+}
+
+priv fn render(data: [u8], g: Grid, s: Settings, batch: Batch) -> Rendered fails { Invalid } {
+    let result = Rendered { bytes: std.bytes.Bytes.with_capacity(65536) }
+    let edges: Vec<Segment> = []
+    let graph = Graph {}
+    let path: Vec<Point> = []
+    let contours = Contours {}
+    let offset = Offset {}
+    let wall_points: Vec<XY> = []
+    let start: u64 = 0
+    for j in 0..batch.ends.len() {
+        let k = batch.first + j
+        let height = if k == 0 { s.first } else { s.step }
+        let end = batch.ends[j]
+        section(data, batch.ids.view_of()[start..end], plane(g, k), mut edges)
+        start = end
+        let open = stitch(edges, mut graph, mut path, mut contours)
+        if open != 0 && repair(mut edges, graph) {
+            open = stitch(edges, mut graph, mut path, mut contours)
+        }
+        result.open_chains += open
+        if open != 0 { result.open_layers += 1 }
+        else { unite(edges, mut graph, mut path, mut contours) }
+        emit_layer(mut result.bytes, s.first + k * s.step, height, s.width)
+        let radius = s.width.to_f64() / 2000.0
+        for i in 0..contours.rings.len() {
+            let ring = contours.rings[i]
+            if ring.hole { continue }
+            if ring.hi.x - ring.lo.x > 2.0 * radius && ring.hi.y - ring.lo.y > 2.0 * radius {
+                if prepare(contours, i, radius, mut offset) {
+                    if emit_curves(mut result, offset.curves, mut wall_points, s.width, height)? { continue }
+                } else if clip(offset.curves, mut graph, mut path) is .Some(clipped) {
+                    if emit_curves(mut result, clipped, mut wall_points, s.width, height)? { continue }
+                }
+            }
+            // Even if no centreline fits, keep the entire thin detail.
+            let j = i
+            while j != NONE {
+                emit_ring(mut result, contours, contours.rings[j], mut wall_points, s.width, height)?
+                j = contours.rings[j].link
+            }
+        }
+    }
+    result
+}
+
+priv fn write_batch(file: std.sys.AtomicFile, batch: Rendered, mut report: Report)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    file.write_all(batch.bytes)?
+    report.loops += batch.loops
+    report.open_chains += batch.open_chains
+    report.open_layers += batch.open_layers
+}
+
+priv fn generate(data: [u8], mesh: Mesh, s: Settings, file: std.sys.AtomicFile) -> Report
+    needs { std.sys.Fs, std.tasks.Tasks } fails { Invalid, std.sys.IoError } {
+    let report = Report { layers: mesh.heads.len(), triangles: mesh.spans.len() }
+    let header = std.bytes.Bytes.new()
+    emit_header(mut header, report.layers)
+    file.write_all(header)?
+    let active: Vec<Active> = []
+    let batches: Vec<Batch> = []
+    let target = std.num.clamp((mesh.hits + 63) / 64, 2048, 16384)
+    let k: u64 = 0
+    while k < report.layers {
+        // Bound queued work even for tall models. A single very dense
+        // plane is never split between workers. Several batches per worker
+        // even out layers whose walls need clipping.
+        batches.clear()
+        let hits: u64 = 0
+        while k < report.layers && batches.len() < 64 && hits < 262144 {
+            let batch = schedule(mesh, mut active, k, target)
+            k += batch.ends.len()
+            hits += batch.ids.len()
+            batches.push(move batch)
+        }
+        if batches.len() == 1 {
+            write_batch(file, render(data, mesh.grid, s, batches[0])?, mut report)?
+        } else {
+            let parts = std.tasks.par_map_dynamic(batches, 1) { batch => try render(data, mesh.grid, s, batch) }
+            for part in move parts {
+                let result = part?
+                write_batch(file, result, mut report)?
+            }
+        }
+    }
+    report
+}

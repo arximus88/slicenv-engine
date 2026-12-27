@@ -1,0 +1,211 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace slicenv
+
+@derive(Copy)
+priv struct Settings {
+    first: u64 = 200
+    step: u64 = 200
+    width: u64 = 420
+}
+
+priv struct Invalid { reason: str }
+
+// Each plane samples the middle of a layer. Keep Z in nanometres so that
+// e.g. a 201 µm layer is cut at 100.5 µm. XY stays in mm until output.
+@derive(Copy)
+priv struct Grid {
+    base: i64
+    first: i64
+    step: i64
+}
+
+priv fn grid(base: i64, s: Settings) -> Grid {
+    Grid { base, first: s.first.to_i64() * 1000, step: s.step.to_i64() * 1000 }
+}
+
+priv fn plane(g: Grid, k: u64) -> i64 {
+    if k == 0 { g.base + g.first / 2 }
+    else { g.base + g.first + (k.to_i64() - 1) * g.step + g.step / 2 }
+}
+
+/// Number of planes strictly below z, also the index of the first plane at or above z.
+@inline
+priv fn before(g: Grid, z: i64) -> u64 {
+    if z <= g.base + g.first / 2 { return 0 }
+    let d = z - g.base - g.first - g.step / 2
+    if d <= 0 { 1 } else { 2 + ((d - 1) / g.step).to_u64() }
+}
+
+@inline
+priv fn coord(data: [u8], at: u64) -> f64 {
+    std.f32.from_bits(std.bytes.load_u32_le(data, at)).to_f64()
+}
+
+@inline
+priv fn nm(z: f64) -> i64 { (z * 1_000_000.0).round().to_i64() }
+
+// A decimal layer boundary such as 100.3 mm is stored as 100.300003... in
+// STL. Recover the half-micron grid only when the nearest grid point would
+// have produced this very same f32. Keep genuine off-grid Z values in nm.
+@inline
+priv fn elevation(z: f64) -> i64 {
+    let half = (z * 2000.0).round()
+    if (half * 0.0005).to_f32().to_f64() == z { half.to_i64() * 500 } else { nm(z) }
+}
+
+priv const END: u32 = 0xffff_ffff
+
+// One intrusive list per first intersected layer. The coordinates stay in
+// the original STL. No triangle sort, copied mesh or list per triangle/plane.
+@derive(Copy)
+priv struct Span { link: u32, stop: u32 }
+
+priv struct Mesh {
+    grid: Grid
+    heads: Vec<u32>
+    spans: Vec<Span>
+    hits: u64
+}
+
+@derive(Copy)
+priv struct Run { begin: u64, end: u64 }
+
+priv fn split_range(n: u64) -> Vec<Run> {
+    let size = std.num.max(n / 64 + 1, 4096)
+    let runs: Vec<Run> = []
+    let begin: u64 = 0
+    while begin < n {
+        let end = std.num.min(begin + size, n)
+        runs.push(Run { begin, end })
+        begin = end
+    }
+    runs
+}
+
+@derive(Copy)
+priv struct Heights { low: f64, high: f64, bad: u64 = std.u64.MAX }
+
+priv fn height_range(data: [u8], r: Run) -> Heights {
+    let h = Heights { low: 400000.0, high: -400000.0 }
+    for i in r.begin..r.end {
+        let at = 96 + 50 * i
+        for j in 0..3u64 {
+            let p = at + 12 * j
+            let x = coord(data, p)
+            let y = coord(data, p + 4)
+            let z = coord(data, p + 8)
+            if !(x.abs() < 400000.0 && y.abs() < 400000.0 && z.abs() < 400000.0) {
+                h.bad = i
+                return h
+            }
+            h.low = h.low.min(z)
+            h.high = h.high.max(z)
+        }
+    }
+    h
+}
+
+@derive(Copy)
+priv struct Range { first: u32, stop: u32 }
+
+// [low, high): horizontal and entirely between-plane triangles have no section.
+priv fn layer_ranges(data: [u8], g: Grid, r: Run) -> Vec<Range> {
+    let ranges = Vec.with_capacity<Range>(r.end - r.begin)
+    for i in r.begin..r.end {
+        let at = 104 + 50 * i
+        let a = coord(data, at)
+        let b = coord(data, at + 12)
+        let c = coord(data, at + 24)
+        ranges.push(Range {
+            first: before(g, elevation(a.min(b).min(c))).to_u32()
+            stop: before(g, elevation(a.max(b).max(c))).to_u32()
+        })
+    }
+    ranges
+}
+
+priv fn read_mesh(data: [u8], settings: Settings) -> Mesh needs { std.tasks.Tasks } fails { Invalid } {
+    if data.len() < 84 { fail Invalid { reason: "too short for a binary STL" } }
+    let n = std.bytes.load_u32_le(data, 80).to_u64()
+    if n == 0 { fail Invalid { reason: "no triangles" } }
+    if n > (data.len() - 84) / 50 {
+        fail Invalid { reason: "$n triangles announced, the file is cut short" }
+    }
+    let runs = split_range(n)
+    let low: f64 = 400000.0
+    let high: f64 = -400000.0
+    for part in std.tasks.par_map_dynamic(runs, 1, { r => height_range(data, r) }) {
+        if part.bad != std.u64.MAX { fail Invalid { reason: "triangle ${part.bad} has a coordinate out of range" } }
+        low = low.min(part.low)
+        high = high.max(part.high)
+    }
+    let g = grid(elevation(low), settings)
+    let count = before(g, elevation(high))
+    if count > 100000 { fail Invalid { reason: "over 100000 layers" } }
+    let heads = Vec.filled(count, END)
+    let spans = Vec.with_capacity<Span>(n)
+    let hits: u64 = 0
+    // Only the linking is sequential, to keep the order of the file.
+    let i: u32 = 0
+    for part in std.tasks.par_map_dynamic(runs, 1, { r => layer_ranges(data, g, r) }) {
+        for range in part {
+            if range.first < range.stop {
+                spans.push(Span { link: heads[range.first.to_u64()], stop: range.stop })
+                heads[range.first.to_u64()] = i
+                hits += (range.stop - range.first).to_u64()
+            } else {
+                spans.push(Span { link: END, stop: 0 })
+            }
+            i += 1
+        }
+    }
+    Mesh { grid: g, heads, spans, hits }
+}
+
+@derive(Copy, Eq)
+priv struct Point { x: f64, y: f64 }
+
+// Always traverse a shared edge from low to high. Its two intersections
+// are then bit-identical, even when the triangles use opposite winding.
+@inline
+priv fn intersect(data: [u8], lo: u64, hi: u64, zl: i64, zh: i64, z: i64) -> Point {
+    let t = (z - zl).to_f64() / (zh - zl).to_f64()
+    let x = coord(data, lo)
+    let y = coord(data, lo + 4)
+    Point { x: x + (coord(data, hi) - x) * t, y: y + (coord(data, hi + 4) - y) * t }
+}
+
+// Vertex a is on its own side of the plane. A downward edge starts a
+// directed segment and an upward one finishes it. Material is on the left.
+@inline
+priv fn cut(data: [u8], a: u64, b: u64, c: u64, az: i64, bz: i64, cz: i64, z: i64) -> (Point, Point) {
+    if az > z {
+        (intersect(data, b, a, bz, az, z), intersect(data, c, a, cz, az, z))
+    } else {
+        (intersect(data, a, c, az, cz, z), intersect(data, a, b, az, bz, z))
+    }
+}
+
+@derive(Copy)
+priv struct Segment { a: Point, b: Point }
+
+priv fn section(data: [u8], ids: [u32], z: i64, mut edges: Vec<Segment>) {
+    edges.clear()
+    edges.reserve(ids.len())
+    for id in ids {
+        let a = 96 + 50 * id.to_u64()
+        let b = a + 12
+        let c = a + 24
+        let az = elevation(coord(data, a + 8))
+        let bz = elevation(coord(data, b + 8))
+        let cz = elevation(coord(data, c + 8))
+        let (p, q) = if (bz > z) == (cz > z) {
+            cut(data, a, b, c, az, bz, cz, z)
+        } else if (az > z) == (cz > z) {
+            cut(data, b, c, a, bz, cz, az, z)
+        } else {
+            cut(data, c, a, b, cz, az, bz, z)
+        }
+        if p != q { edges.push(Segment { a: p, b: q }) }
+    }
+}

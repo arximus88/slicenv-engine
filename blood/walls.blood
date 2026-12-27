@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace slicenv
+
+@inline
+priv fn unit(a: Point, b: Point) -> (Point, f64) {
+    let v = sub(b, a)
+    let len = dot(v, v).sqrt()
+    if len == 0.0 { return (Point { x: 0.0, y: 0.0 }, 0.0) }
+    (Point { x: v.x / len, y: v.y / len }, len)
+}
+
+// Offset both incident edges by d to their left and intersect the two
+// parallel lines. The bisector is not a unit normal at a corner.
+priv fn shift(p: [Point], d: f64, mut shifted: Vec<Point>, ccw: bool) -> (bool, bool) {
+    let n = p.len()
+    shifted.clear()
+    shifted.reserve(n)
+    let (u, lu) = unit(p[n - 1], p[0])
+    let reversed = false
+    let convex = true
+    for i in 0..n {
+        let b = p[i]
+        let (v, lv) = unit(b, p[if i + 1 == n { 0 } else { i + 1 }])
+        let denom = 1.0 + dot(u, v)
+        let bend = cross(u, v)
+        if (bend > 0.0) != ccw { convex = false }
+        if denom <= 1.0e-12 || 2.0 * d * bend >= denom * lu.min(lv) {
+            // The intersection may lie beyond the end of a short edge.
+            // Preserve both shifted lines up to their feet and connect via
+            // the source corner. The backward loop is clipped at the
+            // actual crossing, even when several edges have disappeared.
+            shifted.push(Point { x: b.x - u.y * d, y: b.y + u.x * d })
+            shifted.push(b)
+            shifted.push(Point { x: b.x - v.y * d, y: b.y + v.x * d })
+            reversed = true
+        } else if bend * d < 0.0 && denom < 0.125 {
+            // Intersect both shifted lines with a mitre limit four
+            // radii out. A single clamped tip would tilt the lines.
+            let half = (0.5 * denom).sqrt()
+            let run = d.abs() * (4.0 - half) / (1.0 - half * half).sqrt()
+            shifted.push(Point { x: b.x - u.y * d + u.x * run, y: b.y + u.x * d + u.y * run })
+            shifted.push(Point { x: b.x - v.y * d - v.x * run, y: b.y + v.x * d - v.y * run })
+        } else {
+            let scale = d / denom
+            shifted.push(Point { x: b.x - (u.y + v.y) * scale, y: b.y + (u.x + v.x) * scale })
+        }
+        u = v
+        lu = lv
+    }
+    (convex, reversed)
+}
+
+@derive(Copy, Eq)
+priv struct XY { x: i64, y: i64 }
+
+@inline
+priv fn rounded(p: Point) -> XY { XY { x: nm(p.x), y: nm(p.y) } }
+
+// Slicenv uses f32 positions and ignores squared lengths <= 1e-8 mm².
+// An E-only move at a coincident point would be read as an unretraction.
+@inline
+priv fn visible(a: XY, b: XY) -> bool {
+    // Even at the STL coordinate limit one f32 ulp is only 31,250 nm.
+    if (a.x - b.x).unsigned_abs() > 32000 || (a.y - b.y).unsigned_abs() > 32000 { return true }
+    let dx = (a.x.to_f64() * 1.0e-6).to_f32() - (b.x.to_f64() * 1.0e-6).to_f32()
+    let dy = (a.y.to_f64() * 1.0e-6).to_f32() - (b.y.to_f64() * 1.0e-6).to_f32()
+    dx * dx + dy * dy > 1.0e-8f32
+}
+
+// Orient the output independently of the input winding. Round only once,
+// when the points are ready to be printed. Skip collapsed moves.
+priv fn snap(p: [Point], reverse: bool, mut out: Vec<XY>) {
+    out.clear()
+    out.reserve(p.len())
+    for i in 0..p.len() {
+        let j = if reverse && i != 0 { p.len() - i } else { i }
+        let q = rounded(p[j])
+        if out.is_empty() || visible(out[out.len() - 1], q) { out.push(q) }
+    }
+    while out.len() > 1 && !visible(out[0], out[out.len() - 1]) { out.truncate(out.len() - 1) }
+}
+
+// A group is one island and the holes immediately inside it. Store the
+// translated curves in material-left order. Most groups need no clipping.
+priv struct Offset {
+    curves: Contours = Contours {}
+    shifted: Vec<Point> = []
+    blocks: Vec<Block> = []
+}
+
+priv fn prepare(src: Contours, first: u64, radius: f64, mut work: Offset) -> bool {
+    work.curves.points.clear()
+    work.curves.rings.clear()
+    let simple = true
+    let i = first
+    while i != NONE {
+        let ring = src.rings[i]
+        let p = src.points.view_of()[ring.begin..ring.end]
+        let ccw = ring.area2 > 0.0
+        let reverse = ccw == ring.hole
+        let d = if reverse { -radius } else { radius }
+        let (convex, reversed) = shift(p, d, mut work.shifted, ccw)
+        if reverse { work.shifted.reverse() }
+        if reversed || (simple && !convex && crosses(work.shifted, mut work.blocks)) {
+            simple = false
+        }
+        let begin = work.curves.points.len()
+        let box = Bounds { lo: work.shifted[0], hi: work.shifted[0] }
+        if src.rings[first].link != NONE {
+            for x in work.shifted { box = extend(box, x) }
+        }
+        work.curves.points.append_copy(work.shifted)
+        let end = work.curves.points.len()
+        let area2 = twice_area(work.shifted)
+        if (area2 > 0.0) == ring.hole || area2 == 0.0 || (area2.abs() > ring.area2.abs()) != ring.hole {
+            simple = false
+        }
+        if simple && ring.hole {
+            let shell = work.curves.rings[0]
+            if box.lo.x <= shell.lo.x || box.lo.y <= shell.lo.y || box.hi.x >= shell.hi.x || box.hi.y >= shell.hi.y ||
+               !inside(work.shifted[0], work.curves.points.view_of()[shell.begin..shell.end]) { simple = false }
+        }
+        work.curves.rings.push(Ring { begin, end, lo: box.lo, hi: box.hi, area2, hole: ring.hole })
+        i = ring.link
+    }
+    if !simple || work.curves.rings.len() == 1 { return simple }
+    work.curves.rings.sort_unstable_by { a, b => a.lo.x.cmp(b.lo.x).then(a.lo.y.cmp(b.lo.y)) }
+    !contact(work.curves)
+}
+
+// Split a wall across a vanished neck, or merge an expanded hole with
+// another hole or the exterior. Only positively wound material remains.
+priv fn clip(curves: Contours, mut graph: Graph, mut path: Vec<Point>) -> Option<Contours> {
+    let edges = Vec.with_capacity<Segment>(curves.points.len())
+    for ring in curves.rings {
+        let a = curves.points[ring.end - 1]
+        for b in curves.points.view_of()[ring.begin..ring.end] {
+            if a != b { edges.push(Segment { a, b }) }
+            a = b
+        }
+    }
+    arrange(edges, .Positive, mut graph, mut path)
+}

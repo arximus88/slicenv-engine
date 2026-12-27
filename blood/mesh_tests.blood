@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace slicenv
+
+test "float32 noise at an exact midpoint cannot create a phantom layer" {
+    let top = elevation(100.3f32.to_f64())
+    assert top == 100300000
+    assert before(grid(0, Settings {}), top) == 501
+    assert before(grid(100000000, Settings {}), top) == 1
+    assert elevation(-128.1005f32.to_f64()) == -128100500
+    assert elevation(0.10012f32.to_f64()) == 100120
+    assert elevation(100.30001f32.to_f64()) > top
+}
+
+test "a plane at the top is excluded, even for odd layer heights" {
+    let g = grid(-1234567, Settings { first: 201, step: 113 })
+    assert plane(g, 0) == g.base + 100500
+    assert plane(g, 1) == g.base + 257500
+    for k in 0..200u64 {
+        let z = plane(g, k)
+        assert before(g, z) == k
+        assert before(g, z + 1) == k + 1
+    }
+}
+
+test "a triangle cut from the STL is directed with the material on the left" {
+    let bytes = Vec.filled(80, 0u8)
+    bytes.push_u32_le(1)
+    bytes.resize_u8(96, 0)
+    for f in [0.0f32, 0.0, 0.0, 4.0, 0.0, 0.0, 4.0, 0.0, 2.0] {
+        bytes.push_u32_le(f.to_bits())
+    }
+    bytes.push_u16_le(0)
+    let mesh = provide { std.tasks.PoolTasks } { read_mesh(bytes, Settings { first: 1000, step: 1000 })? }
+    let ids: Vec<u32> = [mesh.heads[0]]
+    let edges: Vec<Segment> = []
+    section(bytes, ids, plane(mesh.grid, 0), mut edges)
+    assert edges.len() == 1
+    assert edges[0].a.x == 1.0 && edges[0].b.x == 4.0
+    section(bytes, ids, plane(mesh.grid, 1), mut edges)
+    assert edges.len() == 1 && edges[0].a.x == 3.0
+}

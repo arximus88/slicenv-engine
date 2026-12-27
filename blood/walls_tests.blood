@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace slicenv
+
+test "an inset cannot pass through itself on both axes" {
+    let out = Contours {}
+    let path: Vec<Point> = [Point { x: 0.0, y: 0.0 }, Point { x: 0.3, y: 0.0 },
+                           Point { x: 0.3, y: 0.3 }, Point { x: 0.0, y: 0.3 }]
+    add_ring(mut out, path)
+    let work = Offset {}
+    let pts: Vec<XY> = []
+    let graph = Graph {}
+    let scratch: Vec<Point> = []
+    assert !prepare(out, 0, 0.21, mut work)
+    assert clip(work.curves, mut graph, mut scratch) is .None
+    snap(path, false, mut pts)
+    assert pts.len() == 4 && pts[0].x == 0 && pts[2].y == 300000
+    assert prepare(out, 0, 0.05, mut work)
+    snap(work.curves.points, false, mut pts)
+    assert pts.len() == 4 && pts[0].x == 50000 && pts[2].y == 250000
+}
+
+test "a clockwise shell still shrinks and comes out anticlockwise" {
+    let out = Contours {}
+    let path: Vec<Point> = [Point { x: -2.0, y: 0.0 }, Point { x: -2.0, y: 3.0 },
+                           Point { x: 1.0, y: 3.0 }, Point { x: 1.0, y: 0.0 }]
+    add_ring(mut out, path)
+    let work = Offset {}
+    let pts: Vec<XY> = []
+    assert prepare(out, 0, 0.2105, mut work)
+    snap(work.curves.points, false, mut pts)
+    assert pts[3].x == -1789500 && pts[3].y == 210500
+    assert pts[0].x == 789500 && pts[0].y == 210500
+}

@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace slicenv
+
+@derive(Copy)
+priv struct Bounds { lo: Point, hi: Point }
+
+@inline
+priv fn extend(b: Bounds, p: Point) -> Bounds {
+    Bounds {
+        lo: Point { x: b.lo.x.min(p.x), y: b.lo.y.min(p.y) }
+        hi: Point { x: b.hi.x.max(p.x), y: b.hi.y.max(p.y) }
+    }
+}
+
+@inline
+priv fn overlaps(a: Bounds, b: Bounds) -> bool {
+    a.lo.x <= b.hi.x && b.lo.x <= a.hi.x && a.lo.y <= b.hi.y && b.lo.y <= a.hi.y
+}
+
+@inline
+priv fn next(i: u64, n: u64) -> u64 { if i + 1 == n { 0 } else { i + 1 } }
+
+// Segment intersection, also handling an overlap where the two sides of
+// a narrow protrusion have passed each other.
+priv fn crossing(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
+    if a.x.max(b.x) < c.x.min(d.x) || c.x.max(d.x) < a.x.min(b.x) ||
+       a.y.max(b.y) < c.y.min(d.y) || c.y.max(d.y) < a.y.min(b.y) { return .None }
+    let u = sub(b, a)
+    let v = sub(d, c)
+    let w = sub(c, a)
+    let det = cross(u, v)
+    if det == 0.0 {
+        if cross(w, u) != 0.0 || dot(u, u) == 0.0 { return .None }
+        if dot(w, sub(c, b)) <= 0.0 { return .Some(c) }
+        if dot(sub(d, a), sub(d, b)) <= 0.0 { return .Some(d) }
+        if dot(sub(a, c), sub(a, d)) <= 0.0 { return .Some(a) }
+        return .None
+    }
+    let s = cross(w, u) / det
+    let t = cross(w, v) / det
+    if s < 0.0 || s > 1.0 || t < 0.0 || t > 1.0 { return .None }
+    if s == 0.0 { return .Some(c) }
+    if s == 1.0 { return .Some(d) }
+    if t == 1.0 { return .Some(b) }
+    .Some(Point { x: a.x + u.x * t, y: a.y + u.y * t })
+}
+
+@derive(Copy)
+priv struct Block { begin: u64, end: u64, bounds: Bounds }
+
+// Index small runs of consecutive edges instead of sorting all the edges
+// in a contour. Adjacent edges are meant to share a vertex.
+priv fn crosses(p: [Point], mut blocks: Vec<Block>) -> bool {
+    let n = p.len()
+    blocks.clear()
+    let start: u64 = 0
+    while start < n {
+        let end = std.num.min(start + 8, n)
+        let bounds = Bounds { lo: p[start], hi: p[start] }
+        for k in start..end { bounds = extend(bounds, p[next(k, n)]) }
+        blocks.push(Block { begin: start, end, bounds })
+        start = end
+    }
+    blocks.sort_unstable_by { a, b => a.bounds.lo.x.cmp(b.bounds.lo.x).then(a.begin.cmp(b.begin)) }
+    for l in 0..blocks.len() {
+        let left = blocks[l]
+        for r in l..blocks.len() {
+            let right = blocks[r]
+            if right.bounds.lo.x > left.bounds.hi.x { break }
+            if !overlaps(left.bounds, right.bounds) { continue }
+            for i in left.begin..left.end {
+                let a = p[i]
+                let b = p[next(i, n)]
+                if l != r && !overlaps(extend(Bounds { lo: a, hi: a }, b), right.bounds) { continue }
+                let from = if l == r { i + 2 } else { right.begin }
+                for j in from..right.end {
+                    if next(j, n) == i || next(i, n) == j { continue }
+                    if crossing(a, b, p[j], p[next(j, n)]) is .Some(_) { return true }
+                }
+            }
+        }
+    }
+    false
+}
