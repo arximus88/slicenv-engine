@@ -142,32 +142,58 @@ fn merge(edges: &mut Vec<Edge>) {
     edges.truncate(kept);
 }
 
+fn first_band(e: &Edge, low: i64, tall: i64) -> usize {
+    ((e.l.1.min(e.r.1) - low) / tall) as usize
+}
+
 /// Cuts the edges until they meet only at their ends. Rounding a cut moves the edge by up to a
 /// micrometre, which can make a new crossing, so this goes round until there is none. Returns how
 /// many cuts it took, or `None` if it gave up.
 fn separate(edges: &mut Vec<Edge>) -> Option<usize> {
     let mut total = 0;
-    let mut active: Vec<usize> = Vec::new();
+    // An edge, its right end, whether this is its first band, and whether it is fresh.
+    let mut active: Vec<(usize, i64, bool, bool)> = Vec::new();
     let mut cuts: Vec<(usize, i64, Point)> = Vec::new();
     for round in 0..100 {
         merge(edges);
-        active.clear();
         cuts.clear();
+        // Only edges in the same band can meet. A pair that shares several is compared in the first.
+        let (mut low, mut high) = (i64::MAX, i64::MIN);
+        for e in edges.iter() {
+            low = low.min(e.l.1).min(e.r.1);
+            high = high.max(e.l.1).max(e.r.1);
+        }
+        let mut count = 1;
+        while count < 128 && count * count * 16 < edges.len() {
+            count *= 2;
+        }
+        let tall = if edges.is_empty() { 1 } else { (high - low) / count as i64 + 1 };
+        let mut bands: Vec<Vec<usize>> = (0..count).map(|_| Vec::new()).collect();
         for i in 0..edges.len() {
             let e = edges[i];
-            let mut keep = 0;
-            for k in 0..active.len() {
-                let a = active[k];
-                if edges[a].r.0 >= e.l.0 {
-                    active[keep] = a;
-                    keep += 1;
-                    if e.fresh || edges[a].fresh {
-                        meet(edges, a, i, 2 + round / 10, &mut cuts);
+            for b in first_band(&e, low, tall)..((e.l.1.max(e.r.1) - low) / tall) as usize + 1 {
+                bands[b].push(i);
+            }
+        }
+        for b in 0..count {
+            active.clear();
+            for &i in &bands[b] {
+                let e = edges[i];
+                let starts = first_band(&e, low, tall) == b;
+                let mut keep = 0;
+                for k in 0..active.len() {
+                    let (a, right, a_starts, a_fresh) = active[k];
+                    if right >= e.l.0 {
+                        active[keep] = active[k];
+                        keep += 1;
+                        if (e.fresh || a_fresh) && (starts || a_starts) {
+                            meet(edges, a, i, 2 + round / 10, &mut cuts);
+                        }
                     }
                 }
+                active.truncate(keep);
+                active.push((i, e.r.0, starts, e.fresh));
             }
-            active.truncate(keep);
-            active.push(i);
         }
         if cuts.is_empty() {
             return Some(total);
