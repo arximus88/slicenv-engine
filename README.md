@@ -38,7 +38,9 @@ Still missing: filling of gaps narrower than a line and directions for bridges.
 
 `FILE` has the settings under OrcaSlicer's names, one `name = value` on a line, as in the `CONFIG_BLOCK` of its G-code. A missing setting, a value out of range or a model that does not fit on the plate is an error. So are supports, vase mode, rafts, more than one nozzle and G-code flavours other than Marlin and Klipper. Settings that are left out without harm to the printer, such as a skirt or a brim, are listed under `ignored` in the report.
 
-The start, end and layer change G-code come from the settings too. `{layer_num}`, `{layer_num+1}`, `{layer_z}`, `{max_layer_z}` and `{total_layer_count}` are filled in; any other placeholder or `{if}` has to be worked out beforehand, or the engine stops. The bed and the nozzle are heated before the start G-code unless it does that itself, and both are turned off at the end in any case.
+The start, end and layer change G-code come from the settings too, with OrcaSlicer's placeholders: `[name]`, `{expression}` and `{if}` with `{elsif}`, `{else}` and `{endif}`. A name that the engine does not know is an error, so nothing unfinished gets to a printer. For nine Bambu Lab printers with one nozzle (the A2L is not supported yet) the result is the same as OrcaSlicer 2.5.0 writes, give or take 0.002 mm.
+
+What the start G-code does not heat, the bed or the nozzle, is heated before it, and both are turned off at the end in any case.
 
 Not there yet: a skirt, a brim, slower overhangs, arcs, timelapse, and the time left.
 

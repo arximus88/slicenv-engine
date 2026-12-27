@@ -56,7 +56,7 @@ PRINTER = {
     "fan_cooling_layer_time": "80", "slow_down_for_layer_cooling": "1", "slow_down_min_speed": "20",
     "nozzle_temperature_initial_layer": "225", "nozzle_temperature": "215", "curr_bed_type": "Textured PEI Plate",
     "textured_plate_temp_initial_layer": "65", "textured_plate_temp": "60", "seam_gap": "10%", "wall_sequence": "inner wall/outer wall",
-    "machine_start_gcode": "G28 ; home {really}\\nG1 Z5 F600", "machine_end_gcode": "G1 Z{max_layer_z} F600\\nM84",
+    "machine_start_gcode": "G28 ; home\\nG1 Z5 F600", "machine_end_gcode": "G1 Z{max_layer_z} F600\\nM84",
     "layer_change_gcode": "M73 L{layer_num+1}",
 }
 
@@ -192,13 +192,49 @@ def test_slice_pulls_back_over_what_is_seen():
     assert bare(lazy, "3.400") and not bare(lazy, "4.000")
 
 
+def expanded(template, **changes):
+    """What the start G-code makes of a template, or None if it is refused."""
+    r, text = sliced(stl(box(100, 100, 0, 120, 120, 1)), machine_start_gcode="M109 S225\\n@" + template.replace("\\", "\\\\").replace("\n", "\\n") + "@", skirt_distance="2", **changes)
+    assert r.returncode in (0, 1) and (r.returncode == 0) == (text is not None) and "panic" not in r.stderr, (template, r)
+    return text and text.split("@")[1]
+
+
+def test_slice_expands_placeholders():
+    for template, want in [
+        ("[layer_num]/[total_layer_count] {layer_num+1}", "0/5 1"), ("{max_layer_z + 0.4}", "1.4"), ("{-0.02}", "-0.02"),
+        ("{nozzle_temperature_initial_layer[initial_extruder]-50}", "175"), ("[nozzle_diameter]", "0.4"),
+        ("{12.0/2.4053*60}", "299.339"), ("{100.0/3}", "33.3333"), ("{7/2} {7/2.0} {7%4}", "3 3.5 3"), ("{100000*60}", "6000000"), ("{1.0/3000}", "0.000333333"),
+        ("{outer_wall_volumetric_speed/2.4*60}", "300"), ("{(1+2)*3-4/2}", "7"), ("{max(3, 5.5)}", "5.5"), ("{min(3, 5.5)}", "3"),
+        ('{if curr_bed_type=="Textured PEI Plate"}A{else}B{endif}', "A"), ('{if curr_bed_type!="Textured PEI Plate"}A{else}B{endif}', "B"),
+        ("{if layer_num > 3}A{elsif layer_num == 0}B{elsif 1}C{else}D{endif}", "B"),
+        ("{if 0}{if 1}A{else}B{endif}{else}{if 0}C{else}D{endif}{endif}", "D"),
+        ("{if 0}{no_such_thing}[nor_this]{endif}E", "E"), ("{if 1 || no_such_thing}A{endif}", "A"), ("{1 == 2 ? no_such_thing : 5}", "5"),
+        ("{if !(1 > 2) && 2 <= 2}A{endif}", "A"), ("X{first_layer_print_min[0]} I{first_layer_print_size[1]}", "X98 I24"),
+        ("{nozzle_temperature[5]}", "215"), ('{filament_type[0]}{"}"}', "PLA}"),
+    ]:
+        got = expanded(template, filament_type="PLA")
+        assert got == want, (template, got, want)
+    for bad in ("{", "}", "[", "[layer_num", "{layer_num", "{}", "{1+}", "{(1}", "{1/0}", "{1.0/0}", "{1 2}", "{no_such_thing}", "[no_such_thing]", "{if 1}", "{endif}", "{else}",
+                "{if 1}A{else}B{else}C{endif}", "{if}A{endif}", '{"a}', '{"a" * 2}', "{nozzle_temperature[-1]}", "{sqrt(2)}", "{" + "(" * 5000 + "1" + ")" * 5000 + "}", "{" + "-" * 5000 + "1}",
+                "{9223372036854775807 + 1}", "{99999999999999999999999999999999999}"):
+        assert expanded(bad) is None, bad
+
+
+def test_slice_other_fans():
+    cube = stl(box(100, 100, 0, 120, 120, 2))
+    fans = lambda **c: [l for l in sliced(cube, **c)[1].splitlines() if re.match("M106 P", l)]
+    assert fans() == []
+    assert fans(auxiliary_fan="1", additional_cooling_fan_speed="70", close_additional_fan_first_x_layers="1") == ["M106 P2 S0", "M106 P2 S178", "M106 P2 S0"]
+    assert fans(support_air_filtration="1", activate_air_filtration="1", during_print_exhaust_fan_speed="70", complete_print_exhaust_fan_speed="80") == ["M106 P3 S178", "M106 P3 S204"]
+
+
 def test_slice_refuses_what_it_cannot_do():
     cube = stl(box(100, 100, 0, 120, 120, 2))
     for name, value in [("enable_support", "1"), ("spiral_mode", "1"), ("raft_layers", "2"), ("z_offset", "0.1"), ("gcode_flavor", "reprapfirmware"),
                         ("nozzle_diameter", "0.4,0.4"), ("nozzle_temperature", "20"), ("nozzle_temperature", None), ("nozzle_temperature", "nan"),
                         ("outer_wall_speed", "0"), ("layer_height", "0.5"), ("printable_area", None), ("printable_height", "1"),
                         ("curr_bed_type", "Glass"), ("bed_exclude_area", "0x0,110x0,110x110,0x110"), ("textured_plate_temp", "500"),
-                        ("machine_start_gcode", "M104 S{nozzle_temperature[0]}"), ("layer_change_gcode", "{if layer_num > 3}M1{endif}"),
+                        ("machine_start_gcode", "M104 S{no_such_setting}"), ("layer_change_gcode", "{if layer_num > 3}M1"),
                         ("machine_end_gcode", "G1 X[first_layer_center]")]:
         r, text = sliced(cube, **{name: value})
         assert r.returncode == 1 and r.stderr.strip() and text is None, (name, value, r)

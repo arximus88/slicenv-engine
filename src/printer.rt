@@ -4,6 +4,7 @@
 //! G-code for a printer: temperatures, speeds, retraction and cooling around the lines of each layer.
 
 use crate::contours::Point;
+use crate::template::{self, Names, Value};
 use crate::{heights, mm, plastic, spacing, survey, Drawing, Model, Painter, Settings, Widths, LIMIT};
 
 /// Settings as OrcaSlicer writes them into its G-code: `; name = value`, where text has `\n` for a new line.
@@ -67,6 +68,29 @@ impl Config {
         v == "1" || v == "true"
     }
 
+    /// One value of a list as a placeholder has it. A list that is too short goes on with its first value.
+    fn value(&self, name: &str, index: Option<usize>) -> Option<Value> {
+        let all = self.get(name)?;
+        let one = if all.starts_with('"') {
+            all.trim_matches('"').split("\";\"").nth(index.unwrap_or(0)).unwrap_or(all.trim_matches('"').split("\";\"").next()?)
+        } else if index.is_some() || all.split(',').all(|v| v.trim().trim_end_matches('%').parse::<f64>().is_ok()) {
+            all.split(',').nth(index.unwrap_or(0)).unwrap_or(all.split(',').next()?)
+        } else {
+            all
+        };
+        let one = one.trim();
+        // OrcaSlicer divides these as whole numbers, and all others not.
+        if name.contains("temperature") || name.ends_with("_layers") || name.contains("filament_flush_temp") {
+            if let Ok(i) = one.parse::<i64>() {
+                return Some(Value::Int(i));
+            }
+        }
+        match one.trim_end_matches('%').parse::<f64>() {
+            Ok(v) if v.abs() < 1.0e12 => Some(Value::Num(v)),
+            _ => Some(Value::Text(one.to_string())),
+        }
+    }
+
     fn text(&self, name: &str) -> String {
         let raw = self.all.iter().rev().find(|s| s.0 == name).map(|s| s.1.as_str()).unwrap_or("");
         let raw = match raw.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
@@ -127,6 +151,7 @@ struct Pace {
 }
 
 pub struct Printer {
+    config: Config,
     set: Settings,
     outer: Pace,
     inner: Pace,
@@ -169,6 +194,10 @@ pub struct Printer {
     fan_from: usize,
     fan_full: usize,
     fan_always: bool,
+    /// The second fan beside the part, if there is one: percent, the first layer with it, the layer of full speed.
+    side_fan: Option<(f64, usize, usize)>,
+    /// Percent of the fan that draws the air out, while printing and after it.
+    exhaust: (f64, f64),
     /// Seconds for a layer: below the first the fan is at its highest, above the second at its lowest.
     short: f64,
     long: f64,
@@ -207,22 +236,80 @@ fn has(text: &str, name: &str) -> bool {
     commands(text).lines().any(|l| l.split(' ').next().unwrap_or("").eq_ignore_ascii_case(name))
 }
 
-/// Puts the numbers in place of the placeholders of `text`. Any other placeholder is an error, because
-/// a printer would get it as it is.
-fn expand(name: &str, text: &str, known: &[(&str, String)]) -> Result<String, String> {
-    let mut out = text.to_string();
-    for (key, value) in known {
-        out = out.replace(&format!("{{{}}}", key), value).replace(&format!("[{}]", key), value);
-    }
-    for line in commands(&out).lines() {
-        if line.contains('{') || line.contains('}') || line.contains('[') || line.contains(']') {
-            return Err(format!("{} has a placeholder that must be filled in first: {}", name, line));
+/// The names that a placeholder may use: what is known only about this print, and then the settings.
+struct Known<'a> {
+    printer: &'a Printer,
+    /// Round the first layer and as much as a skirt keeps away from it, in micrometres.
+    first: [i64; 4],
+    count: usize,
+    tall: u64,
+    layer: usize,
+    z: u64,
+}
+
+impl<'a> Names for Known<'a> {
+    fn get(&self, name: &str, index: Option<usize>) -> Option<Value> {
+        let p = self.printer;
+        let int = |v: u64| Some(Value::Int(v as i64));
+        let num = |v: f64| Some(Value::Num(v));
+        let long = |v: i64| Some(Value::Num(v as f64 / 1000.0));
+        let second = index == Some(1);
+        match name {
+            // There is one filament and one nozzle, and they are the first.
+            "initial_extruder" | "initial_tool" | "current_extruder" | "initial_no_support_extruder" | "initial_filament_id"
+            | "initial_no_support_filament_id" | "current_filament_id" | "initial_no_support_hotend" | "current_hotend"
+            | "first_non_support_hotend" | "initial_nozzle_id" | "current_nozzle_id" => int(0),
+            "first_filaments" | "first_non_support_filaments" => Some(Value::Int(if index.unwrap_or(0) == 0 { 0 } else { -1 })),
+            "total_layer_count" => int(self.count as u64),
+            "layer_num" => int(self.layer as u64),
+            "layer_z" => long(self.z as i64),
+            "max_layer_z" | "max_print_z" => long(self.tall as i64),
+            "bed_temperature_initial_layer" | "bed_temperature_initial_layer_single" | "first_layer_bed_temperature" => int(p.bed.0),
+            "bed_temperature" => int(p.bed.1),
+            "first_layer_temperature" => int(p.nozzle.0),
+            "outer_wall_volumetric_speed" => {
+                let w = p.set.widths.outer;
+                num((p.outer.speed * spacing(w, p.set.layer) * p.set.layer as f64 / 1.0e6).min(p.melt))
+            }
+            "first_layer_print_min" => long(self.first[if second { 1 } else { 0 }]),
+            "first_layer_print_max" => long(self.first[if second { 3 } else { 2 }]),
+            "first_layer_print_size" => long(if second { self.first[3] - self.first[1] } else { self.first[2] - self.first[0] }),
+            "first_layer_center_no_wipe_tower" => long(if second { (self.first[1] + self.first[3]) / 2 } else { (self.first[0] + self.first[2]) / 2 }),
+            "nozzle_diameter_at_nozzle_id" => p.config.value("nozzle_diameter", index),
+            "flush_volumetric_speeds" => match p.config.value("filament_flush_volumetric_speed", index) {
+                Some(Value::Num(v)) if v > 0.0 => num(v),
+                _ => p.config.value("filament_max_volumetric_speed", index),
+            },
+            "flush_temperatures" => match p.config.value("filament_flush_temp", index) {
+                Some(Value::Int(v)) if v > 0 => Some(Value::Int(v)),
+                _ => p.config.value("nozzle_temperature_range_high", index),
+            },
+            "overall_chamber_temperature" => p.config.value("chamber_temperature", index),
+            "min_vitrification_temperature" => p.config.value("temperature_vitrification", index),
+            "retraction_distance_when_cut" => p.config.value("retraction_distances_when_cut", index),
+            "long_retraction_when_cut" => p.config.value("long_retractions_when_cut", index),
+            "retraction_distance_when_ec" => p.config.value("retraction_distances_when_ec", index),
+            "long_retraction_when_ec" => p.config.value("long_retractions_when_ec", index),
+            "max_additional_fan" => p.config.value("additional_cooling_fan_speed", index),
+            "during_print_exhaust_fan_speed_num" => Some(Value::Int((p.config.part("during_print_exhaust_fan_speed", 100.0).ok()? * 2.55) as i64)),
+            "is_all_bbl_filament" => Some(Value::Bool(p.config.first("filament_vendor") == "Bambu Lab")),
+            "has_tpu_in_first_layer" => Some(Value::Bool(p.config.first("filament_type") == "TPU")),
+            // OrcaSlicer 2.5.0 did not ask for it with PLA; it only lets the chamber warm up for longer.
+            "hold_chamber_temp_for_flat_print" => Some(p.config.value(name, index).unwrap_or(Value::Bool(false))),
+            "wipe_tower_center_pos_valid" => Some(Value::Bool(false)),
+            _ => p.config.value(name, index),
         }
     }
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
+}
+
+impl<'a> Known<'a> {
+    fn expand(&self, name: &str, text: &str) -> Result<String, String> {
+        let mut out = template::expand(text, self).map_err(|e| format!("{}, {}", name, e))?;
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        Ok(out)
     }
-    Ok(out)
 }
 
 impl Printer {
@@ -398,6 +485,24 @@ impl Printer {
             fan_from: c.or("close_fan_the_first_x_layers", 0.0, 100000.0, 0.0)?.round() as usize,
             fan_full: c.or("full_fan_speed_layer", 0.0, 100000.0, 0.0)?.round() as usize,
             fan_always: c.on("reduce_fan_stop_start_freq"),
+            side_fan: if c.on("auxiliary_fan") {
+                Some((
+                    c.or("additional_cooling_fan_speed", 0.0, 100.0, 0.0)?,
+                    c.or("close_additional_fan_first_x_layers", 0.0, 100000.0, 0.0)?.round() as usize,
+                    c.or("additional_fan_full_speed_layer", 0.0, 100000.0, 0.0)?.round() as usize,
+                ))
+            } else {
+                None
+            },
+            exhaust: if c.on("support_air_filtration") && c.on("activate_air_filtration") {
+                let part = |on: &str, speed: &str| if c.on(on) || c.first(on).is_empty() { c.or(speed, 0.0, 100.0, 0.0) } else { Ok(0.0) };
+                (
+                    part("activate_air_filtration_during_print", "during_print_exhaust_fan_speed")?,
+                    part("activate_air_filtration_on_completion", "complete_print_exhaust_fan_speed")?,
+                )
+            } else {
+                (0.0, 0.0)
+            },
             short: c.within("slow_down_layer_time", 0.0, 10000.0)?,
             long: c.within("fan_cooling_layer_time", 0.0, 10000.0)?,
             slow_down: c.on("slow_down_for_layer_cooling"),
@@ -420,6 +525,7 @@ impl Printer {
             tall: um(c.within("printable_height", 1.0, 100000.0)?),
             ignored,
             set,
+            config: c,
         })
     }
 
@@ -451,16 +557,18 @@ impl Printer {
         } else {
             0.0
         };
-        self.ramp(k, speed)
+        ramp(k, speed, self.fan_from, self.fan_full)
     }
+}
 
-    /// The fan gets to its full speed over the first layers.
-    fn ramp(&self, k: usize, speed: f64) -> f64 {
-        if k + 1 < self.fan_full && self.fan_full > self.fan_from {
-            speed * (k + 1 - self.fan_from.min(k)) as f64 / (self.fan_full - self.fan_from) as f64
-        } else {
-            speed
-        }
+/// A fan that is off before layer `from` gets to its full speed by layer `full`.
+fn ramp(k: usize, speed: f64, from: usize, full: usize) -> f64 {
+    if k < from {
+        0.0
+    } else if k + 1 < full {
+        speed * (k + 1 - from) as f64 / (full - from) as f64
+    } else {
+        speed
     }
 }
 
@@ -784,10 +892,20 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         }
     }
 
-    let total = ("total_layer_count", format!("{}", count));
-    let tall = ("max_layer_z", mm(height as i64));
-    let start = expand("the start G-code", &p.start, &[total.clone(), tall.clone()])?;
-    let end = expand("the end G-code", &p.end, &[total.clone(), tall.clone()])?;
+    let mut first = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+    let away = um(p.config.or("skirt_distance", 0.0, 1000.0, 0.0)?) as i64;
+    for &(x, y) in layers.shapes[layers.of[0]].iter().flatten().flatten() {
+        let (x, y) = (x + left, y + front);
+        first = [first[0].min(x - away), first[1].min(y - away), first[2].max(x + away), first[3].max(y + away)];
+    }
+    if first[0] > first[2] {
+        return Err("the first layer is empty".to_string());
+    }
+    let mut known = Known { printer: p, first, count, tall: height, layer: 0, z: set.first };
+    let start = known.expand("the start G-code", &p.start)?;
+    known.layer = count - 1;
+    known.z = height;
+    let end = known.expand("the end G-code", &p.end)?;
 
     let mut body = String::new();
     // The start G-code may heat the bed, the nozzle or both by itself.
@@ -807,10 +925,17 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     body.push_str("G90\nG21\nM83 ; use relative distances for extrusion\n");
     body.push_str(&p.advance);
     body.push_str("M106 S0\n");
+    if p.side_fan.is_some() {
+        body.push_str("M106 P2 S0\n");
+    }
+    if p.exhaust.0 > 0.0 {
+        body.push_str(&format!("M106 P3 S{}\n", (p.exhaust.0 * 2.55) as u64));
+    }
 
     let mut painter = Painter::new();
     let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, way: Vec::new(), steps: Vec::new(), used: 0 };
     let mut fan = 0;
+    let mut side = 0;
     for k in 0..count {
         painter.draw(k, &layers, set)?;
         let now = &painter.now;
@@ -820,13 +945,9 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         pen.pull();
         pen.first = k == 0;
         pen.top = top;
-        let change = expand("the layer change G-code", &p.change, &[
-            total.clone(),
-            tall.clone(),
-            ("layer_num", format!("{}", k)),
-            ("layer_num+1", format!("{}", k + 1)),
-            ("layer_z", mm(top as i64)),
-        ])?;
+        known.layer = k;
+        known.z = top;
+        let change = known.expand("the layer change G-code", &p.change)?;
         pen.steps.push(Step::Text(format!("; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\n", mm(top as i64), mm(h as i64))));
         if !change.trim().is_empty() {
             // Moves and macros may leave the nozzle anywhere, other commands do not.
@@ -841,6 +962,13 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             }
         }
         pen.steps.push(Step::Fan(false));
+        if let Some((speed, from, full)) = p.side_fan {
+            let v = (ramp(k, speed, from, full) * 2.55) as u64;
+            if v != side {
+                side = v;
+                pen.steps.push(Step::Text(format!("M106 P2 S{}\n", v)));
+            }
+        }
         if k == 1 && p.nozzle.0 != p.nozzle.1 {
             pen.steps.push(Step::Text(format!("M104 S{}\n", p.nozzle.1)));
         }
@@ -873,7 +1001,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             cap = slow;
         }
         let normal = p.fan(k, seconds(&pen.steps, cap));
-        let bridge = if k < p.fan_from { normal } else { p.ramp(k, p.fan_bridge.unwrap_or(0.0)).max(normal) };
+        let bridge = if k < p.fan_from { normal } else { ramp(k, p.fan_bridge.unwrap_or(0.0), p.fan_from, p.fan_full).max(normal) };
         let mut speed = 0;
         for s in &pen.steps {
             match s {
@@ -881,7 +1009,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
                     body.push_str(t);
                     // A command of the printer's own may have its own speed.
                     speed = 0;
-                    if has(t, "M106") || has(t, "M107") {
+                    if (has(t, "M106") || has(t, "M107")) && !t.starts_with("M106 P2") {
                         fan = u64::MAX;
                     }
                 }
@@ -914,9 +1042,21 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         }
     }
     body.push_str("M106 S0\n");
+    if p.side_fan.is_some() {
+        body.push_str("M106 P2 S0\n");
+    }
     body.push_str(&end);
     // Whatever the end G-code does, the heaters must be off after it.
-    body.push_str("M104 S0\nM140 S0\n");
+    for (now, wait) in [("M104", "M109"), ("M140", "M190")] {
+        let list = commands(&end);
+        let last = list.lines().filter(|l| l.starts_with(now) || l.starts_with(wait)).last();
+        if last != Some(format!("{} S0", now).as_str()) {
+            body.push_str(&format!("{} S0\n", now));
+        }
+    }
+    if p.exhaust.1 > 0.0 {
+        body.push_str(&format!("M106 P3 S{}\n", (p.exhaust.1 * 2.55) as u64));
+    }
 
     let used = pen.used as f64 / 1.0e5;
     let volume = used * p.filament as f64 / 1.0e9;
