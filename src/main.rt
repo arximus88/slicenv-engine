@@ -18,6 +18,7 @@
 mod clock;
 mod contours;
 mod edge;
+mod gaps;
 mod infill;
 mod printer;
 mod support;
@@ -26,6 +27,7 @@ mod template;
 use std::process::ExitCode;
 
 use contours::{Loop, Part, Point};
+use gaps::Strip;
 use infill::Path;
 
 /// Coordinates must stay below this many micrometres, as `slicing` requires.
@@ -321,6 +323,8 @@ struct Drawing {
     outer: Vec<Loop>,
     inner: Vec<Loop>,
     fill: Vec<(&'static str, Vec<Path>)>,
+    /// Lines where nothing else fits, with the width of each piece.
+    gaps: Vec<Strip>,
 }
 
 /// The shape and the height of walls, and whether they are of the first layer.
@@ -335,9 +339,10 @@ struct Filled {
 }
 
 /// The walls of a layer `height` high.
-fn walls(parts: &[Part], count: u64, w: Widths, height: u64) -> Option<Drawing> {
+fn walls(parts: &[Part], count: u64, w: Widths, height: u64, full: bool) -> Option<Drawing> {
     let (width, inner_width) = (w.outer as f64, w.inner as f64);
     let (mut outer, mut inner): (Vec<Loop>, Vec<Loop>) = (Vec::new(), Vec::new());
+    let mut narrow: Vec<Part> = Vec::new();
     for part in parts {
         // The middle of the wall is half a line inside.
         let (middle, lost) = contours::inside(part, width / 2.0)?;
@@ -346,16 +351,48 @@ fn walls(parts: &[Part], count: u64, w: Widths, height: u64) -> Option<Drawing> 
             let thin = contours::thin(part, &middle, width, 100.0)?;
             outer.extend(thin.into_iter().flatten());
         }
+        let line = spacing(w.inner, height);
+        // What the walls so far have left, and whether the next one may miss something.
+        let mut left = (width + spacing(w.outer, height)) / 2.0;
         for k in 1..count {
-            let (more, _) = contours::inside(part, (width + inner_width / 2.0) + spacing(w.inner, height) * (k - 1) as f64)?;
+            let middle = (width + inner_width / 2.0) + line * (k - 1) as f64;
+            let (more, missed) = contours::inside(part, middle)?;
+            if full && missed {
+                narrow.append(&mut unreached(part, left, &more, middle - left)?);
+            }
+            left = middle + line / 2.0;
             if more.is_empty() {
                 break;
             }
             inner.extend(more.into_iter().flatten());
         }
+        if full {
+            // The infill does not go where a line does not fit.
+            let half = (0.5 - OVERLAP) * line;
+            let (more, missed) = contours::inside(part, left + half)?;
+            if missed {
+                narrow.append(&mut unreached(part, left, &more, half)?);
+            }
+        }
         outer.extend(middle.into_iter().flatten());
     }
-    Some(Drawing { outer, inner, fill: Vec::new() })
+    let gaps = narrow.iter().flat_map(|p| gaps::middle(p, GAP_LENGTH)).collect();
+    Some(Drawing { outer, inner, fill: Vec::new(), gaps })
+}
+
+/// How much of a line the infill goes into the walls.
+const OVERLAP: f64 = 0.15;
+
+/// Shorter and narrower gaps stay empty, in micrometres.
+const GAP_LENGTH: f64 = 600.0;
+const GAP_WIDTH: f64 = 120.0;
+
+/// The places of `part` deeper than `left` that lines do not reach, if their middles are on the outline of
+/// `middles` and `half` of them goes outwards.
+fn unreached(part: &Part, left: f64, middles: &[Part], half: f64) -> Option<Vec<Part>> {
+    let rest = contours::inset(part, left)?;
+    let rest = contours::without(&rest, &contours::outset(middles, half + 2.0)?)?;
+    contours::opened(&rest, GAP_WIDTH / 2.0)
 }
 
 /// What is inside the walls of `parts`, with a small overlap that joins the infill to them.
@@ -364,7 +401,7 @@ fn within(parts: &[Part], count: u64, w: Widths, height: u64) -> Option<Vec<Part
     let walls = if count < 2 { (w.outer as f64 + spacing(w.outer, height)) / 2.0 } else { w.outer as f64 + w.inner as f64 / 2.0 + line * (count as f64 - 1.5) };
     let mut out = Vec::new();
     for part in parts {
-        out.append(&mut contours::inset(part, (walls - 0.15 * line).max(walls / 2.0))?);
+        out.append(&mut contours::inset(part, (walls - OVERLAP * line).max(walls / 2.0))?);
     }
     Some(out)
 }
@@ -442,6 +479,11 @@ fn edges(d: &Drawing) -> Vec<Seg> {
             }
         }
     }
+    for (p, _) in &d.gaps {
+        for i in 1..p.len() {
+            out.push((p[i - 1].0 as u64, p[i - 1].1 as u64, p[i].0 as u64, p[i].1 as u64));
+        }
+    }
     out.sort_unstable_by_key(|s| s.0.min(s.2));
     out
 }
@@ -510,6 +552,11 @@ fn heights(k: u64, set: &Settings) -> (u64, u64) {
 /// The cross-section of a line, for E in hundredths of a micrometre of filament.
 fn plastic(width: u64, height: u64) -> u64 {
     (spacing(width, height) * height as f64).round() as u64 * 100
+}
+
+/// The width of a line `height` high that fills a gap `wide`: its sides are round, so it is a little more.
+fn gap_width(wide: f64, height: u64) -> u64 {
+    (wide + height as f64 * 0.21460183660255172).round() as u64
 }
 
 /// The parts of every layer.
@@ -625,7 +672,7 @@ impl Painter {
     fn new() -> Painter {
         let none = (usize::MAX, 0, false);
         let filled = || Filled { key: Vec::new(), shape: none, fill: Vec::new() };
-        Painter { now: Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new() }, drawn: none, filled: [filled(), filled()] }
+        Painter { now: Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new() }, drawn: none, filled: [filled(), filled()] }
     }
 
     /// Leaves the lines of layer `k` in `now`, after a proved check that they do not cross.
@@ -648,7 +695,7 @@ impl Painter {
             round = &pulled;
         }
         if self.drawn != shape {
-            self.now = match walls(parts, set.walls, set.widths(k), h) {
+            self.now = match walls(parts, set.walls, set.widths(k), h, set.infill.is_some()) {
                 Some(w) => w,
                 None => return Err(format!("the walls of layer {} could not be drawn", k + 1)),
             };
@@ -669,10 +716,29 @@ impl Painter {
             return Ok(());
         }
         self.now.fill = if known { old.fill.clone() } else { Vec::new() };
+        if !self.now.gaps.is_empty() && !slicing::uncrossed(&edges(&Drawing { outer: self.now.outer.clone(), inner: self.now.inner.clone(), fill: Vec::new(), gaps: self.now.gaps.clone() })) {
+            // Better a gap than a layer that cannot be printed.
+            self.now.gaps.clear();
+        }
         // Lines on their own are the way out if rounding makes the ends that join them cross something.
-        for joined in [true, false] {
+        // Before that, the gaps that are in the way stay empty, and then all of them.
+        for tries in 0..4 {
+            let joined = tries < 3;
+            if tries > 0 && joined && self.now.gaps.is_empty() {
+                continue;
+            }
+            if tries == 1 {
+                let fill = self.now.fill.clone();
+                let mut both = Drawing { outer: Vec::new(), inner: Vec::new(), fill, gaps: Vec::new() };
+                self.now.gaps.retain(|g| {
+                    both.gaps = vec![g.clone()];
+                    slicing::uncrossed(&edges(&both))
+                });
+            } else if tries > 1 {
+                self.now.gaps.clear();
+            }
             if let Some(density) = set.infill {
-                if !known || !joined {
+                if !known && tries == 0 || !joined {
                     self.now.fill = match fill(k, h, density, round, &layers.shapes, of, set, joined) {
                         Some(f) => f,
                         None => return Err(format!("the infill of layer {} could not be drawn", k + 1)),
@@ -720,6 +786,16 @@ fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> 
             out.push_str(&format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(w.of(feature) as i64)));
             for p in lines {
                 path(p, false, model, plastic(w.of(feature), h), area, &mut out)?;
+            }
+        }
+        if !now.gaps.is_empty() {
+            out.push_str("; FEATURE: Gap infill\n");
+            for (points, widths) in &now.gaps {
+                for i in 0..widths.len() {
+                    let wide = gap_width(widths[i], h);
+                    out.push_str(&format!("; LINE_WIDTH: {}\n", mm(wide as i64)));
+                    path(&points[i..i + 2], false, model, plastic(wide, h), area, &mut out)?;
+                }
             }
         }
     }
