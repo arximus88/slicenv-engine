@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace slicenv
+
+priv fn rect(x: f64, y: f64, side: f64, mut edges: Vec<Segment>) {
+    let a = Point { x, y }
+    let b = Point { x: x + side, y }
+    let c = Point { x: x + side, y: y + side }
+    let d = Point { x, y: y + side }
+    edges.push(Segment { a, b })
+    edges.push(Segment { a: b, b: c })
+    edges.push(Segment { a: c, b: d })
+    edges.push(Segment { a: d, b: a })
+}
+
+test "a reversed facet closes but an actual gap is counted" {
+    let edges: Vec<Segment> = []
+    rect(0.0, 0.0, 1.0, mut edges)
+    let side = edges[1]
+    edges[1] = Segment { a: side.b, b: side.a }
+    let g = Graph {}
+    let path: Vec<Point> = []
+    let out = Contours {}
+    assert stitch(edges, mut g, mut path, mut out) == 0
+    assert out.rings.len() == 1 && out.rings[0].area2 == 2.0
+    edges[1].a.x += 0.00001
+    assert stitch(edges, mut g, mut path, mut out) == 1
+    assert out.rings.is_empty()
+}
+
+test "shells touching at a vertex have separate walls" {
+    let edges: Vec<Segment> = []
+    rect(0.0, 0.0, 1.0, mut edges)
+    rect(1.0, 1.0, 2.0, mut edges)
+    let g = Graph {}
+    let path: Vec<Point> = []
+    let out = Contours {}
+    assert stitch(edges, mut g, mut path, mut out) == 0
+    assert out.rings.len() == 2
+    assert out.rings[0].area2 == 2.0 && out.rings[1].area2 == 8.0
+}
+
+test "nested shells are a wall, a hole and an island" {
+    let edges: Vec<Segment> = []
+    rect(2.0, 2.0, 1.0, mut edges)
+    rect(0.0, 0.0, 5.0, mut edges)
+    rect(1.0, 1.0, 3.0, mut edges)
+    let g = Graph {}
+    let path: Vec<Point> = []
+    let out = Contours {}
+    assert stitch(edges, mut g, mut path, mut out) == 0
+    assert out.rings.len() == 3
+    assert !out.rings[0].hole && out.rings[1].hole && !out.rings[2].hole
+}

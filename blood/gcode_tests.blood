@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace slicenv
+
+test "G-code decimals retain tiny negative coordinates and zero padding" {
+    let out = std.bytes.Bytes.new()
+    xy(mut out, XY { x: -1, y: 420000 })
+    out.push_str(" E")
+    extrusion(mut out, 123000100045)
+    assert out.to_str()? == "-0.000001 Y0.420 E12.3000100045"
+}

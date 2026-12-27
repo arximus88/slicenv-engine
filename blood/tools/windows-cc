@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# The C compiler of build-windows.sh. Compiles as clang does, but links a program with MinGW-w64.
+# The response file also names the resource with Blood's manifest: without it paths are not UTF-8.
+set -euo pipefail
+if [[ "${1-}" == @* && "${2-}" == "-o" && "${3-}" == *.exe ]]; then
+  exec clang --target=x86_64-w64-windows-gnu -fuse-ld=lld -nostdlib \
+    -Wl,--subsystem,console,--stack,8388608,--gc-sections,--no-insert-timestamp -o "$3" \
+    "$SLICENV_MINGW_LIB/crt2.o" "$1" "$SLICENV_WINDOWS_O" -L"$SLICENV_MINGW_LIB" \
+    -lmingw32 -lmingwex -lucrt -lsynchronization -lkernel32 -lbcrypt -lws2_32 -ladvapi32 -lshell32 -luser32
+fi
+exec clang "$@"
