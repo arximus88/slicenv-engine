@@ -36,8 +36,9 @@ def layers(text):
             if line.startswith("G0"):
                 walls.append([p])
             else:
-                step = (w["E"] - e) * math.pi * 0.875 ** 2 / (width * out[-1].height)
-                assert abs(step - math.dist(at, p)) < 0.002, line
+                per_e = math.pi * 0.875 ** 2 / (width * out[-1].height)
+                # E has five decimals, which is more of the path for a narrow line.
+                assert abs((w["E"] - e) * per_e - math.dist(at, p)) < 0.0017 + 1e-5 * per_e, line
                 e = w["E"]
                 walls[-1].append(p)
             at = p

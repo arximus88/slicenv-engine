@@ -66,6 +66,18 @@ fn between(e: &Edge, p: Point) -> bool {
     e.l < p && p < e.r
 }
 
+fn length(e: &Edge) -> f64 {
+    let (x, y) = ((e.r.0 - e.l.0) as f64, (e.r.1 - e.l.1) as f64);
+    (x * x + y * y).sqrt()
+}
+
+/// Is the point of `e` nearest to `p` between its ends?
+fn beside(e: &Edge, p: Point) -> bool {
+    let (x, y) = (e.r.0 - e.l.0, e.r.1 - e.l.1);
+    let along = x * (p.0 - e.l.0) + y * (p.1 - e.l.1);
+    0 < along && along < x * x + y * y
+}
+
 /// Notes where `a` and `b` have to be cut so that they meet only at their ends. If they cross within
 /// `snap` of an end, they meet there: a new point next to it could cross again, and again.
 fn meet(edges: &[Edge], a: usize, b: usize, snap: i64, cuts: &mut Vec<(usize, i64, Point)>) {
@@ -94,6 +106,18 @@ fn meet(edges: &[Edge], a: usize, b: usize, snap: i64, cuts: &mut Vec<(usize, i6
             if far < best {
                 best = far;
                 p = end;
+            }
+        }
+        if best > snap {
+            // Edges that are almost parallel cross far from an end that is almost on the other edge.
+            let (la, lb) = (length(&ea), length(&eb));
+            let mut near = 1.5;
+            for (end, twice, other, long) in [(eb.l, s0, ea, la), (eb.r, s1, ea, la), (ea.l, t0, eb, lb), (ea.r, t1, eb, lb)] {
+                let off = (twice as f64).abs() / long;
+                if off < near && beside(&other, end) {
+                    near = off;
+                    p = end;
+                }
             }
         }
         cut(&ea, a, p, cuts);
@@ -490,7 +514,9 @@ pub fn inside(part: &Part, d: f64) -> Option<(Vec<Part>, bool)> {
     if !lost {
         return Some((left, false));
     }
-    Some((grow(&shrink(part, d + 10.0)?.0, 10.0)?.parts, true))
+    let clean = grow(&shrink(part, d + 10.0)?.0, 10.0)?.parts;
+    // Growing back may go too far at a sharp corner, so only what was there before stays.
+    Some((common(&left, &clean)?, true))
 }
 
 /// The places of `part` that a line `width` wide does not reach, when its middle keeps to `middle`.
@@ -514,9 +540,14 @@ pub fn thin(part: &Part, middle: &[Part], width: f64, least: f64) -> Option<Vec<
     if core.is_empty() {
         return Some(core);
     }
+    common(&rest, &grow(&core, least / 2.0)?.parts)
+}
+
+/// The places that are in both.
+fn common(a: &[Part], b: &[Part]) -> Option<Vec<Part>> {
     let mut edges = Vec::new();
-    for r in rest.iter().chain(grow(&core, least / 2.0)?.parts.iter()) {
-        for p in r {
+    for part in a.iter().chain(b.iter()) {
+        for p in part {
             push_loop(&mut edges, p, 1);
         }
     }

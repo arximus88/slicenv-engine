@@ -24,7 +24,7 @@ The command line around it is proved memory safe and nothing more. Reading the S
 
 ## Walls
 
-Parts that overlap or touch are merged, and slits under 0.1 mm are closed. A wall keeps half a line from the contour, and the next ones follow with OrcaSlicer's spacing. Where a detail is thinner than a line, its contour is drawn instead, down to 0.1 mm. E does not account for the overlap of neighbouring walls yet.
+Parts that overlap or touch are merged, and slits under 0.1 mm are closed. A wall keeps half a line from the contour, and the next ones follow, overlapping a little as in OrcaSlicer. All walls have one line width. Where a detail is thinner than a line, its contour is drawn instead, down to 0.1 mm. E does not account for the overlap of neighbouring walls yet.
 
 ## Building
 

@@ -125,6 +125,20 @@ def test_inner_walls():
     assert all("Inner wall" not in g.walls for g in run(stl(box(0, 0, 0, 10, 10, 1)))[1])
 
 
+def test_edges_that_are_almost_parallel():
+    # They cross many times within a few micrometres of height, over 100 mm.
+    tops = [(466, 4, 99599, 9), (186, 5, 99522, 10), (407, 10, 99709, 6), (456, 7, 99747, 9),
+            (950, 7, 99093, 9), (510, 8, 99351, 9), (831, 3, 99071, 9)]
+    r, got = run(stl([t for a, b, c, d in tops for t in prism([(50, -5), (c / 1000, d / 1000), (a / 1000, b / 1000)])]))
+    assert r.returncode == 0 and all(len(areas(g)) == 3 for g in got), r.stderr
+
+
+def test_wall_stays_inside_at_a_blunt_tip():
+    tip = [(4.986, 0), (5.014, 0), (5.734, 2), (5.734, 3), (5.007, 3), (5.007, 3.2), (4.993, 3.2), (4.993, 3), (4.266, 3), (4.266, 2)]
+    r, got = run(stl(prism(tip) + box(0, -2, 0, 1, -1, 1)), "--width", "60")
+    assert r.returncode == 0 and all(min(y for w in g.walls["Outer wall"] for x, y in w if x > 2) >= 0 for g in got), r.stderr
+
+
 def test_open_mesh_is_counted():
     r, _ = run(stl(box(0, 0, 0, 10, 10, 2)[:-1]))
     report = json.loads(r.stdout)
