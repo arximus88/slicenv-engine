@@ -193,6 +193,35 @@ def test_fine_circle_stays_round():
             assert max(abs(math.hypot(*p) - 18.79) for p in points) < 0.01, sides
 
 
+def at(tris, z):
+    return [tuple((x, y, h + z) for x, y, h in t) for t in tris]
+
+
+def test_shapes_that_share_their_corners_are_not_alike():
+    # Every corner of the second one is next to an edge of the square, but half of the square is missing.
+    square, half = [(0, 0), (20, 0), (20, 20), (0, 20)], [(0, 0), (20, 0), (20, 20), (19, 20), (0.01, 0.5), (0, 20)]
+    for low, high in ((square, half), (half, square)):
+        r, got = run(stl(prism(low, 2.0) + at(prism(high, 2.0), 2)), "--walls", "2", "--infill", "15")
+        assert r.returncode == 0, r.stderr
+        assert ("Bridge" in features(got[10])) == (high is square)
+
+
+def test_hollow_when_asked():
+    for size in (4, 20):
+        _, got = run(stl(box(0, 0, 0, size, size, 2)), "--walls", "2", "--infill", "0", "--top", "0", "--bottom", "0")
+        assert not any(g.lines for g in got)
+    # One wall much thinner than the infill: the infill stays inside.
+    r, got = run(stl(box(0, 0, 0, 20, 20, 1)), "--width", "100", "--inner-width", "800", "--infill", "15")
+    assert r.returncode == 0 and all(0.1 < c < 19.9 for g in got for ps in g.lines.values() for p in ps for q in p for c in q), r.stderr
+
+
+def test_corner_next_to_the_first_point():
+    # The contour ends 0.02 mm from where it began.
+    _, got = run(stl(prism([(0, 0), (10, 0), (10, 10), (0.019, 10), (0.019, 0.05), (0.019, 0.001)])), "--width", "200")
+    # The wall is 0.1 mm inside the side that is at 0.019.
+    assert all(abs(min(x for x, y in g.walls["Outer wall"][0] if y > 5) - 0.119) < 0.007 for g in got)
+
+
 def test_open_mesh_is_counted():
     r, _ = run(stl(box(0, 0, 0, 10, 10, 2)[:-1]))
     report = json.loads(r.stdout)
