@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Writes the STL and reads the G-code of the tests."""
+import math, re, struct
+
+
+class Layer:
+    def __init__(self, z):
+        self.z, self.height, self.walls = z, None, {}
+
+
+def stl(tris):
+    out = [bytes(80), struct.pack("<I", len(tris))]
+    for t in tris:
+        out.append(struct.pack("<12fH", 0, 0, 0, *(c for p in t for c in p), 0))
+    return b"".join(out)
+
+
+def layers(text):
+    """The layers with their closed walls by feature; also checks each E against the path."""
+    out, at, e = [], None, 0.0
+    width = 0.42
+    for line in text.splitlines():
+        if line.startswith("; Z_HEIGHT:"):
+            out.append(Layer(float(line.split(":")[1])))
+        elif line.startswith("; LAYER_HEIGHT:"):
+            out[-1].height = float(line.split(":")[1])
+        elif line.startswith("; FEATURE:"):
+            walls = out[-1].walls.setdefault(line.split(": ")[1], [])
+        elif line.startswith("; LINE_WIDTH:"):
+            width = float(line.split(":")[1])
+        elif line == "G92 E0":
+            e = 0.0
+        elif line.startswith(("G0 X", "G1 X")):
+            w = {k: float(v) for k, v in re.findall(r"([XYE])(-?[0-9.]+)", line)}
+            p = (w["X"], w["Y"])
+            if line.startswith("G0"):
+                walls.append([p])
+            else:
+                step = (w["E"] - e) * math.pi * 0.875 ** 2 / (width * out[-1].height)
+                assert abs(step - math.dist(at, p)) < 0.002, line
+                e = w["E"]
+                walls[-1].append(p)
+            at = p
+    for layer in out:
+        assert all(p[0] == p[-1] for ws in layer.walls.values() for p in ws), "a wall is not closed"
+    return out
+
+
+def area(p):
+    return sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(p, p[1:])) / 2
