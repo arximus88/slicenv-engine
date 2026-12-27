@@ -43,7 +43,14 @@ pub fn places(inner: &[Part], near: &[&[Part]], above: &[Part], below: &[Part], 
     let mut bottom = contours::opened(&contours::without(&rest, below)?, half)?;
     if !bottom.is_empty() && !below.is_empty() {
         let wide = contours::outset(&bottom, ANCHOR * line)?;
-        bottom = contours::without(&contours::covered(inner, &[wide.as_slice()])?, &top)?;
+        let mut reached: Vec<Part> = Vec::new();
+        for part in contours::without(&contours::covered(inner, &[wide.as_slice()])?, &top)? {
+            // Across a narrow strip of something else there is no bridge.
+            if !contours::covered(std::slice::from_ref(&part), &[bottom.as_slice()])?.is_empty() {
+                reached.push(part);
+            }
+        }
+        bottom = reached;
         sparse = contours::opened(&contours::without(&sparse, &bottom)?, half)?;
         sparse.retain(|p| contours::area(p) >= small);
         solid = contours::without(inner, &sparse)?;
@@ -200,7 +207,7 @@ fn hold(bare: &[Part], ground: &[Part], angle: f64, line: f64) -> (f64, f64) {
             for i in 0..p.len() {
                 let (a, b) = (turn(p[i]), turn(p[after(i, p.len())]));
                 let (a, b) = if a.1 <= b.1 { (a, b) } else { (b, a) };
-                let mut k = ((a.1 - low) / step - 0.5).ceil().max(0.0) as usize;
+                let mut k = ((a.1 - low) / step - 0.5).floor().max(0.0) as usize;
                 while k < count && low + (k as f64 + 0.5) * step < b.1 {
                     let v = low + (k as f64 + 0.5) * step;
                     if v >= a.1 {
