@@ -627,6 +627,45 @@ pub fn outset(parts: &[Part], d: f64) -> Option<Vec<Part>> {
     Some(grow(parts, d)?.parts)
 }
 
+/// Whether `p` is inside `part`.
+fn holds(part: &Part, p: Point) -> bool {
+    let mut inside = false;
+    for ring in part {
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }]);
+            let (a, b) = if a.1 <= b.1 { (a, b) } else { (b, a) };
+            if a.1 <= p.1 && p.1 < b.1 && side(a, b, p) > 0 {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+/// Whether `part` and one of `others` have a place in common.
+pub fn shares(part: &Part, others: &[Part]) -> Option<bool> {
+    let frame = |part: &Part| {
+        let mut b = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+        for p in part.iter().flatten() {
+            b = [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)];
+        }
+        b
+    };
+    let a = frame(part);
+    for other in others {
+        let b = frame(other);
+        if a[0] > b[2] || b[0] > a[2] || a[1] > b[3] || b[1] > a[3] {
+            continue;
+        }
+        // Mostly a few corners are enough to tell.
+        let some = |p: &Part, q: &Part| p.iter().flatten().take(4).any(|&c| holds(q, c));
+        if some(part, other) || some(other, part) || !common(std::slice::from_ref(part), std::slice::from_ref(other))?.is_empty() {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 /// In square micrometres.
 pub fn area(part: &Part) -> f64 {
     let mut twice = 0.0;

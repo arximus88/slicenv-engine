@@ -20,6 +20,8 @@ pub struct Need {
     /// Whether it may not stand on the part.
     pub plate_only: bool,
     pub line: f64,
+    /// The same on the plate.
+    pub first_line: f64,
     /// How far apart the lines are.
     pub step: f64,
     pub skin_step: f64,
@@ -127,13 +129,47 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, plate: &[Part], clo
             // All of it, and wider, so that it stays on the plate.
             let wide = contours::covered(&contours::outset(&now, FOOT)?, &[plate])?;
             let wide = contours::without(&wide, closed)?;
-            body = clean(&contours::without(&wide, &contours::outset(&shapes[of[0]], need.beside)?)?, need.line)?;
+            let mut left = contours::without(&wide, &contours::outset(&shapes[of[0]], need.beside)?)?;
+            for &s in &done {
+                // The part may be wider just above, too.
+                left = contours::without(&left, &shapes[s])?;
+            }
+            body = clean(&left, need.first_line)?;
             places.push(Place { body, skin: Vec::new() });
         } else {
             places.push(Place { body, skin });
         }
         which[j] = places.len() - 1;
         last = key;
+    }
+    // Where it had to make way for the part, what is above stands on nothing.
+    for j in 1..n {
+        if which[j] == which[j - 1] || which[j] == 0 {
+            continue;
+        }
+        let mut all = places[which[j]].body.clone();
+        all.extend(places[which[j]].skin.iter().cloned());
+        let all = contours::joined(&all)?;
+        let mut below: Vec<&[Part]> = vec![places[which[j - 1]].body.as_slice(), places[which[j - 1]].skin.as_slice()];
+        if j > need.below {
+            below.push(&shapes[of[j - 1 - need.below]]);
+        }
+        let mut lost: Vec<Part> = Vec::new();
+        for part in &all {
+            let mut stands = false;
+            for parts in &below {
+                // It has to lie on something, not only to touch its side.
+                stands = stands || contours::covered(std::slice::from_ref(part), &[*parts])?.iter().map(contours::area).sum::<f64>() > SMALL / 5.0;
+            }
+            if !stands {
+                lost.push(part.clone());
+            }
+        }
+        if !lost.is_empty() {
+            let place = &places[which[j]];
+            let place = Place { body: contours::without(&place.body, &lost)?, skin: contours::without(&place.skin, &lost)? };
+            places[which[j]] = place;
+        }
     }
     Some(Support { places, of: which })
 }

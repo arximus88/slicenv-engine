@@ -502,6 +502,7 @@ impl Printer {
                     skin: c.or("support_interface_top_layers", 0.0, 100.0, 2.0)?.round() as usize,
                     plate_only: c.on("support_on_build_plate_only"),
                     line,
+                    first_line: spacing(set.first_widths.outer, first),
                     step: line + c.or("support_base_pattern_spacing", 0.0, 100.0, 2.5)? * 1000.0,
                     skin_step: line + c.or("support_interface_spacing", 0.0, 100.0, 0.5)? * 1000.0,
                 };
@@ -1207,14 +1208,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     }
 
     let mut ignored = p.ignored.clone();
-    // Whether a loop stays where the printer can print.
-    let fits = |ring: &Loop| {
-        let out = |&(x, y): &Point| x + left < p.plate[0] || y + front < p.plate[1] || x + left > p.plate[2] || y + front > p.plate[3];
-        let e = p.exclude.map(|e| [e[0] - left, e[1] - front, e[2] - left, e[3] - front]);
-        !ring.iter().any(out) && !e.map(|e| (0..ring.len()).any(|i| meets(ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }], e))).unwrap_or(false)
-    };
     let mut brim: Vec<Loop> = Vec::new();
-    let mut skirt: Vec<Loop> = Vec::new();
     let round = set.first_widths.outer;
     let line = spacing(round, set.first);
     let ground = &layers.shapes[layers.of[0]];
@@ -1248,56 +1242,31 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             }
         }
     }
-    if let Some(b) = &p.brim {
-        // An even number of loops, as in OrcaSlicer.
-        let (own, width) = if b.auto {
-            let tops: Vec<u64> = (0..count).map(|k| heights(k as u64, set).1).collect();
-            edge::weak(ground, &layers.shapes, &layers.of, &tops)
-        } else {
-            (ground.clone(), b.width)
-        };
-        let count = if b.auto { (width / line / 2.0).ceil() as usize * 2 } else { (width / line / 2.0) as usize * 2 };
-        brim = match edge::brim(&own, b.gap, line, count, b.outer, b.inner) {
-            Some(loops) => loops,
-            None => return Err("the brim could not be drawn".to_string()),
-        };
-        if b.auto && brim.iter().any(|ring| !fits(ring)) {
-            // It was not asked for, so without it the print goes on.
-            brim.clear();
-            ignored.push("brim_type");
+    // The skirt round some points, what the first layer covers with it, and how far a line goes beyond that.
+    let wrap = |all: Vec<Point>| -> (Vec<Loop>, Vec<Point>, i64) {
+        if p.skirt.loops == 0 || p.skirt.layers == 0 || all.is_empty() {
+            return (Vec::new(), all, p.skirt.distance as i64);
         }
-        if let (Some(found), false) = (&mut hold, brim.is_empty()) {
-            // On the plate the support makes room for the brim.
-            let first = found.of[0];
-            let taken = contours::outset(&own, b.gap + line * (count as f64 + 1.0));
-            match taken.and_then(|t| contours::without(&found.places[first].body, &t)) {
-                Some(body) => found.places[first].body = body,
-                None => return Err("the support could not be found".to_string()),
-            }
-        }
-        all.extend(brim.iter().flatten().flat_map(|&(x, y)| {
-            let d = (line / 2.0) as i64;
-            [(x - d, y - d), (x + d, y - d), (x - d, y + d), (x + d, y + d)]
-        }));
-    }
-    let mut away = p.skirt.distance as i64;
-    if p.skirt.loops > 0 && p.skirt.layers > 0 && !all.is_empty() {
-        away = (line / 2.0) as i64;
         let hull = edge::hull(all);
-        all = Vec::new();
+        let mut skirt: Vec<Loop> = Vec::new();
         let mut filament = 0.0;
         while skirt.len() < p.skirt.loops || filament < p.skirt.least && skirt.len() < 1000 {
             let ring = edge::round(&hull, p.skirt.distance + line * (skirt.len() as f64 + 0.5));
             for i in 0..ring.len() {
                 filament += far(ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }]) * line * set.first as f64 * p.flow / p.filament as f64;
             }
-            all.extend(ring.iter().copied());
             skirt.push(ring);
         }
-    }
-    if !brim.is_empty() || !skirt.is_empty() {
-        apart(&brim, &skirt)?;
-        for &(x, y) in &all {
+        let all = skirt.iter().flatten().copied().collect();
+        (skirt, all, (line / 2.0) as i64)
+    };
+    // Whether both stay where the printer can print.
+    let check = |brim: &[Loop], skirt: &[Loop], all: &[Point]| -> Result<(), String> {
+        if brim.is_empty() && skirt.is_empty() {
+            return Ok(());
+        }
+        apart(brim, skirt)?;
+        for &(x, y) in all {
             let (x, y) = (x + left, y + front);
             if x < p.plate[0] || y < p.plate[1] || x > p.plate[2] || y > p.plate[3] {
                 return Err("the skirt or the brim does not fit on the plate".to_string());
@@ -1312,6 +1281,61 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
                     }
                 }
             }
+        }
+        Ok(())
+    };
+    // The parts with a brim, and how far it goes.
+    let mut own: Vec<Part> = Vec::new();
+    let mut reach = 0.0;
+    if let Some(b) = &p.brim {
+        let width;
+        (own, width) = if b.auto {
+            let tops: Vec<u64> = (0..count).map(|k| heights(k as u64, set).1).collect();
+            match edge::weak(ground, &layers.shapes, &layers.of, &tops, b.gap) {
+                Some(found) => found,
+                None => return Err("the brim could not be drawn".to_string()),
+            }
+        } else {
+            (ground.clone(), b.width)
+        };
+        // An even number of loops, as in OrcaSlicer.
+        let count = if b.auto { (width / line / 2.0).ceil() as usize * 2 } else { (width / line / 2.0) as usize * 2 };
+        reach = b.gap + line * (count as f64 + 1.0);
+        brim = match edge::brim(&own, b.gap, line, count, b.outer, b.inner) {
+            Some(loops) => loops,
+            None => return Err("the brim could not be drawn".to_string()),
+        };
+    }
+    let mut round_brim = all.clone();
+    round_brim.extend(brim.iter().flatten().flat_map(|&(x, y)| {
+        let d = (line / 2.0) as i64;
+        [(x - d, y - d), (x + d, y - d), (x - d, y + d), (x + d, y + d)]
+    }));
+    let (mut skirt, mut covers, mut away) = wrap(round_brim);
+    if let Err(e) = check(&brim, &skirt, &covers) {
+        if brim.is_empty() || !p.brim.as_ref().map(|b| b.auto).unwrap_or(false) {
+            return Err(e);
+        }
+        // It was not asked for, so without it the print goes on.
+        brim.clear();
+        ignored.push("brim_type");
+        (skirt, covers, away) = wrap(all);
+        check(&brim, &skirt, &covers)?;
+    }
+    let all = covers;
+    if let (Some(found), Some(b), false) = (&mut hold, &p.brim, brim.is_empty()) {
+        // On the plate the support makes room for the brim, and only where there is one.
+        let first = found.of[0];
+        let taken = || -> Option<Vec<Part>> {
+            let filled: Vec<Part> = own.iter().map(|p| vec![p[0].clone()]).collect();
+            let near = contours::outset(&own, reach)?;
+            let near = if b.inner { near } else { contours::without(&near, &contours::without(&filled, &own)?)? };
+            let near = if b.outer { near } else { contours::covered(&near, &[filled.as_slice()])? };
+            contours::without(&found.places[first].body, &near)
+        };
+        match taken() {
+            Some(body) => found.places[first].body = body,
+            None => return Err("the support could not be found".to_string()),
         }
     }
     let mut first = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
