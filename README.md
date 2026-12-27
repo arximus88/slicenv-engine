@@ -30,7 +30,9 @@ Parts that overlap or touch are merged, and slits under 0.1 mm are closed. The o
 
 A place is solid if one of the next `--top` layers does not cover it, or one of the last `--bottom` layers is not under it; the rest gets lines at 45 degrees, turned on every layer and joined along the walls. E is the volume of a line with round sides, so a cube with 100 % infill weighs what it should, within 2 %.
 
-Still missing: filling of gaps narrower than a line and directions for bridges.
+A bridge reaches 3 lines over what it lies on. Its lines go in the direction in which the most of them lie on something at both ends, and of such directions in the one with the shortest lines.
+
+Still missing: filling of gaps narrower than a line.
 
 ## G-code for a printer
 
@@ -44,7 +46,9 @@ What the start G-code does not heat, the bed or the nozzle, is heated before it,
 
 A skirt goes round everything, and a brim outside, inside holes or both. A wall that hangs over the layer below slows down gradually between the `overhang_*_speed` settings, and gets the fan of a bridge from `overhang_fan_threshold` on; one with nothing under it goes as fast as a bridge.
 
-Not there yet: a brim that decides by itself if it is needed (`auto_brim`), arcs, timelapse, and the time left.
+The time comes from the speeds, accelerations and jerks of the printer. `M73` tells the printer how much is done and how many minutes are left. Without timelapse, the print itself takes as long as OrcaSlicer 2.5.0 says, give or take 3 %.
+
+Not there yet: a brim that decides by itself if it is needed (`auto_brim`), arcs and timelapse.
 
 ## Building
 

@@ -317,6 +317,46 @@ def test_slice_hanging_wall_only_where_it_hangs():
     assert all(l[5] == 200 for l in p.lines if l[0] == 5 and l[1] == "Outer wall" and l[2][1] > 99)
 
 
+def turned(tris, angle):
+    s, c = math.sin(math.radians(angle)), math.cos(math.radians(angle))
+    return [tuple((128 + x * c - y * s, 128 + x * s + y * c, z) for x, y, z in t) for t in tris]
+
+
+def test_bridge_takes_the_short_way():
+    # Two walls 6 mm apart and 40 long, with a roof: the lines go from one to the other and lie on both.
+    room = box(-20, -5, 0, 20, -3, 4) + box(-20, 3, 0, 20, 5, 4) + box(-20, -5, 4, 20, 5, 6)
+    for angle in (0, 20, 45, 63, 117):
+        for option, want in ((None, angle + 90), ("30", 30)):
+            p = Print(sliced(stl(turned(room, angle)), bridge_angle=option)[1])
+            lines = [l for l in p.lines if l[1] == "Bridge"]
+            assert {l[0] for l in lines} == {20}
+            long = [l for l in lines if math.dist(l[2], l[3]) > 6]
+            off = [abs((math.degrees(math.atan2(l[3][1] - l[2][1], l[3][0] - l[2][0])) - want + 90) % 180 - 90) for l in long]
+            assert len(long) > (0 if option else 40) and max(off) < 0.1, (angle, option, max(off))
+    plastic = lambda **c: sum(l[4] for l in Print(sliced(stl(turned(room, 0)), **c)[1]).lines if l[1] == "Bridge")
+    assert abs(plastic(bridge_flow="0.8") / plastic() - 0.8) < 0.001
+
+
+def test_slice_tells_the_time():
+    data = stl(box(100, 100, 0, 140, 140, 6))
+    r, text = sliced(data)
+    told = [tuple(map(int, m)) for m in re.findall(r"^M73 P(\d+) R(\d+)$", text, re.M)]
+    assert told[0][0] == 0 and told[-1] == (100, 0) and told == sorted(told, key=lambda t: (t[0], -t[1])) and len(told) > 90
+    seconds = json.loads(r.stdout)["seconds"]
+    assert abs(told[0][1] * 60 - seconds) <= 31
+    h, m, s = re.search(r"total estimated time: (?:(\d+)h )?(?:(\d+)m )?(\d+)s$", text, re.M).groups()
+    assert int(h or 0) * 3600 + int(m or 0) * 60 + int(s) == seconds
+    # Speeding up takes time, so it is more than the length over the speed.
+    plain = sum(Print(text).times)
+    assert plain < seconds < 2 * plain, (plain, seconds)
+    assert "M73 P" not in sliced(data, disable_m73="1")[1]
+    # A move of 100 mm at 100 mm/s with 1000 mm/s² takes 1.1 s from stop to stop, and waiting takes as long as it says.
+    limits = {f"machine_max_jerk_{a}": "0" for a in "xyze"}
+    more = "\\nM204 S1000\\nG90\\nG1 X0 Y0 F6000" + "\\nG1 X100\\nG1 X0" * 50 + "\\nG4 S7\\nM400 P3000\\nG3 X0 Y0 I50 J0 F600"
+    base, longer = (json.loads(sliced(data, machine_start_gcode="G28" + m, **limits)[0].stdout)["seconds"] for m in ("", more))
+    assert abs(longer - base - (110 + 10 + 0.1 * math.pi * 100)) < 2, longer - base
+
+
 def test_slice_refuses_what_it_cannot_do():
     cube = stl(box(100, 100, 0, 120, 120, 2))
     for name, value in [("enable_support", "1"), ("spiral_mode", "1"), ("raft_layers", "2"), ("z_offset", "0.1"), ("gcode_flavor", "reprapfirmware"),
