@@ -54,7 +54,7 @@ def shape():
 
 
 def pieces(g):
-    return [p for p in getattr(g, "geoms", [g]) if isinstance(p, Polygon) and p.area > 0.01]
+    return [p for p in getattr(g, "geoms", [g]) if isinstance(p, Polygon) and p.area > 1e-6]
 
 
 def sides(p, z0, z1):
@@ -84,7 +84,8 @@ def crossing(walls):
 
 
 def less(a, b):
-    return shapely.difference(shapely.make_valid(a), shapely.make_valid(b), grid_size=1e-6)
+    a, b = (shapely.union_all(pieces(shapely.make_valid(g))) if g.area else g for g in (a, b))
+    return shapely.difference(a, b, grid_size=1e-6)
 
 
 def plain(scene):
@@ -108,7 +109,11 @@ def main():
     random.seed(o.seed)
     scenes, tris = [], []
     for k in range(o.scenes):
-        parts = [q for _ in range(random.randrange(1, 9)) for q in pieces(shape())]
+        parts = [q for _ in range(random.randrange(1, 9)) for q in pieces(shape()) if q.area > 0.01]
+        if random.random() < 0.15:  # almost the same part several times, a few micrometres off
+            for p in [p for p in parts[:2] for _ in range(4)]:
+                moved = Polygon([(x + random.randrange(-9, 10) / 1000, y + random.randrange(-9, 10) / 1000) for x, y in p.exterior.coords[:-1]])
+                parts += pieces(shapely.set_precision(shapely.make_valid(moved), 0.001))
         # The corners of the plate, so that every scene is placed the same.
         parts.append(shapely.box(-20, -20, -18, -18))
         scene = shapely.union_all(parts)
@@ -131,7 +136,7 @@ def main():
         outer, inner = layer.walls["Outer wall"], layer.walls.get("Inner wall", [])
         if crossing(outer) or crossing(inner):
             bad.append("walls cross")
-            segs = [shapely.LineString(s) for w in outer for s in zip(w, w[1:]) if s[0] != s[1]]
+            segs = [shapely.LineString(s) for g in (outer, inner) for w in g for s in zip(w, w[1:]) if s[0] != s[1]]
             bad += [f"{segs[i]} {segs[j]}" for i, j in zip(*shapely.STRtree(segs).query(segs, predicate="crosses")) if i < j]
         # A corner may be round, cut off or sharp, so the wall is between the two extremes.
         half = WIDTH / 2
@@ -144,10 +149,10 @@ def main():
         drawn = have.buffer(half + 0.02, join_style="mitre", mitre_limit=3)
         for wrong, by, what in ((less(least, have), 0.015, "the outer wall misses a place"),
                                 (extra.intersection(least.buffer(-0.02).buffer(half - 0.01)), 0.015, "the outer wall is too far out"),
-                                (less(have, filled), 0.015, "a wall leaves the model"),
+                                (less(have, filled), 0.008, "a wall leaves the model"),
                                 (less(scene, drawn), 0.055, "a thin place is not drawn")):
             wrong = wrong.buffer(-by, join_style="mitre")
-            if wrong.area > 1e-3:
+            if wrong.area > (1e-4 if by < 0.01 else 1e-3):
                 at = max(getattr(wrong, "geoms", [wrong]), key=lambda p: p.area).representative_point()
                 bad.append(f"{what} at {at.x:.2f} {at.y:.2f}, {wrong.area:.4f} mm2")
         rings = [bounds(scene, filled, half + SPACING * i, strict) for i in (1, 2)]
