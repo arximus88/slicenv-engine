@@ -2,8 +2,8 @@
 // Slicenv's experimental Blood preview. Protocol 1, for viewing only.
 namespace slicenv
 
-priv const VERSION: str = "slicenv-engine 0.2.0 protocol 1"
-priv const USAGE: str = "usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM]\n       slicenv-engine --version"
+priv const VERSION: str = "slicenv-engine 0.3.0 protocol 1"
+priv const USAGE: str = "usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N] [--top N] [--bottom N]\n       slicenv-engine --version"
 
 @derive(Copy, std.Json)
 priv struct Report {
@@ -20,11 +20,22 @@ priv fn options(args: [str]) -> Settings fails { Invalid } {
     let i: u64 = 3
     while i < args.len() {
         let v = if i + 1 < args.len() { std.num.parse_u64(args[i + 1]) ?? 0 } else { 0 }
-        if v == 0 || v > 10000 { fail Invalid { reason: "${args[i]} needs 1..10000 um" } }
+        let shell = args[i] == "--top" || args[i] == "--bottom"
+        if shell || args[i] == "--walls" {
+            let low: u64 = if shell { 0 } else { 1 }
+            let n = if i + 1 < args.len() { std.num.parse_u64(args[i + 1]) ?? 101 } else { 101 }
+            if n < low || n > 100 { fail Invalid { reason: "${args[i]} needs $low..100" } }
+            v = n
+        } else if v == 0 || v > 10000 {
+            fail Invalid { reason: "${args[i]} needs 1..10000 um" }
+        }
         match args[i] {
             "--first-layer" => s.first = v,
             "--layer" => s.step = v,
             "--width" => s.width = v,
+            "--walls" => s.walls = v,
+            "--top" => s.top = v,
+            "--bottom" => s.bottom = v,
             _ => fail Invalid { reason: USAGE },
         }
         i += 2

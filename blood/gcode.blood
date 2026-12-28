@@ -65,10 +65,16 @@ priv fn extrusion(mut buf: std.bytes.Bytes, e: u64) {
     pair(mut buf, e % 100)
 }
 
+priv fn emit_feature(mut buf: std.bytes.Bytes, name: str) {
+    buf.push_str("; FEATURE: ")
+    buf.push_str(name)
+    buf.push_byte('\n')
+}
+
 // M82 is absolute. Sum the length of the *emitted* edges in nm, carrying
-// the lost low bits to the next addition. Reset at each wall with G92 E0.
+// the lost low bits to the next addition. Reset at each path with G92 E0.
 // Feed in 10^-10 mm per nm = 10^4 times the ratio of areas (both in µm²).
-priv fn emit_wall(mut buf: std.bytes.Bytes, p: [XY], width: u64, height: u64) fails { Invalid } {
+priv fn emit_path(mut buf: std.bytes.Bytes, p: [XY], closed: bool, width: u64, height: u64) fails { Invalid } {
     // The smallest allowed cross-sections need two more decimal places
     // for a visible 0.0001 mm move to advance the extruder.
     let fine = width * height < 3
@@ -80,7 +86,8 @@ priv fn emit_wall(mut buf: std.bytes.Bytes, p: [XY], width: u64, height: u64) fa
     buf.push_str("G92 E0\nG0 X")
     xy(mut buf, a)
     buf.push_str(" F30000\n")
-    for i in 1..=p.len() {
+    let last = if closed { p.len() } else { p.len() - 1 }
+    for i in 1..=last {
         let b = p[if i == p.len() { 0 } else { i }]
         let dx = (b.x - a.x).to_f64()
         let dy = (b.y - a.y).to_f64()
