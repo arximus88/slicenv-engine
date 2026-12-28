@@ -32,15 +32,16 @@ priv fn key_of(c: Cell) -> u64 {
 @derive(Copy)
 priv struct Link { a: Cell, b: Cell, weight: i32 = 1, fresh: bool = true }
 
-// The edges with material on their left, or on their right if `against`.
-priv fn add_edges(c: Contours, against: bool, mut out: Vec<Link>) {
+// The edges with material on their left, that counts as many times as
+// `weight` says.
+priv fn add_edges(c: Contours, weight: i32, mut out: Vec<Link>) {
     out.reserve(c.points.len())
     for ring in c.rings {
-        let flip = ((ring.area2 > 0.0) == ring.hole) != against
+        let flip = (ring.area2 > 0.0) == ring.hole
         let a = cell(c.points[ring.end - 1])
         for p in c.points.view_of()[ring.begin..ring.end] {
             let b = cell(p)
-            if a != b { out.push(Link { a, b, weight: if flip { -1 } else { 1 } }) }
+            if a != b { out.push(Link { a, b, weight: if flip { -weight } else { weight } }) }
             a = b
         }
     }
@@ -393,23 +394,36 @@ priv fn real_rings(move c: Contours) -> Contours {
 priv fn without(a: Contours, b: Contours, mut w: Bench) -> Contours fails { Invalid } {
     let edges = Vec.with_capacity<Link>(a.points.len() + b.points.len())
     if a.rings.is_empty() { return Contours {} }
-    add_edges(a, false, mut edges)
-    add_edges(b, true, mut edges)
+    add_edges(a, 1, mut edges)
+    add_edges(b, -1, mut edges)
     resolve(move edges, .Positive, mut w)?
+}
+
+// More than any number of layers. Only what is in a place of this weight can
+// reach it, whatever the lines of a `trimmed` outline do outside.
+priv const SURE: i32 = 1000000
+
+// `without` for a `trimmed` outline.
+priv fn bare_of(a: Contours, b: Contours, mut w: Bench) -> Contours fails { Invalid } {
+    let edges = Vec.with_capacity<Link>(a.points.len() + b.points.len())
+    if a.rings.is_empty() { return Contours {} }
+    add_edges(a, SURE, mut edges)
+    add_edges(b, -1, mut edges)
+    resolve(move edges, .AtLeast(SURE.to_i64()), mut w)?
 }
 
 priv fn common(a: Contours, b: Contours, mut w: Bench) -> Contours fails { Invalid } {
     if a.rings.is_empty() || b.rings.is_empty() { return Contours {} }
     let edges = Vec.with_capacity<Link>(a.points.len() + b.points.len())
-    add_edges(a, false, mut edges)
-    add_edges(b, false, mut edges)
+    add_edges(a, 1, mut edges)
+    add_edges(b, 1, mut edges)
     resolve(move edges, .AtLeast(2), mut w)?
 }
 
 priv fn together(a: Contours, b: Contours, mut w: Bench) -> Contours fails { Invalid } {
     let edges = Vec.with_capacity<Link>(a.points.len() + b.points.len())
-    add_edges(a, false, mut edges)
-    add_edges(b, false, mut edges)
+    add_edges(a, 1, mut edges)
+    add_edges(b, 1, mut edges)
     resolve(move edges, .Positive, mut w)?
 }
 
@@ -469,40 +483,48 @@ priv fn island(c: Contours, i: u64) -> Contours {
     out
 }
 
-// The same outline with fewer points: from each one that stays the line goes
+// Which corners of a loop are enough: from each one that stays the line goes
 // on for as long as it passes all points in between within `tol`. Every
-// point narrows the directions that it may take. For the borders of the
-// infill this is enough, and there is much less to compare.
+// point narrows the directions that it may take.
+priv fn main_corners(p: [Point], tol: f64, mut out: Vec<u32>) {
+    out.push(0)
+    let a = p[0]
+    let limited = false
+    let right = a
+    let left = a
+    for i in 1..p.len() {
+        let v = sub(p[i], a)
+        let len2 = dot(v, v)
+        if len2 > tol * tol {
+            // The tangents to the circle round this point.
+            let along = (len2 - tol * tol).sqrt()
+            let r = Point { x: v.x * along + v.y * tol, y: v.y * along - v.x * tol }
+            let l = Point { x: v.x * along - v.y * tol, y: v.y * along + v.x * tol }
+            if !limited || cross(right, r) > 0.0 { right = r }
+            if !limited || cross(left, l) < 0.0 { left = l }
+            limited = true
+        }
+        let d = sub(p[next(i, p.len())], a)
+        let fits = !limited || (cross(right, d) >= 0.0 && cross(d, left) >= 0.0)
+        // The line has to go beyond this point, or the outline turned back.
+        if fits && dot(d, v) >= len2 { continue }
+        out.push(i.to_u32())
+        a = p[i]
+        limited = false
+    }
+}
+
+// The same outline with fewer points. For the borders of the infill this is
+// enough, and there is much less to compare.
 priv fn coarse(c: Contours, tol: f64) -> Contours {
     let out = Contours {}
+    let corners: Vec<u32> = []
     for ring in c.rings {
         let p = c.points.view_of()[ring.begin..ring.end]
         let begin = out.points.len()
-        out.points.push(p[0])
-        let a = p[0]
-        let limited = false
-        let right = a
-        let left = a
-        for i in 1..p.len() {
-            let v = sub(p[i], a)
-            let len2 = dot(v, v)
-            if len2 > tol * tol {
-                // The tangents to the circle round this point.
-                let along = (len2 - tol * tol).sqrt()
-                let r = Point { x: v.x * along + v.y * tol, y: v.y * along - v.x * tol }
-                let l = Point { x: v.x * along - v.y * tol, y: v.y * along + v.x * tol }
-                if !limited || cross(right, r) > 0.0 { right = r }
-                if !limited || cross(left, l) < 0.0 { left = l }
-                limited = true
-            }
-            let d = sub(p[next(i, p.len())], a)
-            let fits = !limited || (cross(right, d) >= 0.0 && cross(d, left) >= 0.0)
-            // The line has to go beyond this point, or the outline turned back.
-            if fits && dot(d, v) >= len2 { continue }
-            out.points.push(p[i])
-            a = p[i]
-            limited = false
-        }
+        corners.clear()
+        main_corners(p, tol, mut corners)
+        for i in corners { out.points.push(p[i.to_u64()]) }
         let area2 = twice_area(out.points.view_of()[begin..out.points.len()])
         if out.points.len() < begin + 3 || (area2 > 0.0) != (ring.area2 > 0.0) || area2 == 0.0 {
             out.points.truncate(begin)
@@ -512,6 +534,51 @@ priv fn coarse(c: Contours, tol: f64) -> Contours {
         out.rings.push(Ring { begin, end: out.points.len(), lo: ring.lo, hi: ring.hi, area2 })
     }
     relink(mut out)
+    out
+}
+
+// The few corners of an outline that show where it goes within `CRUDE`, as
+// numbers in their loop, and where those of each loop end.
+priv struct Crude {
+    corners: Vec<u32> = []
+    ends: Vec<u32> = []
+}
+
+priv const CRUDE: f64 = 0.2
+
+priv fn crude(c: Contours) -> Crude {
+    let out = Crude {}
+    for ring in c.rings {
+        main_corners(c.points.view_of()[ring.begin..ring.end], CRUDE, mut out.corners)
+        out.ends.push(out.corners.len().to_u32())
+    }
+    out
+}
+
+// The outline of another layer for finding what it covers of the place that
+// `room` goes round. Where it stays away from there, a straight line does as
+// well as all the points on the way: nothing between the two is in the
+// place, so all of that is covered just as before. Outside it that is not
+// so.
+priv fn trimmed(c: Contours, few: Crude, mut room: Outline) -> Contours {
+    let out = Contours {}
+    let first: u64 = 0
+    for r in 0..c.rings.len() {
+        let ring = c.rings[r]
+        let last = few.ends[r].to_u64()
+        let begin = out.points.len()
+        for i in first..last {
+            let from = few.corners[i].to_u64()
+            let to = if i + 1 == last { ring.end - ring.begin } else { few.corners[i + 1].to_u64() }
+            out.points.push(c.points[ring.begin + from])
+            if to == from + 1 { continue }
+            let b = c.points[if ring.begin + to == ring.end { ring.begin } else { ring.begin + to }]
+            if side_of(mut room, c.points[ring.begin + from], b, 1.25 * CRUDE) > 0 { continue }
+            for j in (from + 1)..to { out.points.push(c.points[ring.begin + j]) }
+        }
+        first = last
+        out.rings.push(Ring { begin, end: out.points.len(), lo: ring.lo, hi: ring.hi, area2: ring.area2, hole: ring.hole })
+    }
     out
 }
 
@@ -552,7 +619,7 @@ priv const ANCHOR: f64 = 3.0
 
 // Sorts out the places of `inner`, the layer without its walls. `near` has
 // the edges of the `count` layers that have to cover a place for it to be
-// sparse, `above` and `below` are the next ones. `line` is the width of a
+// sparse, `above` and `below` are the next ones, all of them `trimmed`. `line` is the width of a
 // line: what is thinner does not count. A place with nothing below reaches
 // a little over what is there, so that its lines have something to lie on.
 priv fn sort_places(inner: Contours, near: [Link], count: u64, above: Contours, below: Contours, line: f64, small: f64, mut w: Bench)
@@ -567,8 +634,8 @@ priv fn sort_places(inner: Contours, near: [Link], count: u64, above: Contours, 
     } else {
         let edges = Vec.with_capacity<Link>(near.len() + inner.points.len())
         for e in near { edges.push(e) }
-        add_edges(inner, false, mut edges)
-        let covered = resolve(move edges, .AtLeast(count.to_i64() + 1), mut w)?
+        add_edges(inner, SURE, mut edges)
+        let covered = resolve(move edges, .AtLeast(count.to_i64() + SURE.to_i64()), mut w)?
         // Thin places with something missing are not worth a solid line.
         let open = without(inner, covered, mut w)?
         let wide = opened(open, half, mut w)?
@@ -578,10 +645,10 @@ priv fn sort_places(inner: Contours, near: [Link], count: u64, above: Contours, 
     }
     let solid = without(inner, out.sparse, mut w)?
     if solid.rings.is_empty() { return out }
-    let bare = without(solid, above, mut w)?
+    let bare = bare_of(solid, above, mut w)?
     out.top = opened(bare, half, mut w)?
     let rest = without(solid, out.top, mut w)?
-    let hanging = without(rest, below, mut w)?
+    let hanging = bare_of(rest, below, mut w)?
     out.bottom = opened(hanging, half, mut w)?
     if !out.bottom.rings.is_empty() && !below.rings.is_empty() {
         let wide = outset(out.bottom, ANCHOR * line, mut w)?

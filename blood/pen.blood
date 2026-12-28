@@ -11,6 +11,9 @@ priv enum Kind {
     Note, Own
     // Along a line with plastic, or without.
     Draw, Travel
+    // Along an arc with plastic, to the left or to the right. `a` and `b`
+    // are where its centre is from the start.
+    Left, Right
     // Up or down, filament alone, and along a line while pulling it back.
     Lift, Feed, Wipe
     // M204, and the fan for a bridge or back to normal.
@@ -47,6 +50,8 @@ priv struct Pen {
     // All the filament in lines, in hundredths of a micrometre.
     used: i64 = 0
     points: Vec<XY> = []
+    // The speed of each piece between them, if they are not all the same.
+    gaits: Vec<Gait> = []
     // The first way of the layer, if it comes straight from the last one.
     entry: u64 = NONE
     begun: bool = false
@@ -196,26 +201,67 @@ priv fn start_feature(mut n: Pen, f: u64, pace: Pace) {
     note(mut n, from)
 }
 
+// Numbers below 0 in a field that has none.
+priv const SHIFT: i64 = 1099511627776
+
+@inline
+priv fn packed(v: i64) -> u64 { (v + SHIFT).to_u64() }
+
+@inline
+priv fn unpacked(v: u64) -> i64 { v.to_i64() - SHIFT }
+
 // Prints a line through `n.points`, where the nozzle already is.
 priv fn draw(mut n: Pen, pace: Pace, p: Printer) {
     let h = height_of(p.shell, n.layer)
     let cross = spacing(pace.width, h) * h.to_f64() / 1000.0 * p.flow * pace.flow
     // No faster than the plastic melts.
-    let speed = least(pace.speed, p.melt / cross)
+    let limit = p.melt / cross
     accelerate(mut n, pace.push)
     // The filament of the whole line so far is rounded, so what one move
     // loses goes to the next one.
     let scale = cross / p.filament * 100000.0
     let sum = 0.0
     let before: i64 = 0
-    for i in 1..n.points.len() {
-        let d = apart(n.points[i - 1], n.points[i])
+    let blown = false
+    let i: u64 = 1
+    while i < n.points.len() {
+        let g = if n.gaits.is_empty() { Gait { speed: pace.speed } } else { n.gaits[i - 1] }
+        let speed = least(g.speed, limit)
+        if g.blow != blown {
+            blown = g.blow
+            n.steps.push(Act { kind: .Blow, a: if blown { 1 } else { 0 } })
+        }
+        let a = n.points[i - 1]
+        let arc = Bend { count: 0 }
+        if p.arcs {
+            let end = i
+            while end + 1 < n.points.len() && (n.gaits.is_empty() || n.gaits[end] == g) && end < i + 400 { end += 1 }
+            arc = bend(n.points.view_of()[i - 1..end + 1])
+        }
+        if arc.count > 0 {
+            let d = 0.0
+            for j in i..(i + arc.count) { d += apart(n.points[j - 1], n.points[j]) }
+            i += arc.count
+            sum += d
+            let e = whole(sum * scale)
+            n.steps.push(Act {
+                kind: if arc.left { .Left } else { .Right }
+                to: n.points[i - 1], e: e - before, length: d, speed
+                a: packed(arc.centre.x - a.x), b: packed(arc.centre.y - a.y)
+            })
+            before = e
+            continue
+        }
+        let to = n.points[i]
+        i += 1
+        let d = apart(a, to)
         if d == 0.0 { continue }
         sum += d
         let e = whole(sum * scale)
-        n.steps.push(Act { kind: .Draw, to: n.points[i], e: e - before, length: d, speed })
+        n.steps.push(Act { kind: .Draw, to, e: e - before, length: d, speed })
         before = e
     }
+    if blown { n.steps.push(Act { kind: .Blow, a: 0 }) }
     n.used += before
     n.at = n.points[n.points.len() - 1]
 }
@@ -253,15 +299,15 @@ priv fn way2_to(a: XY, b: Box) -> f64 {
 }
 
 // Prints the lines of a feature, each time the nearest one.
-priv fn draw_group(mut n: Pen, d: Drawing, f: u64, starts: [Start], p: Printer) {
-    let paths = d.groups[f]
+priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, starts: [Start], mut below: Outline, p: Printer) {
     let count = paths.ends.len()
     if count == 0 { return }
     let pace = paces_of(p, n.layer)[f]
     start_feature(mut n, f, pace)
     let blows = f == BRIDGE && p.fan_bridge.is_some()
     if blows { n.steps.push(Act { kind: .Blow, a: 1 }) }
-    let closed = f == OUTER || f == INNER
+    let wall = f == OUTER || f == INNER
+    let closed = wall || f == SKIRT || f == BRIM
     let lazy = p.lazy && f == SPARSE
     let placed = f == OUTER && !starts.is_empty()
     let boxes = boxes_of(paths)
@@ -328,12 +374,73 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, starts: [Start], p: Printer) 
         let free = lazy && begun && !n.back && n.known && way_is_clear(n.at, n.points[0], d)
         travel(mut n, n.points[0], free, p)
         begun = true
+        if wall && below.there {
+            let width = pace.width.to_f64() / 1000.0
+            let off = if f == OUTER && d.thin[i] { 0.0 } else { 0.5 * width }
+            cut_wall(mut n.points, mut n.gaits, mut below, pace.speed, width, off, p)
+        }
         draw(mut n, pace, p)
+        n.gaits.clear()
         n.way.clear()
         let m = n.points.len()
         for j in 0..m { n.way.push(n.points[if closed { j } else { m - 1 - j }]) }
     }
     if blows { n.steps.push(Act { kind: .Blow, a: 0 }) }
+}
+
+// Prints lines whose width changes on the way.
+priv fn draw_strips(mut n: Pen, s: Strips, p: Printer) {
+    let paths = s.lines
+    let count = paths.ends.len()
+    if count == 0 { return }
+    say(mut n, "; FEATURE: Gap infill\n")
+    let pace = paces_of(p, n.layer)[GAP]
+    pace.width = 0
+    let done = Vec.filled(count, false)
+    let line: Vec<XY> = []
+    let first: u64 = 0
+    for _ in 0..count {
+        while done[first] { first += 1 }
+        let best = first
+        let back = false
+        let nearest = std.f64.INFINITY
+        if n.known {
+            let looked: u64 = 0
+            for i in first..count {
+                if done[i] { continue }
+                looked += 1
+                if looked > 2000 { break }
+                let a = way2(n.at, paths.points[path_start(paths, i)])
+                let b = way2(n.at, paths.points[paths.ends[i] - 1])
+                if a < nearest { best = i; back = false; nearest = a }
+                if b < nearest { best = i; back = true; nearest = b }
+            }
+        }
+        done[best] = true
+        let from = path_start(paths, best)
+        let to = paths.ends[best]
+        let m = to - from
+        line.clear()
+        for j in 0..m { line.push(paths.points[if back { to - 1 - j } else { from + j }]) }
+        travel(mut n, line[0], false, p)
+        for j in 1..m {
+            let width = s.widths[if back { to - 1 - j } else { from + j - 1 }]
+            if width != pace.width {
+                pace.width = width
+                let at = n.text.len()
+                n.text.push_str("; LINE_WIDTH: ")
+                millimetres(mut n.text, width)
+                n.text.push_byte('\n')
+                note(mut n, at)
+            }
+            n.points.clear()
+            n.points.push(line[j - 1])
+            n.points.push(line[j])
+            draw(mut n, pace, p)
+        }
+        n.way.clear()
+        for j in 0..m { n.way.push(line[m - 1 - j]) }
+    }
 }
 
 @inline
@@ -360,8 +467,9 @@ priv fn way_is_clear(a: XY, b: XY, d: Drawing) -> bool {
     true
 }
 
+@inline
 priv fn side(p: XY, q: XY, r: XY) -> i64 {
-    let v = (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x)
+    let v = twice(p, q, r)
     if v > 0 { 1 } else if v < 0 { -1 } else { 0 }
 }
 
@@ -376,7 +484,7 @@ priv fn meets_path(a: XY, b: XY, path: [XY], closed: bool) -> bool {
     false
 }
 
-priv fn plan_layer(d: Drawing, starts: [Start], k: u64, job: Known) -> Pen fails { Invalid } {
+priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known) -> Pen fails { Invalid } {
     let p = job.printer
     let top = p.shell.first + k * p.shell.step
     let n = Pen { top, layer: k }
@@ -410,12 +518,18 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, job: Known) -> Pen fails
     n.steps.push(Act { kind: .Blow, a: 0 })
     if k == 1 && p.nozzle.0 != p.nozzle.1 { say(mut n, "M104 S${p.nozzle.1}\n") }
     if k == 1 && p.bed.0 != p.bed.1 { say(mut n, "M140 S${p.bed.1}\n") }
-    if p.inner_first {
-        draw_group(mut n, d, INNER, starts, p)
-        draw_group(mut n, d, OUTER, starts, p)
-    } else {
-        draw_group(mut n, d, OUTER, starts, p)
-        draw_group(mut n, d, INNER, starts, p)
+    // Nothing hangs over a layer that is the same.
+    let hangs = k > 0 && stack.of[k] != stack.of[k - 1] && (p.hanging.is_some() || p.fan_bridge.is_some())
+    let below = if hangs {
+        new_outline(layer_shape(stack, k - 1), 0.002 * std.num.max(p.paces[OUTER].width, p.paces[INNER].width).to_f64())
+    } else { Outline {} }
+    if k < p.skirt.layers { draw_group(mut n, d, SKIRT, job.rim.skirt, starts, mut below, p) }
+    if k == 0 { draw_group(mut n, d, BRIM, job.rim.brim, starts, mut below, p) }
+    // From a brim the way goes inwards.
+    let inwards = !p.inner_first || (k == 0 && !job.rim.brim.ends.is_empty())
+    for turn in 0..2u64 {
+        let f = if inwards == (turn == 0) { OUTER } else { INNER }
+        draw_group(mut n, d, f, d.groups[f], starts, mut below, p)
     }
     let lapse = expand("the timelapse G-code", p.lapse, job, now)?
     if may_move(lapse) {
@@ -424,7 +538,8 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, job: Known) -> Pen fails
         lift(mut n, std.num.min(top + std.num.max(p.hop, 400), p.tall), p)
     }
     insert_own(mut n, lapse)
-    for f in BOTTOM..=SPARSE { draw_group(mut n, d, f, starts, p) }
+    for f in BOTTOM..=SPARSE { draw_group(mut n, d, f, d.groups[f], starts, mut below, p) }
+    draw_strips(mut n, d.gaps, p)
     // Before the nozzle goes up.
     pull(mut n, p)
     n

@@ -52,7 +52,7 @@ priv fn cool(n: Pen, p: Printer) -> (f64, f64) {
     let shares: Vec<Share> = []
     for s in n.steps {
         match s.kind {
-            .Draw => {
+            .Draw | .Left | .Right => {
                 let known = for x in mut shares { if x.speed == s.speed { x.length += s.length; break true } } else { false }
                 if !known { shares.push(Share { speed: s.speed, length: s.length }) }
             },
@@ -95,6 +95,15 @@ priv fn time_steps(n: Pen, cap: f64, before: XY, p: Printer) -> Vec<f64> {
                     d[1] = y - c.at[1]
                     move_by(mut c, d, d, 0.0, if s.kind is .Draw { least(s.speed, cap) } else { s.speed }, i)
                 }
+                c.at[0] = x
+                c.at[1] = y
+            },
+            .Left | .Right => {
+                let x = s.to.x.to_f64() / 1000.0
+                let y = s.to.y.to_f64() / 1000.0
+                d[0] = x - c.at[0]
+                d[1] = y - c.at[1]
+                arc_by(mut c, d, unpacked(s.a).to_f64() / 1000.0, unpacked(s.b).to_f64() / 1000.0, s.kind is .Left, least(s.speed, cap), i)
                 c.at[0] = x
                 c.at[1] = y
             },
@@ -164,7 +173,8 @@ priv fn write_layer(n: Pen, before: XY, p: Printer) -> Written {
                 out.text.push_byte('\n')
             },
             _ => {
-                out.text.push_str("G1")
+                let arc = s.kind is .Left || s.kind is .Right
+                out.text.push_str(if s.kind is .Left { "G3" } else if arc { "G2" } else { "G1" })
                 if s.kind is .Lift {
                     out.text.push_str(" Z")
                     millimetres(mut out.text, s.a)
@@ -174,11 +184,17 @@ priv fn write_layer(n: Pen, before: XY, p: Printer) -> Written {
                     out.text.push_str(" Y")
                     place(mut out.text, s.to.y)
                 }
+                if arc {
+                    out.text.push_str(" I")
+                    place(mut out.text, unpacked(s.a))
+                    out.text.push_str(" J")
+                    place(mut out.text, unpacked(s.b))
+                }
                 if s.e != 0 || s.kind is .Draw {
                     out.text.push_str(" E")
                     feed(mut out.text, s.e)
                 }
-                let f = whole((if s.kind is .Draw { least(s.speed, cap) } else { s.speed }) * 60.0).to_u64()
+                let f = whole((if arc || s.kind is .Draw { least(s.speed, cap) } else { s.speed }) * 60.0).to_u64()
                 if f != speed {
                     speed = f
                     out.text.push_str(" F")
@@ -306,11 +322,10 @@ priv fn flat_box(data: [u8], r: Run) -> [f64; 4] {
 
 // Round the first layer and as much as a skirt keeps away from it. The
 // printer measures its bed there, so it must not go over the edge.
-priv fn ground_of(c: Contours, away: i64, plate: [i64; 4]) -> [i64; 4] fails { Invalid } {
+priv fn ground_of(points: [XY], away: i64, plate: [i64; 4]) -> [i64; 4] fails { Invalid } {
     let far = 1000000000000
     let b: [i64; 4] = [far, far, -far, -far]
-    for q in c.points {
-        let r = printed(q)
+    for r in points {
         b = [std.num.min(b[0], r.x), std.num.min(b[1], r.y), std.num.max(b[2], r.x), std.num.max(b[3], r.y)]
     }
     if b[0] > b[2] { fail Invalid { reason: "the first layer is empty" } }
@@ -418,8 +433,9 @@ priv fn slice(input: str, output: str, settings: str) -> str
     let holes: u64 = 0
     for i in stack.of { if stack.shapes[i].open > 0 { holes += 1 } }
     if holes > 0 { fail Invalid { reason: "the mesh has holes on $holes layers" } }
-    let ground = ground_of(layer_shape(stack, 0), p.skirt, p.plate)?
-    let job = Known { printer: move p, first: ground, count, tall }
+    let rim = draw_rim(stack, p)?
+    if rim.dropped { p.ignored.push("brim_type") }
+    let job = Known { printer: move p, first: rim.ground, rim: move rim, count, tall }
 
     // Each different layer is drawn once.
     let which: Vec<u64> = []
@@ -450,7 +466,7 @@ priv fn slice(input: str, output: str, settings: str) -> str
             k += 1
         }
         let plans: Vec<Pen> = []
-        let planned = std.tasks.par_map_dynamic(numbers, 1, { i => try { plan_layer(drawings[sketch[i]], starts[i - first], i, job)? } })
+        let planned = std.tasks.par_map_dynamic(numbers, 1, { i => try { plan_layer(drawings[sketch[i]], starts[i - first], i, stack, job)? } })
         for plan in move planned { plans.push(move plan?) }
         let from: Vec<XY> = []
         for n in mut plans {

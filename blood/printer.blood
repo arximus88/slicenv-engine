@@ -9,7 +9,7 @@ priv fn plain_values() -> Vec<(str, str)> {
         ("draft_shield", "disabled"), ("ironing_type", "no ironing"), ("fuzzy_skin", "none"),
         ("xy_contour_compensation", "0"), ("xy_hole_compensation", "0"), ("seam_slope_type", "none"),
         ("slow_down_layers", "0"), ("wall_generator", "classic"), ("use_firmware_retraction", "0"), ("thick_bridges", "0"),
-        ("sparse_infill_pattern", "line|zig-zag|rectilinear|alignedrectilinear"),
+        ("sparse_infill_pattern", "grid|line|zig-zag|rectilinear|alignedrectilinear"),
         ("top_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
         ("bottom_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
         ("internal_solid_infill_pattern", "monotonic|zig-zag|rectilinear"),
@@ -32,9 +32,6 @@ priv fn plain_values() -> Vec<(str, str)> {
         ("filament_adaptive_volumetric_speed", "0"),
         ("change_extrusion_role_gcode", ""), ("process_change_extrusion_role_gcode", ""),
         ("filament_change_extrusion_role_gcode", ""), ("file_start_gcode", ""),
-        // The engine in Rattle can do these.
-        ("skirt_loops", "0"), ("brim_type", "no_brim"), ("enable_overhang_speed", "0"),
-        ("enable_arc_fitting", "0|disabled"),
     ]
 }
 
@@ -55,6 +52,8 @@ priv struct Shell {
     // How far the first layer is pulled in, because it is pressed wide.
     foot: f64
     infill: u64
+    // Whether the lines of the sparse infill cross.
+    grid: bool
     top: u64
     bottom: u64
     // Whether the lines that are seen are single ones, not joined.
@@ -68,9 +67,9 @@ priv struct Shell {
 priv struct Printer {
     config: Config
     shell: Shell
-    paces: [Pace; 7]
+    paces: [Pace; 10]
     // The same for the first layer.
-    first_paces: [Pace; 7]
+    first_paces: [Pace; 10]
     travel: Pace
     first_travel: Pace
     lift_speed: f64
@@ -96,8 +95,15 @@ priv struct Printer {
     // lines of sparse infill.
     lazy: bool
     hop: u64
-    // How far a skirt would be from the part, in micrometres.
-    skirt: i64
+    skirt: Skirt
+    brim: Brim
+    // The speeds of walls that hang over by up to 1, 2, 3 and 4 quarters of
+    // their width, 0 for the usual one. And from which part of it on they
+    // need the fan of a bridge.
+    hanging: Option<[f64; 4]>
+    fan_hanging: f64
+    // Whether the printer knows arcs.
+    arcs: bool
     // Millimetres to wipe along the line while pulling back.
     wipe: f64
     wipe_speed: f64
@@ -258,6 +264,7 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         walls: whole(within(c, "wall_loops", 1.0, 1000.0)?).to_u64()
         foot: within_or(c, "elefant_foot_compensation", 0.0, 1.0, 0.0)?
         infill: whole(within(c, "sparse_infill_density", 0.0, 100.0)?).to_u64()
+        grid: first_value(c, "sparse_infill_pattern") == "grid"
         top: shell_layers(c, "top_shell_layers", "top_shell_thickness", step)?
         bottom: shell_layers(c, "bottom_shell_layers", "bottom_shell_thickness", step)?
         single_top: first_value(c, "top_surface_pattern") == "monotonicline"
@@ -291,6 +298,40 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
     first_under.flow = under.flow
     let first_top = first_fill
     first_top.flow = top.flow
+
+    let gap_speed = if within_or(c, "gap_infill_speed", 0.0, 2000.0, 0.0)? == 0.0 { "internal_solid_infill_speed" } else { "gap_infill_speed" }
+    let narrow = pace_of(c, gap_speed, 0.0, "default_acceleration", push, push)?
+    let round = first_wall
+    let skirt_speed = within_or(c, "skirt_speed", 0.0, 2000.0, 0.0)?
+    round.speed = if skirt_speed > 0.0 { skirt_speed } else { outer.speed }
+    round.push = solid.push
+    let hanging: Option<[f64; 4]> = .None
+    if is_on(c, "enable_overhang_speed") {
+        let all: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        for i in 0..4u64 {
+            let name = "overhang_${i + 1}_4_speed"
+            if first_value(c, name).is_empty() { continue }
+            let v = part_of(c, name, outer.speed)?
+            if !(v == 0.0 || (v >= 1.0 && v <= 2000.0)) { fail Invalid { reason: "$name = $v is not a speed" } }
+            all[i] = v
+        }
+        hanging = .Some(all)
+    }
+    let brim: Brim = .None
+    let brim_type = first_value(c, "brim_type")
+    match brim_type {
+        "" | "no_brim" => {},
+        "auto_brim" => { brim = .Needed { gap: within_or(c, "brim_object_gap", 0.0, 10.0, 0.0)? } },
+        "outer_only" | "inner_only" | "outer_and_inner" => {
+            brim = .Asked {
+                outer: brim_type != "inner_only"
+                inner: brim_type != "outer_only"
+                width: within(c, "brim_width", 0.0, 100.0)?
+                gap: within_or(c, "brim_object_gap", 0.0, 10.0, 0.0)?
+            }
+        },
+        _ => ignored.push("brim_type"),
+    }
 
     let travel = pace_of(c, "travel_speed", 0.0, "travel_acceleration", push, push)?
     let first_travel = travel
@@ -369,8 +410,8 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
     Printer {
         shell
         bridge_angle: if angle > 0.0 { .Some(angle * std.f64.PI / 180.0) } else { .None }
-        paces: [outer, inner, under, bridge, solid, top, sparse]
-        first_paces: [first_wall, first_wall, first_under, first_fill, first_fill, first_top, first_fill]
+        paces: [outer, inner, under, bridge, solid, top, sparse, narrow, round, round]
+        first_paces: [first_wall, first_wall, first_under, first_fill, first_fill, first_top, first_fill, first_fill, first_wall, first_wall]
         travel
         first_travel
         lift_speed: least(if lift_speed > 0.0 { lift_speed } else { travel.speed }, lift_limit)
@@ -394,7 +435,16 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         least_travel: within_or(c, "retraction_minimum_travel", 0.0, 100.0, 0.0)?
         lazy: is_on(c, "reduce_infill_retraction")
         hop: micrometres(within_or(c, "z_hop", 0.0, 5.0, 0.0)?)
-        skirt: whole(within_or(c, "skirt_distance", 0.0, 1000.0, 0.0)? * 1000.0)
+        skirt: Skirt {
+            loops: whole(within_or(c, "skirt_loops", 0.0, 100.0, 0.0)?).to_u64()
+            distance: within_or(c, "skirt_distance", 0.0, 1000.0, 0.0)?
+            layers: whole(within_or(c, "skirt_height", 0.0, 100000.0, 1.0)?).to_u64()
+            least: within_or(c, "min_skirt_length", 0.0, 100000.0, 0.0)?
+        }
+        brim: move brim
+        hanging
+        fan_hanging: within_or(c, "overhang_fan_threshold", 0.0, 100.0, 100.0)? / 100.0
+        arcs: is_on(c, "enable_arc_fitting") || first_value(c, "enable_arc_fitting") == "enabled"
         wipe: if is_on(c, "wipe") { within_or(c, "wipe_distance", 0.0, 50.0, 0.0)? } else { 0.0 }
         wipe_speed: if first_value(c, "wipe_speed").is_empty() { travel.speed }
             else { least(most(part_of(c, "wipe_speed", travel.speed)?, 1.0), travel.speed) }
@@ -464,6 +514,7 @@ priv struct Known {
     printer: Printer
     // Round the first layer and as much as a skirt keeps away from it.
     first: [i64; 4]
+    rim: Rim
     count: u64
     tall: u64
 }

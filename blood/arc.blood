@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0
+// Short pieces of a line that are on one circle can be printed as one arc.
+namespace slicenv
+
+// How far an arc may be from the points and from the lines between them, in
+// millimetres.
+priv const OFF: f64 = 0.012
+
+@derive(Copy)
+priv struct Bend {
+    // How many pieces it takes in. 0 if there is no arc.
+    count: u64
+    centre: XY = XY { x: 0, y: 0 }
+    left: bool = false
+}
+
+// The longest arc from the first point on. One of fewer than four pieces is
+// none. Every part of an arc is one, so a few tries find its end.
+priv fn bend(p: [XY]) -> Bend {
+    let best = Bend { count: 0 }
+    let most_pieces = std.num.min(p.len() - 1, 400)
+    if most_pieces < 4 { return best }
+    let n: u64 = 4
+    let fails = most_pieces + 1
+    while n < fails {
+        let b = circle(p[0..n + 1])
+        if b.count == 0 { fails = n } else { best = b }
+        if best.count == 0 { return best }
+        n = if fails > most_pieces { std.num.min(2 * best.count, most_pieces) } else { (best.count + fails) / 2 }
+        if n == best.count { break }
+    }
+    best
+}
+
+// The circle through the ends and the middle one of the points, if all are
+// on it.
+priv fn circle(p: [XY]) -> Bend {
+    let none = Bend { count: 0 }
+    let a = p[0]
+    let b = p[p.len() / 2]
+    let c = p[p.len() - 1]
+    let bx = (b.x - a.x).to_f64()
+    let by = (b.y - a.y).to_f64()
+    let cx = (c.x - a.x).to_f64()
+    let cy = (c.y - a.y).to_f64()
+    let twice = 2.0 * (bx * cy - by * cx)
+    if twice.abs() < 1.0 { return none }
+    let bb = bx * bx + by * by
+    let cc = cx * cx + cy * cy
+    let x = (cy * bb - by * cc) / twice
+    let y = (bx * cc - cx * bb) / twice
+    let r = (x * x + y * y).sqrt()
+    // So big a circle is as good as straight, and a tiny one is only a corner.
+    if !(r > 200.0 && r < 1.0e6) { return none }
+    let left = twice > 0.0
+    let off = 1000.0 * OFF
+    let all = 0.0
+    // From the centre to the last point.
+    let qx = -x
+    let qy = -y
+    for i in 1..p.len() {
+        let sx = (p[i].x - a.x).to_f64() - x
+        let sy = (p[i].y - a.y).to_f64() - y
+        let across = qx * sy - qy * sx
+        if (across > 0.0) != left || ((sx * sx + sy * sy).sqrt() - r).abs() > off { return none }
+        let mx = 0.5 * (qx + sx)
+        let my = 0.5 * (qy + sy)
+        if r - (mx * mx + my * my).sqrt() > off { return none }
+        all += std.f64.atan2(across, qx * sx + qy * sy).abs()
+        // Beyond half a turn the ends say too little about the centre.
+        if all > std.f64.PI { return none }
+        qx = sx
+        qy = sy
+    }
+    Bend { count: p.len() - 1, centre: XY { x: a.x + whole(x), y: a.y + whole(y) }, left }
+}

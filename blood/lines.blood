@@ -66,31 +66,72 @@ priv fn follow_outline(c: Contours, a: Hit, b: Hit, forward: bool, mut out: Path
     }
 }
 
+// Adds where the lines `step` apart in the direction (cos, sin) meet a loop,
+// in the order of that.
+priv fn cut_ring(c: Contours, r: u64, step: f64, cos: f64, sin: f64, mut hits: Vec<Hit>) {
+    let ring = c.rings[r]
+    for e in ring.begin..ring.end {
+        let a = c.points[e]
+        let b = c.points[if e + 1 == ring.end { ring.begin } else { e + 1 }]
+        let av = a.y * cos - a.x * sin
+        let bv = b.y * cos - b.x * sin
+        let up = av < bv
+        let from = line_from(if up { av } else { bv }, step)
+        let to = line_from(if up { bv } else { av }, step)
+        let n = to - from
+        for i in 0..n {
+            let line = if up { from + i } else { to - 1 - i }
+            let t = (line_at(line, step) - av) / (bv - av)
+            let at = Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+            hits.push(Hit { line, u: at.x * cos + at.y * sin, t, at, ring: r.to_u32(), edge: (e - ring.begin).to_u32() })
+        }
+    }
+}
+
+// One line along the middle of an island.
+priv fn draw_between(c: Contours, r: u64, cos: f64, sin: f64, least: f64, mut out: Paths) {
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    for p in c.points.view_of()[c.rings[r].begin..c.rings[r].end] {
+        let v = p.y * cos - p.x * sin
+        low = std.num.min(low, v)
+        high = std.num.max(high, v)
+    }
+    let v = 0.5 * (low + high)
+    let ends: Vec<f64> = []
+    let j = r
+    while j != NONE {
+        let a = c.points[c.rings[j].end - 1]
+        for b in c.points.view_of()[c.rings[j].begin..c.rings[j].end] {
+            let av = a.y * cos - a.x * sin
+            let bv = b.y * cos - b.x * sin
+            if (av < v) != (bv < v) {
+                let t = (v - av) / (bv - av)
+                ends.push((a.x + (b.x - a.x) * t) * cos + (a.y + (b.y - a.y) * t) * sin)
+            }
+            a = b
+        }
+        j = c.rings[j].link
+    }
+    ends.sort_unstable_by { a, b => a.cmp(b) }
+    for i in 0..ends.len() / 2 {
+        add_printed(mut out, Point { x: ends[2 * i] * cos - v * sin, y: ends[2 * i] * sin + v * cos })
+        add_printed(mut out, Point { x: ends[2 * i + 1] * cos - v * sin, y: ends[2 * i + 1] * sin + v * cos })
+        end_path(mut out, least)
+    }
+}
+
 // Lines `step` apart in the direction (cos, sin). Those of different layers
-// are in the same places. `c` is where their middles may be.
-priv fn draw_lines(c: Contours, step: f64, cos: f64, sin: f64, joined: bool, least: f64, mut out: Paths) {
+// are in the same places. `c` is where their middles may be. With `full` an
+// island that is between two of them gets one of its own.
+priv fn draw_lines(c: Contours, step: f64, cos: f64, sin: f64, joined: bool, full: bool, least: f64, mut out: Paths) {
     let hits: Vec<Hit> = []
     // Of each hit the next and the last one on the same loop.
     let next_hit: Vec<u64> = []
     for r in 0..c.rings.len() {
-        let ring = c.rings[r]
         let first = hits.len()
-        for e in ring.begin..ring.end {
-            let a = c.points[e]
-            let b = c.points[if e + 1 == ring.end { ring.begin } else { e + 1 }]
-            let av = a.y * cos - a.x * sin
-            let bv = b.y * cos - b.x * sin
-            let up = av < bv
-            let from = line_from(if up { av } else { bv }, step)
-            let to = line_from(if up { bv } else { av }, step)
-            let n = to - from
-            for i in 0..n {
-                let line = if up { from + i } else { to - 1 - i }
-                let t = (line_at(line, step) - av) / (bv - av)
-                let at = Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
-                hits.push(Hit { line, u: at.x * cos + at.y * sin, t, at, ring: r.to_u32(), edge: (e - ring.begin).to_u32() })
-            }
-        }
+        cut_ring(c, r, step, cos, sin, mut hits)
+        if full && first == hits.len() && !c.rings[r].hole { draw_between(c, r, cos, sin, least, mut out) }
         for i in first..hits.len() { next_hit.push(if i + 1 == hits.len() { first } else { i + 1 }) }
     }
     let n = hits.len()
@@ -150,6 +191,89 @@ priv fn draw_lines(c: Contours, step: f64, cos: f64, sin: f64, joined: bool, lea
         let gap = if place[i] ^ 1 == place[to] { deep } else { step - deep }
         if steps == 0 || gap <= 0.5 * step { out.points.truncate(begin); continue }
         add_printed(mut out, hits[to].at)
+        end_path(mut out, least)
+    }
+}
+
+// Two sets of lines like those of `draw_lines` that cross, both `step`
+// apart. Joined ends go along the outline from one set to the other as well,
+// and nowhere twice.
+priv fn draw_grid(c: Contours, step: f64, least: f64, mut out: Paths) {
+    let hits: Vec<Hit> = []
+    let ends: Vec<u64> = []
+    for r in 0..c.rings.len() {
+        cut_ring(c, r, step, HALF_ROOT, HALF_ROOT, mut hits)
+        let middle = hits.len()
+        cut_ring(c, r, step, HALF_ROOT, -HALF_ROOT, mut hits)
+        // The lines of the second set are the odd ones.
+        let first = if ends.is_empty() { 0 } else { ends[ends.len() - 1] }
+        for i in first..hits.len() { hits[i].line = 2 * hits[i].line + (if i < middle { 0i64 } else { 1i64 }) }
+        ends.push(hits.len())
+    }
+    let n = hits.len()
+    if n == 0 { return }
+    // The two ends of a line are next to each other here.
+    let sorted = Vec.with_capacity<u64>(n)
+    for i in 0..n { sorted.push(i) }
+    sorted.sort_unstable_by { a, b => hits[a].line.cmp(hits[b].line).then(hits[a].u.cmp(hits[b].u)) }
+    let place = Vec.filled(n, 0u64)
+    for i in 0..n { place[sorted[i]] = i }
+    // Every other piece of the outline between two ends joins them, on each
+    // loop those that are shorter together. `link` is the other end of it.
+    let link = Vec.filled(n, 0u64)
+    let long = Vec.filled(n, 0.0f64)
+    let ahead = Vec.filled(n, false)
+    let ring: Vec<u64> = []
+    let first: u64 = 0
+    let scrap = Paths {}
+    for end in ends {
+        ring.clear()
+        for i in first..end { ring.push(i) }
+        first = end
+        ring.sort_unstable_by { a, b => hits[a].edge.cmp(hits[b].edge).then(hits[a].t.cmp(hits[b].t)).then(a.cmp(b)) }
+        let sums: [f64; 2] = [0.0, 0.0]
+        for i in 0..ring.len() {
+            let a = ring[i]
+            let b = ring[next(i, ring.len())]
+            scrap.points.clear()
+            add_printed(mut scrap, hits[a].at)
+            follow_outline(c, hits[a], hits[b], true, mut scrap)
+            add_printed(mut scrap, hits[b].at)
+            for j in 1..scrap.points.len() { long[a] += apart(scrap.points[j - 1], scrap.points[j]) }
+            sums[i & 1] += long[a]
+        }
+        let odd: u64 = if sums[1] < sums[0] { 1 } else { 0 }
+        for i in 0..ring.len() / 2 {
+            let a = ring[2 * i + odd]
+            let b = ring[(2 * i + odd + 1) % ring.len()]
+            link[a] = b
+            link[b] = a
+            long[b] = long[a]
+            ahead[a] = true
+        }
+    }
+    let used = Vec.filled(n, false)
+    for i in 0..n / 2 {
+        if used[sorted[2 * i]] { continue }
+        // The lines and what joins them go round. The longest piece of the
+        // outline is left out.
+        let start = sorted[2 * i]
+        let from = start
+        let at = link[sorted[2 * i + 1]]
+        while at != start {
+            if long[at] > long[from] { from = at }
+            at = link[sorted[place[at] ^ 1]]
+        }
+        while true {
+            let to = sorted[place[from] ^ 1]
+            used[from] = true
+            used[to] = true
+            add_printed(mut out, hits[from].at)
+            add_printed(mut out, hits[to].at)
+            if used[link[to]] { break }
+            from = link[to]
+            follow_outline(c, hits[to], hits[from], ahead[to], mut out)
+        }
         end_path(mut out, least)
     }
 }
@@ -247,8 +371,8 @@ priv fn within_spans(spans: [f64], x: f64) -> bool {
 
 // Which lines have to be there before each one, so that single lines next
 // to each other always lie on the same side of the last one and shine the
-// same. All of `p` go in one direction.
-priv fn before_each(p: Paths, cos: f64, sin: f64) -> Vec<Vec<u64>> {
+// same. All of `p` go in one direction, most of them `step` apart.
+priv fn before_each(p: Paths, step: f64, cos: f64, sin: f64) -> Vec<Vec<u64>> {
     let out: Vec<Vec<u64>> = []
     let mids: Vec<Point> = []
     let order: Vec<u64> = []
@@ -264,12 +388,6 @@ priv fn before_each(p: Paths, cos: f64, sin: f64) -> Vec<Vec<u64>> {
         out.push([])
     }
     order.sort_unstable_by { a, b => mids[a].x.cmp(mids[b].x).then(a.cmp(b)) }
-    // The next line is the first one that is more than rounding away.
-    let step = std.f64.INFINITY
-    for i in 1..order.len() {
-        let d = mids[order[i]].x - mids[order[i - 1]].x
-        if d > 0.1 { step = least(step, d) }
-    }
     let first: u64 = 0
     for i in 0..order.len() {
         let me = order[i]

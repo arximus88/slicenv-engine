@@ -75,6 +75,26 @@ priv fn move_by(mut c: Clock, d: [f64; 4], e: [f64; 4], radius: f64, speed: f64,
     c.moves.push(Motion { length, speed: top, push: force, from, owner })
 }
 
+// An arc to `d` round (i, j), both from where it starts. It is longer than
+// the straight way, and starts and ends in other directions.
+priv fn arc_by(mut c: Clock, way: [f64; 4], i: f64, j: f64, left: bool, speed: f64, owner: u64) {
+    let radius = (i * i + j * j).sqrt()
+    let x = way[0] - i
+    let y = way[1] - j
+    let angle = std.f64.atan2(-i * y + j * x, -i * x - j * y)
+    let sign = if left { 1.0 } else { -1.0 }
+    if angle * sign <= 1.0e-9 { angle += sign * 2.0 * std.f64.PI }
+    let across = radius * angle.abs()
+    let r = most((x * x + y * y).sqrt(), 1.0e-9)
+    let d = way
+    let e = way
+    d[0] = j * sign / radius * across
+    d[1] = -i * sign / radius * across
+    e[0] = -y * sign / r * across
+    e[1] = x * sign / r * across
+    move_by(mut c, d, e, radius, speed, owner)
+}
+
 // Adds the seconds of the moves so far to their owners. After them the
 // nozzle stands still.
 priv fn stand_still(mut c: Clock, mut spent: Vec<f64>) {
@@ -159,25 +179,8 @@ priv fn follow_line(mut c: Clock, line: str, owner: u64, mut spent: Vec<f64>) {
                 d[a] = if (if a == 3 { c.relative_e } else { c.relative }) { words[a] } else { words[a] - c.at[a] }
                 c.at[a] += d[a]
             }
-            let i = words[5]
-            let j = words[6]
-            let radius = (i * i + j * j).sqrt()
-            if code == "G0" || code == "G1" || radius <= 0.0 { move_by(mut c, d, d, 0.0, c.speed, owner); return }
-            // An arc is longer than the straight way, and starts and ends
-            // in other directions.
-            let x = d[0] - i
-            let y = d[1] - j
-            let angle = std.f64.atan2(-i * y + j * x, -i * x - j * y)
-            let sign = if code == "G3" { 1.0 } else { -1.0 }
-            if angle * sign <= 1.0e-9 { angle += sign * 2.0 * std.f64.PI }
-            let across = radius * angle.abs()
-            let r = most((x * x + y * y).sqrt(), 1.0e-9)
-            let e = d
-            d[0] = j * sign / radius * across
-            d[1] = -i * sign / radius * across
-            e[0] = -y * sign / r * across
-            e[1] = x * sign / r * across
-            move_by(mut c, d, e, radius, c.speed, owner)
+            if code == "G0" || code == "G1" || (words[5] == 0.0 && words[6] == 0.0) { move_by(mut c, d, d, 0.0, c.speed, owner) }
+            else { arc_by(mut c, d, words[5], words[6], code == "G3", c.speed, owner) }
         },
         _ => {},
     }
