@@ -24,7 +24,15 @@ priv fn shift(p: [Point], d: f64, mut shifted: Vec<Point>, ccw: bool) -> (bool, 
         let denom = 1.0 + dot(u, v)
         let bend = cross(u, v)
         if (bend > 0.0) != ccw { convex = false }
-        if denom <= 1.0e-12 || 2.0 * d * bend >= denom * least(lu, lv) {
+        if denom <= 1.0e-12 {
+            // The outline turns back on itself. Round the tip of a cut there
+            // must be room, too. At the tip of a spike the same points make
+            // a loop the other way round, which is clipped.
+            let run = 4.0 * d.abs()
+            shifted.push(Point { x: b.x - u.y * d + u.x * run, y: b.y + u.x * d + u.y * run })
+            shifted.push(Point { x: b.x - v.y * d - v.x * run, y: b.y + v.x * d - v.y * run })
+            reversed = true
+        } else if 2.0 * d * bend >= denom * least(lu, lv) {
             // The intersection may lie beyond the end of a short edge.
             // Preserve both shifted lines up to their feet and connect via
             // the source corner. The backward loop is clipped at the
