@@ -128,6 +128,14 @@ def test_slice_odd_corners():
         assert r.returncode == 0, r.stderr
 
 
+def test_capabilities():
+    ask = lambda *a: subprocess.run([ENGINE, *a], capture_output=True, text=True, timeout=60)
+    r = ask("capabilities")
+    assert r.returncode == 0 and r.stdout.count("\n") == 1 and json.loads(r.stdout) == {"preview": 1, "slice": 1}, r
+    # Slicenv 0.2.0 looks for this end of the line.
+    assert ask("--version").stdout.strip().endswith("protocol 1") and ask("capabilities", "more").returncode == 2
+
+
 def test_slice_draws_what_the_preview_draws():
     data = stl(box(100, 100, 0, 120, 120, 6))
     _, text = sliced(data)

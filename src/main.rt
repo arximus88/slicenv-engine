@@ -889,7 +889,7 @@ fn save(path: &str, text: &str) -> Result<(), String> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]\n           [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]\n       slicenv-engine slice MODEL.stl OUT.gcode --settings FILE\n       slicenv-engine --version");
+    eprintln!("usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]\n           [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]\n       slicenv-engine slice MODEL.stl OUT.gcode --settings FILE\n       slicenv-engine capabilities\n       slicenv-engine --version");
     ExitCode::from(2)
 }
 
@@ -897,6 +897,11 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 2 && args[1] == "--version" {
         println!("{}", VERSION);
+        return ExitCode::SUCCESS;
+    }
+    if args.len() == 2 && args[1] == "capabilities" {
+        // What programs can ask for, and the version of the options and the output of each command.
+        println!("{{\"preview\":1,\"slice\":1}}");
         return ExitCode::SUCCESS;
     }
     if args.len() == 6 && args[1] == "slice" && args[4] == "--settings" {
