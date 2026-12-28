@@ -4,40 +4,46 @@
 // arrangement of edges and a rule for its winding numbers.
 namespace slicenv
 
+// A point on a grid of half a micrometre. Places need no better; what
+// differs only by rounding becomes the same, and to compare whole numbers
+// is quick and never a matter of rounding.
+@derive(Copy, Eq)
+priv struct Cell { x: i32, y: i32 }
+
+@inline
+priv fn cell(p: Point) -> Cell { Cell { x: whole(p.x * 2000.0).to_i32(), y: whole(p.y * 2000.0).to_i32() } }
+
+@inline
+priv fn uncell(c: Cell) -> Point { Point { x: c.x.to_f64() * 0.0005, y: c.y.to_f64() * 0.0005 } }
+
+// The way from a to b in steps of the grid. All products of two of them are
+// exact as long as places are less than 50 metres wide.
+@inline
+priv fn way(a: Cell, b: Cell) -> Point { Point { x: b.x.to_f64() - a.x.to_f64(), y: b.y.to_f64() - a.y.to_f64() } }
+
+// In the order of x and then of y.
+@inline
+priv fn key_of(c: Cell) -> u64 {
+    ((c.x.to_i64() + 2147483648).to_u64() << 32) | (c.y.to_i64() + 2147483648).to_u64()
+}
+
+// An edge counts as many times as its weight says, less than none if it goes
+// the other way. `fresh` until it has been compared with all others.
+@derive(Copy)
+priv struct Link { a: Cell, b: Cell, weight: i32 = 1, fresh: bool = true }
+
 // The edges with material on their left, or on their right if `against`.
-priv fn add_edges(c: Contours, against: bool, mut out: Vec<Segment>) {
+priv fn add_edges(c: Contours, against: bool, mut out: Vec<Link>) {
+    out.reserve(c.points.len())
     for ring in c.rings {
         let flip = ((ring.area2 > 0.0) == ring.hole) != against
-        let a = snapped(c.points[ring.end - 1])
+        let a = cell(c.points[ring.end - 1])
         for p in c.points.view_of()[ring.begin..ring.end] {
-            let b = snapped(p)
-            if a != b { out.push(if flip { Segment { a: b, b: a } } else { Segment { a, b } }) }
+            let b = cell(p)
+            if a != b { out.push(Link { a, b, weight: if flip { -1 } else { 1 } }) }
             a = b
         }
     }
-}
-
-// Half a micrometre: places need no better, and what differs only by
-// rounding becomes the same.
-@inline
-priv fn snapped(p: Point) -> Point {
-    Point { x: (whole(p.x * 2000.0) * 500).to_f64() * 1.0e-6, y: (whole(p.y * 2000.0) * 500).to_f64() * 1.0e-6 }
-}
-
-// Edges that meet only at their ends. An edge counts as many times as its
-// weight says, less than none if it goes the other way.
-priv struct Mesh2 {
-    edges: Vec<Segment> = []
-    weights: Vec<i64> = []
-    fresh: Vec<bool> = []
-}
-
-// A point on the grid as one number, in the order of x and then of y.
-@inline
-priv fn key_of(p: Point) -> u64 {
-    let x = (whole(p.x * 2000.0) + 2147483648).to_u64()
-    let y = (whole(p.y * 2000.0) + 2147483648).to_u64()
-    (x << 32) | (y & 0xffff_ffff)
 }
 
 @inline
@@ -46,31 +52,31 @@ priv fn mix(a: u64, b: u64) -> u64 {
     h ^ (h >> 32)
 }
 
-priv fn table_for(n: u64) -> Vec<u32> {
+priv fn clear_table(mut table: Vec<u32>, n: u64) -> u64 {
     let size: u64 = 16
     while size < 2 * n { size *= 2 }
-    Vec.filled(size, LAST)
+    reset(mut table, size)
+    size - 1
 }
 
 // Every edge once, and none that go there and back. Neighbours stay
 // neighbours, which the search for crossings depends on.
-priv fn merge(mut m: Mesh2) {
-    let n = m.edges.len()
-    let table = table_for(n)
-    let mask = table.len() - 1
+priv fn merge(mut m: Vec<Link>, mut table: Vec<u32>) {
+    let mask = clear_table(mut table, m.len())
     let gone = false
-    for i in 0..n {
-        let e = m.edges[i]
+    for i in 0..m.len() {
+        let e = m[i]
         let a = key_of(e.a)
         let b = key_of(e.b)
-        let at = mix(std.num.min(a, b), std.num.max(a, b)) & mask
+        let at = mix(if a < b { a } else { b }, if a < b { b } else { a }) & mask
         while table[at] != LAST {
-            let j = table[at].to_u64()
-            let f = m.edges[j]
-            if f.a == e.a && f.b == e.b || f.a == e.b && f.b == e.a {
-                m.weights[j] += if f.a == e.a { m.weights[i] } else { -m.weights[i] }
-                m.weights[i] = 0
-                if m.fresh[i] { m.fresh[j] = true }
+            let f = m[table[at].to_u64()]
+            let same = f.a == e.a && f.b == e.b
+            if same || (f.a == e.b && f.b == e.a) {
+                f.weight += if same { e.weight } else { -e.weight }
+                f.fresh = f.fresh || e.fresh
+                m[table[at].to_u64()] = f
+                m[i].weight = 0
                 gone = true
                 break
             }
@@ -80,103 +86,106 @@ priv fn merge(mut m: Mesh2) {
     }
     if !gone { return }
     let k: u64 = 0
-    for i in 0..n {
-        if m.weights[i] == 0 { continue }
-        m.edges[k] = m.edges[i]
-        m.weights[k] = m.weights[i]
-        m.fresh[k] = m.fresh[i]
+    for i in 0..m.len() {
+        let e = m[i]
+        if e.weight == 0 { continue }
+        m[k] = e
         k += 1
     }
-    m.edges.truncate(k)
-    m.weights.truncate(k)
-    m.fresh.truncate(k)
+    m.truncate(k)
+}
+
+// The box of an edge in f32, and a step more on each side.
+@inline
+priv fn reach_of(e: Link) -> Flat {
+    let x0 = (if e.a.x < e.b.x { e.a.x } else { e.b.x }).to_f32()
+    let x1 = (if e.a.x < e.b.x { e.b.x } else { e.a.x }).to_f32()
+    let y0 = (if e.a.y < e.b.y { e.a.y } else { e.b.y }).to_f32()
+    let y1 = (if e.a.y < e.b.y { e.b.y } else { e.a.y }).to_f32()
+    // Beyond 2^24 steps an f32 is not exact.
+    let more = 1.0f32 + (x0.abs() + x1.abs() + y0.abs() + y1.abs()) * 1.3e-7f32
+    Flat { x0: x0 - more, y0: y0 - more, x1: x1 + more, y1: y1 + more }
 }
 
 // Splits edges until they meet only at their ends, all of which are on the
 // grid. After that nothing about them is a matter of rounding.
-priv fn node(mut m: Mesh2, mut g: Graph) {
-    let margin = 0.0005
-    // Half a step of the grid, the least that keeps the work finite: an edge
-    // across one cell must not bend to its corners.
-    let near = 0.00025 * 0.00025
+priv fn node(mut m: Vec<Link>, mut g: Graph) {
     for _ in 0..20u64 {
-        merge(mut m)
+        merge(mut m, mut g.heads)
         g.sieve.boxes.clear()
-        for e in m.edges {
-            g.sieve.boxes.push(flat(
-                Point { x: least(e.a.x, e.b.x) - margin, y: least(e.a.y, e.b.y) - margin },
-                Point { x: most(e.a.x, e.b.x) + margin, y: most(e.a.y, e.b.y) + margin }))
+        g.sieve.boxes.reserve(m.len())
+        let few: Vec<u32> = []
+        for i in 0..m.len() {
+            g.sieve.boxes.push(reach_of(m[i]))
+            if m[i].fresh && few.len() < 48 { few.push(i.to_u32()) }
         }
-        let _ = sift(mut g.sieve, std.u64.MAX)
+        if few.len() < 48 { sift_few(mut g.sieve, few) } else { let _ = sift(mut g.sieve, std.u64.MAX) }
         let cuts: Vec<Cut> = []
         for pair in g.sieve.pairs {
             let i = pair.a.to_u64()
             let j = pair.b.to_u64()
+            let a = m[i]
+            let b = m[j]
             // What was not split since has already been looked at.
-            if !m.fresh[i] && !m.fresh[j] { continue }
-            let a = m.edges[i]
-            let b = m.edges[j]
-            let u = sub(a.b, a.a)
-            let v = sub(b.b, b.a)
-            let uu = near * dot(u, u)
-            let vv = near * dot(v, v)
-            let p = cross(u, sub(b.a, a.a))
-            let q = cross(u, sub(b.b, a.a))
-            if ((p > 0.0 && q > 0.0) || (p < 0.0 && q < 0.0)) && p * p > uu && q * q > uu { continue }
-            let r = cross(v, sub(a.a, b.a))
-            let t = cross(v, sub(a.b, b.a))
-            if ((r > 0.0 && t > 0.0) || (r < 0.0 && t < 0.0)) && r * r > vv && t * t > vv { continue }
-            let before = cuts.len()
-            if p * p <= uu { pass_by(mut cuts, a, i, b.a) }
-            if q * q <= uu { pass_by(mut cuts, a, i, b.b) }
-            if r * r <= vv { pass_by(mut cuts, b, j, a.a) }
-            if t * t <= vv { pass_by(mut cuts, b, j, a.b) }
-            if cuts.len() > before { continue }
-            if !((p > 0.0 && q < 0.0) || (p < 0.0 && q > 0.0)) || !((r > 0.0 && t < 0.0) || (r < 0.0 && t > 0.0)) { continue }
-            let k = r / (r - t)
-            let at = snapped(Point { x: a.a.x + u.x * k, y: a.a.y + u.y * k })
-            pass_by(mut cuts, a, i, at)
-            pass_by(mut cuts, b, j, at)
+            if !a.fresh && !b.fresh { continue }
+            compare_links(a, b, i, j, mut cuts)
         }
         if cuts.is_empty() { return }
-        let sorted = by_edge(cuts, m.edges.len())
-        let out = Mesh2 {}
-        let size = m.edges.len() + cuts.len()
-        out.edges.reserve(size)
-        out.weights.reserve(size)
-        out.fresh.reserve(size)
+        let sorted = by_edge(cuts, m.len())
+        let out = Vec.with_capacity<Link>(m.len() + cuts.len())
         let k: u64 = 0
-        for i in 0..m.edges.len() {
-            let a = m.edges[i].a
-            let split = k < sorted.len() && sorted[k].edge == i
+        for i in 0..m.len() {
+            let e = m[i]
+            e.fresh = k < sorted.len() && sorted[k].edge == i
             while k < sorted.len() && sorted[k].edge == i {
-                let b = sorted[k].point
-                if a != b {
-                    out.edges.push(Segment { a, b })
-                    out.weights.push(m.weights[i])
-                    out.fresh.push(true)
-                }
-                a = b
+                let b = Cell { x: sorted[k].point.x.to_i32(), y: sorted[k].point.y.to_i32() }
+                if e.a != b { out.push(Link { a: e.a, b, weight: e.weight }) }
+                e.a = b
                 k += 1
             }
-            if a != m.edges[i].b {
-                out.edges.push(Segment { a, b: m.edges[i].b })
-                out.weights.push(m.weights[i])
-                out.fresh.push(split)
-            }
+            if e.a != e.b { out.push(e) }
         }
         m = move out
     }
-    merge(mut m)
+    merge(mut m, mut g.heads)
+}
+
+// Half a step of the grid, squared: an edge is split at a corner that it
+// passes closer. More than that, and an edge across one cell would bend to
+// its corners again and again.
+priv const TOUCH: f64 = 0.25
+
+@inline
+priv fn compare_links(a: Link, b: Link, i: u64, j: u64, mut cuts: Vec<Cut>) {
+    let u = way(a.a, a.b)
+    let v = way(b.a, b.b)
+    let p = cross(u, way(a.a, b.a))
+    let q = cross(u, way(a.a, b.b))
+    let uu = TOUCH * dot(u, u)
+    if p * q > 0.0 && p * p > uu && q * q > uu { return }
+    let r = cross(v, way(b.a, a.a))
+    let t = cross(v, way(b.a, a.b))
+    let vv = TOUCH * dot(v, v)
+    if r * t > 0.0 && r * r > vv && t * t > vv { return }
+    let before = cuts.len()
+    if p * p <= uu { pass_by(mut cuts, a, i, b.a) }
+    if q * q <= uu { pass_by(mut cuts, a, i, b.b) }
+    if r * r <= vv { pass_by(mut cuts, b, j, a.a) }
+    if t * t <= vv { pass_by(mut cuts, b, j, a.b) }
+    if cuts.len() > before || !(p * q < 0.0) || !(r * t < 0.0) { return }
+    let k = r / (r - t)
+    let at = Cell { x: a.a.x + whole(u.x * k).to_i32(), y: a.a.y + whole(u.y * k).to_i32() }
+    pass_by(mut cuts, a, i, at)
+    pass_by(mut cuts, b, j, at)
 }
 
 // Splits an edge at a point that it passes, or would after rounding.
 @inline
-priv fn pass_by(mut cuts: Vec<Cut>, e: Segment, i: u64, p: Point) {
+priv fn pass_by(mut cuts: Vec<Cut>, e: Link, i: u64, p: Cell) {
     if p == e.a || p == e.b { return }
-    let u = sub(e.b, e.a)
-    let t = dot(u, sub(p, e.a))
-    if t > 0.0 && t < dot(u, u) { cuts.push(Cut { edge: i, along: t, point: p }) }
+    let u = way(e.a, e.b)
+    let t = dot(u, way(e.a, p))
+    if t > 0.0 && t < dot(u, u) { cuts.push(Cut { edge: i, along: t, point: Point { x: p.x.to_f64(), y: p.y.to_f64() } }) }
 }
 
 // The edges round each point in the order of their directions, from the left
@@ -189,7 +198,7 @@ priv struct Wheel {
 }
 
 @inline
-priv fn half_way(e: Segment, h: u32) -> Point { if h & 1 == 0 { sub(e.b, e.a) } else { sub(e.a, e.b) } }
+priv fn half_way(e: Link, h: u32) -> Point { if h & 1 == 0 { way(e.a, e.b) } else { way(e.b, e.a) } }
 
 // Whether direction u comes before v.
 @inline
@@ -199,15 +208,15 @@ priv fn turns_first(u: Point, v: Point) -> bool {
     if low_u != low_v { low_u } else { cross(u, v) > 0.0 }
 }
 
-priv fn wheel_of(m: Mesh2) -> Wheel {
-    let n = 2 * m.edges.len()
-    let table = table_for(n)
-    let mask = table.len() - 1
+priv fn wheel_of(m: [Link], mut table: Vec<u32>) -> Wheel {
+    let n = 2 * m.len()
+    let mask = clear_table(mut table, n)
     let point = Vec.with_capacity<u32>(n)
     let first = Vec.with_capacity<u64>(n)
-    let starts: Vec<u32> = [0]
+    let starts = Vec.with_capacity<u32>(n + 1)
+    starts.push(0)
     for h in 0..n {
-        let e = m.edges[h >> 1]
+        let e = m[h >> 1]
         let key = key_of(if h & 1 == 0 { e.a } else { e.b })
         let at = mix(key, 0) & mask
         while table[at] != LAST && first[table[at].to_u64()] != key { at = (at + 1) & mask }
@@ -227,10 +236,10 @@ priv fn wheel_of(m: Mesh2) -> Wheel {
         let from = starts[s].to_u64()
         let j = filled_to[s].to_u64()
         filled_to[s] += 1
-        let way = half_way(m.edges[h >> 1], h.to_u32())
+        let own = half_way(m[h >> 1], h.to_u32())
         while j > from {
             let g = halves[j - 1]
-            if !turns_first(way, half_way(m.edges[(g >> 1).to_u64()], g)) { break }
+            if !turns_first(own, half_way(m[(g >> 1).to_u64()], g)) { break }
             halves[j] = g
             j -= 1
         }
@@ -242,24 +251,24 @@ priv fn wheel_of(m: Mesh2) -> Wheel {
 // Edges that hang together. At its leftmost point a piece has nothing of its
 // own on the left: the number there is that of what the piece lies in.
 @derive(Copy)
-priv struct Piece { at: Point, key: u64, seen: i64, shift: i64 = 0 }
+priv struct Piece { at: Cell, key: u64 = std.u64.MAX, seen: i32 = 0, shift: i32 = 0 }
 
 // The winding number on the left of every edge. Round a point it changes by
 // the weight of each edge, so within a piece all follow from any one.
-priv fn wind(m: Mesh2) -> Vec<i64> {
-    let w = wheel_of(m)
-    let left = Vec.filled(m.edges.len(), 0i64)
-    let of = Vec.filled(m.edges.len(), LAST)
+priv fn wind(m: [Link], mut table: Vec<u32>) -> Vec<i32> {
+    let w = wheel_of(m, mut table)
+    let left = Vec.filled(m.len(), 0i32)
+    let of = Vec.filled(m.len(), LAST)
     let done = Vec.filled(w.starts.len(), false)
     let todo: Vec<u32> = []
     let pieces: Vec<Piece> = []
-    for i in 0..m.edges.len() {
+    for i in 0..m.len() {
         if of[i] != LAST { continue }
         let number = pieces.len().to_u32()
-        let piece = Piece { at: m.edges[i].a, key: std.u64.MAX, seen: 0 }
+        let piece = Piece { at: m[i].a }
         // Begin with 0 on the right of this edge. What it should be shows
         // when the whole piece is known.
-        left[i] = m.weights[i]
+        left[i] = m[i].weight
         of[i] = number
         todo.push((2 * i).to_u32())
         todo.push((2 * i + 1).to_u32())
@@ -274,23 +283,20 @@ priv fn wind(m: Mesh2) -> Vec<i64> {
             let first: u64 = 0
             while w.halves[begin + first] != h { first += 1 }
             let e = (h >> 1).to_u64()
-            let now = if h & 1 == 0 { left[e] - m.weights[e] } else { left[e] }
+            let now = if h & 1 == 0 { left[e] - m[e].weight } else { left[e] }
             for k in 0..size {
                 let place = if first + k < size { first + k } else { first + k - size }
                 let g = w.halves[begin + place]
                 let j = (g >> 1).to_u64()
+                let f = m[j]
                 if place == 0 {
-                    let p = if g & 1 == 0 { m.edges[j].a } else { m.edges[j].b }
+                    let p = if g & 1 == 0 { f.a } else { f.b }
                     let key = key_of(p)
-                    if key < piece.key {
-                        piece.key = key
-                        piece.at = p
-                        piece.seen = now
-                    }
+                    if key < piece.key { piece = Piece { at: p, key, seen: now } }
                 }
                 // On the right of this half is `now`, on its left what comes next.
-                let l = if g & 1 == 0 { now + m.weights[j] } else { now }
-                now = if g & 1 == 0 { l } else { l - m.weights[j] }
+                let l = if g & 1 == 0 { now + f.weight } else { now }
+                now = if g & 1 == 0 { l } else { l - f.weight }
                 if of[j] != LAST { continue }
                 of[j] = number
                 left[j] = l
@@ -308,44 +314,44 @@ priv fn wind(m: Mesh2) -> Vec<i64> {
 }
 
 // Counts for each piece what is on the left of its leftmost point.
-priv fn place_pieces(m: Mesh2, mut pieces: Vec<Piece>) {
+priv fn place_pieces(m: [Link], mut pieces: Vec<Piece>) {
     let order = Vec.with_capacity<u64>(pieces.len())
     for i in 0..pieces.len() { order.push(i) }
     order.sort_unstable_by { a, b => pieces[a].at.y.cmp(pieces[b].at.y) }
-    let heights = Vec.with_capacity<f64>(order.len())
+    let heights = Vec.with_capacity<i32>(order.len())
     for i in order { heights.push(pieces[i].at.y) }
-    for i in 0..m.edges.len() {
-        let e = m.edges[i]
-        let low = least(e.a.y, e.b.y)
-        let high = most(e.a.y, e.b.y)
+    for e in m {
+        let up = e.b.y > e.a.y
+        let low = if up { e.a } else { e.b }
+        let high = if up { e.b } else { e.a }
         // The first piece at `low` or above.
         let k: u64 = 0
         let end = heights.len()
         while k < end {
             let middle = (k + end) / 2
-            if heights[middle] < low { k = middle + 1 } else { end = middle }
+            if heights[middle] < low.y { k = middle + 1 } else { end = middle }
         }
-        while k < heights.len() && heights[k] < high {
-            let p = pieces[order[k]].at
-            let x = e.a.x + (e.b.x - e.a.x) * ((p.y - e.a.y) / (e.b.y - e.a.y))
+        while k < heights.len() && heights[k] < high.y {
             // The left side of an edge that goes up is the far one from here.
-            if x < p.x { pieces[order[k]].shift += if e.b.y > e.a.y { -m.weights[i] } else { m.weights[i] } }
+            if cross(way(low, high), way(low, pieces[order[k]].at)) < 0.0 {
+                pieces[order[k]].shift += if up { -e.weight } else { e.weight }
+            }
             k += 1
         }
     }
 }
 
-priv fn resolve(move edges: Vec<Segment>, rule: Fill, mut w: Bench) -> Contours fails { Invalid } {
-    let n = edges.len()
-    let m = Mesh2 { edges: move edges, weights: Vec.filled(n, 1i64), fresh: Vec.filled(n, true) }
+priv fn resolve(move m: Vec<Link>, rule: Fill, mut w: Bench) -> Contours fails { Invalid } {
     node(mut m, mut w.graph)
-    let left = wind(m)
-    let kept: Vec<Segment> = []
-    for i in 0..m.edges.len() {
-        let solid = filled(left[i], rule)
-        if solid == filled(left[i] - m.weights[i], rule) { continue }
-        let e = m.edges[i]
-        kept.push(if solid { e } else { Segment { a: e.b, b: e.a } })
+    let left = wind(m, mut w.graph.heads)
+    let kept = Vec.with_capacity<Segment>(m.len())
+    for i in 0..m.len() {
+        let e = m[i]
+        let solid = filled(left[i].to_i64(), rule)
+        if solid == filled((left[i] - e.weight).to_i64(), rule) { continue }
+        let a = uncell(e.a)
+        let b = uncell(e.b)
+        kept.push(if solid { Segment { a, b } } else { Segment { a: b, b: a } })
     }
     let out = Contours { tolerance: 0.001 }
     if stitch(kept, mut w.graph, mut w.path, mut out) != 0 {
@@ -385,7 +391,7 @@ priv fn real_rings(move c: Contours) -> Contours {
 }
 
 priv fn without(a: Contours, b: Contours, mut w: Bench) -> Contours fails { Invalid } {
-    let edges = Vec.with_capacity<Segment>(a.points.len() + b.points.len())
+    let edges = Vec.with_capacity<Link>(a.points.len() + b.points.len())
     if a.rings.is_empty() { return Contours {} }
     add_edges(a, false, mut edges)
     add_edges(b, true, mut edges)
@@ -394,14 +400,14 @@ priv fn without(a: Contours, b: Contours, mut w: Bench) -> Contours fails { Inva
 
 priv fn common(a: Contours, b: Contours, mut w: Bench) -> Contours fails { Invalid } {
     if a.rings.is_empty() || b.rings.is_empty() { return Contours {} }
-    let edges = Vec.with_capacity<Segment>(a.points.len() + b.points.len())
+    let edges = Vec.with_capacity<Link>(a.points.len() + b.points.len())
     add_edges(a, false, mut edges)
     add_edges(b, false, mut edges)
     resolve(move edges, .AtLeast(2), mut w)?
 }
 
 priv fn together(a: Contours, b: Contours, mut w: Bench) -> Contours fails { Invalid } {
-    let edges = Vec.with_capacity<Segment>(a.points.len() + b.points.len())
+    let edges = Vec.with_capacity<Link>(a.points.len() + b.points.len())
     add_edges(a, false, mut edges)
     add_edges(b, false, mut edges)
     resolve(move edges, .Positive, mut w)?
@@ -422,21 +428,24 @@ priv fn inset(c: Contours, by: f64, mut w: Bench) -> Contours {
 }
 
 priv fn outset(c: Contours, by: f64, mut w: Bench) -> Contours fails { Invalid } {
-    let edges: Vec<Segment> = []
+    let edges: Vec<Link> = []
+    // A place that was made narrower must not grow beyond what it was.
+    w.offset.limit = 1.5
     for i in 0..c.rings.len() {
         if c.rings[i].hole { continue }
         let _ = prepare(c, i, -by, mut w.offset)
         // `prepare` keeps material on the left, also of what turned over.
         let curves = w.offset.curves
         for ring in curves.rings {
-            let a = snapped(curves.points[ring.end - 1])
+            let a = cell(curves.points[ring.end - 1])
             for p in curves.points.view_of()[ring.begin..ring.end] {
-                let b = snapped(p)
-                if a != b { edges.push(Segment { a, b }) }
+                let b = cell(p)
+                if a != b { edges.push(Link { a, b }) }
                 a = b
             }
         }
     }
+    w.offset.limit = 4.0
     resolve(move edges, .Positive, mut w)?
 }
 
@@ -500,7 +509,7 @@ priv const ANCHOR: f64 = 3.0
 // sparse, `above` and `below` are the next ones. `line` is the width of a
 // line: what is thinner does not count. A place with nothing below reaches
 // a little over what is there, so that its lines have something to lie on.
-priv fn sort_places(inner: Contours, near: [Segment], count: u64, above: Contours, below: Contours, line: f64, small: f64, mut w: Bench)
+priv fn sort_places(inner: Contours, near: [Link], count: u64, above: Contours, below: Contours, line: f64, small: f64, mut w: Bench)
     -> Places fails { Invalid } {
     let half = 0.5 * line
     let out = Places {}
@@ -510,7 +519,7 @@ priv fn sort_places(inner: Contours, near: [Segment], count: u64, above: Contour
         let less = opened(inner, half, mut w)?
         out.sparse = large(move less, small)
     } else {
-        let edges = Vec.with_capacity<Segment>(near.len() + inner.points.len())
+        let edges = Vec.with_capacity<Link>(near.len() + inner.points.len())
         for e in near { edges.push(e) }
         add_edges(inner, false, mut edges)
         let covered = resolve(move edges, .AtLeast(count.to_i64() + 1), mut w)?

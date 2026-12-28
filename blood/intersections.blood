@@ -171,6 +171,25 @@ priv fn sift(mut s: Sieve, limit: u64) -> bool {
     s.pairs.len() <= limit
 }
 
+// Only the pairs that one of `few` is in. For a handful it is quicker to
+// look at all the others than to sort them.
+priv fn sift_few(mut s: Sieve, few: [u32]) {
+    s.pairs.clear()
+    if few.is_empty() { return }
+    pack(s.boxes, mut s.lanes)
+    for i in few {
+        let b = s.boxes[i.to_u64()]
+        for l in 0..s.lanes.len() {
+            let mask = hits(s.lanes[l], b)
+            while mask != 0 {
+                let j = (8 * l).to_u32() + mask.trailing_zeros()
+                mask = mask & (mask - 1)
+                if j != i { s.pairs.push(Pair { a: i, b: j }) }
+            }
+        }
+    }
+}
+
 // Does a closed curve meet itself? Adjacent edges are meant to share a vertex.
 priv fn crosses(p: [Point], mut sieve: Sieve) -> bool {
     let n = p.len()

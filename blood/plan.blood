@@ -128,7 +128,7 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
     }
     if room.rings.is_empty() { return out }
     relink(mut room)
-    let near: Vec<Segment> = []
+    let near: Vec<Link> = []
     let count = neighbours(stack, k, p.shell, mut near)
     let empty = Contours {}
     let small = if p.shell.infill > 0 { SMALL } else { 0.0 }
@@ -179,7 +179,7 @@ priv fn fill_place(c: Contours, f: u64, alone: bool, k: u64, p: Printer, cos: f6
 
 // The edges of all the different layers that have to cover a place, and how
 // many they are. NONE if one of them is missing.
-priv fn neighbours(stack: Stack, k: u64, s: Shell, mut out: Vec<Segment>) -> u64 {
+priv fn neighbours(stack: Stack, k: u64, s: Shell, mut out: Vec<Link>) -> u64 {
     if k < s.bottom || k + s.top >= stack.of.len() { return NONE }
     let count: u64 = 0
     // Equal shapes are always next to each other.
