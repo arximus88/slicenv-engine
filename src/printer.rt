@@ -248,6 +248,8 @@ pub struct Printer {
     /// Seconds that OrcaSlicer adds for the preparations of a Bambu Lab printer.
     levelling: f64,
     loading: f64,
+    /// Whether the printer knows arcs.
+    arcs: bool,
     /// Whether the printer is told how much is left.
     tell: bool,
     advance: String,
@@ -662,6 +664,7 @@ impl Printer {
             pace: pace_limits,
             levelling: c.or("machine_prepare_compensation_time", 0.0, 10000.0, 0.0)?,
             loading: c.or("machine_load_filament_time", 0.0, 10000.0, 0.0)?,
+            arcs: c.on("enable_arc_fitting") || c.first("enable_arc_fitting") == "enabled",
             tell: !c.on("disable_m73"),
             advance,
             start,
@@ -774,6 +777,57 @@ fn far(a: Point, b: Point) -> f64 {
 fn along(a: Point, b: Point, d: f64) -> Point {
     let t = d / far(a, b).max(1.0);
     (a.0 + ((b.0 - a.0) as f64 * t).round() as i64, a.1 + ((b.1 - a.1) as f64 * t).round() as i64)
+}
+
+/// How far an arc may be from the points and from the lines between them, in micrometres.
+const OFF: f64 = 12.0;
+
+/// How many pieces from the first point on are one arc, its centre, and whether it turns left. None if there
+/// are fewer than four.
+fn bend(p: &[Point]) -> Option<(usize, Point, bool)> {
+    let mut best = None;
+    let mut n = 4;
+    while n < p.len() && n <= 400 {
+        match circle(&p[..n + 1]) {
+            Some((c, left)) => best = Some((n, c, left)),
+            None => break,
+        }
+        n += 1;
+    }
+    best
+}
+
+/// The centre of the circle through the ends and the middle one of the points, if all are on it.
+fn circle(p: &[Point]) -> Option<(Point, bool)> {
+    let (a, b, c) = (p[0], p[p.len() / 2], p[p.len() - 1]);
+    let (bx, by) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+    let (cx, cy) = ((c.0 - a.0) as f64, (c.1 - a.1) as f64);
+    let twice = 2.0 * (bx * cy - by * cx);
+    if twice.abs() < 1.0 {
+        return None;
+    }
+    let (bb, cc) = (bx * bx + by * by, cx * cx + cy * cy);
+    let (x, y) = ((cy * bb - by * cc) / twice, (bx * cc - cx * bb) / twice);
+    let r = (x * x + y * y).sqrt();
+    // So big a circle is as good as straight, and a tiny one is only a corner.
+    if !(r > 200.0 && r < 1.0e6) {
+        return None;
+    }
+    let left = twice > 0.0;
+    let (ox, oy) = (a.0 as f64 + x, a.1 as f64 + y);
+    let mut whole = 0.0;
+    for i in 1..p.len() {
+        let (q, s) = (p[i - 1], p[i]);
+        let (qx, qy, sx, sy) = (q.0 as f64 - ox, q.1 as f64 - oy, s.0 as f64 - ox, s.1 as f64 - oy);
+        let turn = (qx * sy - qy * sx).atan2(qx * sx + qy * sy);
+        let (mx, my) = ((qx + sx) / 2.0, (qy + sy) / 2.0);
+        if (turn > 0.0) != left || ((sx * sx + sy * sy).sqrt() - r).abs() > OFF || r - (mx * mx + my * my).sqrt() > OFF {
+            return None;
+        }
+        whole += turn.abs();
+    }
+    // Beyond half a turn the ends say too little about the centre.
+    if whole > std::f64::consts::PI { None } else { Some(((ox.round() as i64, oy.round() as i64), left)) }
 }
 
 /// Filament in millimetres.
@@ -951,15 +1005,35 @@ impl<'a> Pen<'a> {
         self.accelerate(pace.push);
         let mut before = 0;
         let mut blown = false;
-        for i in 0..es.len() {
+        let mut i = 0;
+        while i < es.len() {
             let (speed, blow) = (paces[i].0.min(most), paces[i].1);
             if blow != blown {
                 blown = blow;
                 self.steps.push(Step::Fan(blow));
             }
-            let to = points[i + 1];
-            self.steps.push(Step::Move(format!("G1 {} E{}", self.xy(to), feed(es[i] - before)), far(points[i], to) / 1000.0, speed, true));
-            before = es[i];
+            let mut end = i + 1;
+            let mut arc = None;
+            if p.arcs {
+                let mut same = i + 1;
+                while same < es.len() && paces[same] == paces[i] {
+                    same += 1;
+                }
+                if let Some((n, center, left)) = bend(&points[i..same + 1]) {
+                    end = i + n;
+                    arc = Some((center, left));
+                }
+            }
+            let to = points[end];
+            let e = feed(es[end - 1] - before);
+            let long: f64 = (i..end).map(|k| far(points[k], points[k + 1])).sum();
+            let text = match arc {
+                Some((c, left)) => format!("{} {} I{} J{} E{}", if left { "G3" } else { "G2" }, self.xy(to), mm(c.0 - points[i].0), mm(c.1 - points[i].1), e),
+                None => format!("G1 {} E{}", self.xy(to), e),
+            };
+            self.steps.push(Step::Move(text, long / 1000.0, speed, true));
+            before = es[end - 1];
+            i = end;
         }
         if blown {
             self.steps.push(Step::Fan(false));
