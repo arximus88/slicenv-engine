@@ -78,7 +78,9 @@ To use a compiler of your own, set `RATTLE` to the `rattle` folder of an Open Ra
 
 ## The Blood version
 
-[`blood`](blood) is a second engine with the same command line and `protocol 1`, written in [Blood](https://github.com/anomalyco/blood). It has no proofs. It is faster on all but tiny models, cuts at the true middle of odd layer heights, merges touching and overlapping parts, and offsets walls that split or vanish. Its G-code is larger, because it keeps finer detail.
+[`blood`](blood) is a second engine with the same command line and `protocol 1`, written in [Blood](https://github.com/anomalyco/blood). It has no proofs. It is faster on all but a few, mostly tiny, models, cuts at the true middle of odd layer heights, merges touching and overlapping parts, and offsets walls that split or vanish. Its G-code is larger, because it keeps finer detail.
+
+It can also draw more than the outer wall: `--walls N` adds inner walls, and `--top N` and `--bottom N` add solid layers. Without them the output is the outer wall only, as in the Rattle version, which does not know these options.
 
 ```sh
 ./blood/build.sh           # downloads Blood 0.0.25, tests and builds build/slicenv-engine-blood

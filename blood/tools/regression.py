@@ -120,7 +120,8 @@ def test_invalid_options():
         m.write_bytes(box_stl(10.0))
         bad = ([], ["--version", "extra"], ["slice", m, o], ["preview", m], ["preview", m, o, "--layer", 200, "extra"],
                *(["preview", m, o, f, v] for f, v in (("--first-layer", 0), ("--first-layer", 10001), ("--layer", 10001),
-                 ("--width", 0), ("--width", 10001), ("--layer", -5), ("--layer", "200.5"), ("--layer", 2**64))))
+                 ("--width", 0), ("--width", 10001), ("--layer", -5), ("--layer", "200.5"), ("--layer", 2**64), ("--walls", 0), ("--walls", 101),
+                 ("--top", -1), ("--bottom", 101))))
         for args in bad:
             r = call(*args)
             assert r.returncode == 2 and r.stderr and not r.stdout and not o.exists(), (args, r.returncode)
@@ -137,6 +138,73 @@ def test_multithread_determinism():
     for _ in range(2):
         r4, b4, _ = run(data, env={"BLOOD_THREADS": "4"})
         assert r4.returncode == 0 and r4.stdout == r1.stdout and b4 == b1, "output differs across thread counts"
+
+
+def features(raw):
+    """Per layer, {feature: [paths of (x, y)]}."""
+    out, name = [], None
+    for line in raw.decode().splitlines():
+        if line == "; CHANGE_LAYER":
+            out.append({})
+        elif line.startswith("; FEATURE: "):
+            name = line[11:]
+        elif line.startswith(("G0 X", "G1 X")):
+            x, y = (float(w[1:]) for w in line.split()[1:3])
+            paths = out[-1].setdefault(name, [])
+            if line.startswith("G0"):
+                paths.append([])
+            paths[-1].append((x, y))
+    return out
+
+
+def length(paths):
+    return sum(math.dist(a, b) for p in paths for a, b in zip(p, p[1:]))
+
+
+SHELL = ("--walls", 3, "--top", 4, "--bottom", 3)
+SOLID = ("Bottom surface", "Internal solid infill", "Top surface")
+
+
+def test_inner_walls_and_solid_layers():
+    # A 10 mm wide plinth 2 mm high under a 4 mm wide tower.
+    cases = [shell(rect(0, 0, 10, 10))], [shell(rect(3, 3, 4, 4))]
+    low, high = (bytearray(stl(Case("", h, c, 200, 200, 420))) for h, c in zip((2.0, 4.0), cases))
+    data = bytes(80) + struct.pack("<I", (len(low) + len(high) - 168) // 50) + bytes(low[84:] + high[84:])
+    r, raw, _ = run(data, *SHELL)
+    assert r.returncode == 0 and json.loads(r.stdout)["loops"] == 20, (r.stdout, r.stderr)
+    got = features(raw)
+    room = 10 - 6 * 0.42
+    for k, layer in enumerate(got):
+        side = 10 if k < 10 else 4
+        # Inner walls are 1.5 and 2.5 lines in, less a hundredth of a line.
+        want = sum(4 * (side - 2 * 0.42 * (n + 0.49)) for n in (1, 2))
+        assert abs(length(layer["Inner wall"]) - want) < 1e-4, k
+        kinds = {f for f in SOLID if f in layer}
+        expect = ({"Bottom surface"} if k == 0 else {"Internal solid infill"} if k in (1, 2, 6, 7, 8, 16, 17, 18)
+                  else {"Top surface"} if k in (9, 19) else set())
+        assert kinds == expect, (k, kinds)
+        for paths in (layer[f] for f in kinds):
+            assert all(-1e-5 + 1.26 <= c <= 10 - 1.26 + 1e-5 for p in paths for q in p for c in q), k
+    assert abs(length(got[0]["Bottom surface"]) * 0.42 - room ** 2) < 1.5
+    # The top of the plinth goes around the tower, never under it.
+    assert abs(length(got[9]["Top surface"]) * 0.42 - (room ** 2 - 16)) < 1.5
+    assert not any(3.01 < (a[0] + b[0]) / 2 < 6.99 and 3.01 < (a[1] + b[1]) / 2 < 6.99
+                   for a, b in got[9]["Top surface"])
+    plain = run(data)[1]
+    assert [l["Outer wall"] for l in features(plain)] == [l["Outer wall"] for l in got]
+    assert b"Inner wall" not in plain and b"Top surface" not in plain
+
+
+def test_middle_line_of_an_exact_fit():
+    r, raw, _ = run(stl(Case("", 1.0, [shell(rect(0, 0, 30, 1.26))], 200, 200, 420)), "--walls", 2)
+    assert r.returncode == 0 and all(length(l["Inner wall"]) > 55 for l in features(raw))
+
+
+def test_solid_layers_do_not_depend_on_threads():
+    ring = lambda n, r: [(r * math.cos(math.tau * i / n), r * math.sin(math.tau * i / n)) for i in range(n)]
+    data = stl(Case("", 60.0, [shell(ring(48, 20), ring(48, 12))], 200, 200, 420))
+    one, many = (run(data, *SHELL, env={"BLOOD_THREADS": n})[1] for n in ("1", "8"))
+    assert one and one == many
 
 
 failed = 0

@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace slicenv
+
+// A layer cut by a family of parallel lines, one line width apart and at
+// the same places on every layer. Each line keeps its sorted crossings
+// with the outline: material lies between crossings 0-1, 2-3 and so on.
+// Subtracting a neighbouring layer is then exact and one-dimensional.
+priv struct Hatch {
+    first: i64 = 0
+    starts: Vec<u64> = []
+    at: Vec<f64> = []
+}
+
+priv const HALF_ROOT: f64 = 0.7071067811865476
+
+// Even layers run at 45 degrees and odd ones at 135.
+@inline
+priv fn turned(p: Point, odd: bool) -> Point {
+    let s = HALF_ROOT
+    if odd { Point { x: (p.x - p.y) * s, y: (p.x + p.y) * s } }
+    else { Point { x: (p.x + p.y) * s, y: (p.y - p.x) * s } }
+}
+
+@inline
+priv fn unturned(p: Point, odd: bool) -> Point {
+    let s = HALF_ROOT
+    if odd { Point { x: (p.x + p.y) * s, y: (p.y - p.x) * s } }
+    else { Point { x: (p.x - p.y) * s, y: (p.x + p.y) * s } }
+}
+
+// The first line at or above y. An edge owns the lines in [low, high),
+// so a line through a vertex is crossed once and the count stays even.
+@inline
+priv fn line_from(y: f64, width: f64) -> i64 { (y / width - 0.5).ceil().to_i64() }
+
+@inline
+priv fn line_at(i: i64, width: f64) -> f64 { (i.to_f64() + 0.5) * width }
+
+priv fn hatch(c: Contours, width: f64, odd: bool) -> Hatch {
+    let out = Hatch {}
+    if c.rings.is_empty() { return out }
+    let low = std.f64.INFINITY
+    let high = -std.f64.INFINITY
+    let pts = Vec.with_capacity<Point>(c.points.len())
+    for p in c.points {
+        let q = turned(p, odd)
+        low = low.min(q.y)
+        high = high.max(q.y)
+        pts.push(q)
+    }
+    out.first = line_from(low, width)
+    let lines = (line_from(high, width) - out.first).to_u64()
+    out.starts = Vec.filled(lines + 1, 0u64)
+    for ring in c.rings {
+        let a = pts[ring.end - 1]
+        for b in pts.view_of()[ring.begin..ring.end] {
+            let from = (line_from(a.y.min(b.y), width) - out.first).to_u64()
+            let to = (line_from(a.y.max(b.y), width) - out.first).to_u64()
+            for i in from..to { out.starts[i] += 1 }
+            a = b
+        }
+    }
+    let sum: u64 = 0
+    for start in mut out.starts {
+        sum += start
+        start = sum
+    }
+    out.at = Vec.filled(sum, 0.0f64)
+    for ring in c.rings {
+        let a = pts[ring.end - 1]
+        for b in pts.view_of()[ring.begin..ring.end] {
+            let lo = if a.y < b.y { a } else { b }
+            let hi = if a.y < b.y { b } else { a }
+            let from = line_from(lo.y, width)
+            let to = line_from(hi.y, width)
+            for i in from..to {
+                let t = (line_at(i, width) - lo.y) / (hi.y - lo.y)
+                let k = (i - out.first).to_u64()
+                out.starts[k] -= 1
+                out.at[out.starts[k]] = lo.x + (hi.x - lo.x) * t
+            }
+            a = b
+        }
+    }
+    for k in 0..lines {
+        // Lines rarely have more than a few crossings.
+        for i in (out.starts[k] + 1)..out.starts[k + 1] {
+            let x = out.at[i]
+            let j = i
+            while j > out.starts[k] && out.at[j - 1] > x {
+                out.at[j] = out.at[j - 1]
+                j -= 1
+            }
+            out.at[j] = x
+        }
+    }
+    out
+}
+
+priv fn line_of(h: Hatch, i: i64, mut out: Vec<f64>) {
+    out.clear()
+    if i < h.first || h.starts.is_empty() { return }
+    let k = (i - h.first).to_u64()
+    if k + 1 >= h.starts.len() { return }
+    for x in h.at.view_of()[h.starts[k]..h.starts[k + 1]] { out.push(x) }
+}
+
+// The outline of a whole layer, cut in both directions.
+priv struct Section {
+    contours: Contours
+    even: Hatch
+    odd: Hatch
+    open: u64
+}
+
+@inline
+priv fn cover_of(s: Section, odd: bool, i: i64, mut out: Vec<f64>) {
+    if odd { line_of(s.odd, i, mut out) } else { line_of(s.even, i, mut out) }
+}
+
+// a AND b, or a AND NOT b. Both alternate between entering and leaving.
+priv fn combine(a: [f64], b: [f64], without: bool, mut out: Vec<f64>) {
+    out.clear()
+    let i: u64 = 0
+    let j: u64 = 0
+    let on = false
+    while i < a.len() {
+        let x = if j < b.len() { a[i].min(b[j]) } else { a[i] }
+        while i < a.len() && a[i] == x { i += 1 }
+        while j < b.len() && b[j] == x { j += 1 }
+        let now = i & 1 == 1 && (j & 1 == 1) != without
+        if now != on {
+            out.push(x)
+            on = now
+        }
+    }
+}
+
+priv fn drop_short(mut spans: Vec<f64>, least: f64) {
+    let n: u64 = 0
+    for i in 0..(spans.len() / 2) {
+        let a = spans[2 * i]
+        let b = spans[2 * i + 1]
+        if b - a < least { continue }
+        spans[n] = a
+        spans[n + 1] = b
+        n += 2
+    }
+    spans.truncate(n)
+}
+
+// Make short leftovers solid, but only next to a solid part. A short
+// span from wall to wall is just a line across a corner.
+priv fn fill_gaps(mut inside: Vec<f64>, line: [f64], least: f64) {
+    let n: u64 = 0
+    let k: u64 = 0
+    for i in 0..(inside.len() / 2) {
+        let a = inside[2 * i]
+        let b = inside[2 * i + 1]
+        while line[k + 1] < b { k += 2 }
+        if b - a < least && (a != line[k] || b != line[k + 1]) { continue }
+        inside[n] = a
+        inside[n + 1] = b
+        n += 2
+    }
+    inside.truncate(n)
+}
+
+priv struct Fills {
+    line: Vec<f64> = []
+    other: Vec<f64> = []
+    kept: Vec<f64> = []
+    inside: Vec<f64> = []
+    top: Vec<f64> = []
+    bottom: Vec<f64> = []
+    solid: Vec<f64> = []
+    // Finished lines: index, from and to, by kind.
+    tops: Vec<Stroke> = []
+    bottoms: Vec<Stroke> = []
+    solids: Vec<Stroke> = []
+}
+
+@derive(Copy)
+priv struct Stroke { line: i64, from: f64, to: f64 }
+
+priv fn collect(spans: [f64], line: i64, mut out: Vec<Stroke>) {
+    for i in 0..(spans.len() / 2) { out.push(Stroke { line, from: spans[2 * i], to: spans[2 * i + 1] }) }
+}
+
+// Solid wherever any of the nearest layers above or below is missing.
+// `area` is the space within the walls of layer k; `sections` are whole
+// layers, the first of them number `base`.
+priv fn solid_fill(area: Hatch, sections: [Section], base: u64, k: u64, layers: u64, s: Settings, mut f: Fills) {
+    f.tops.clear()
+    f.bottoms.clear()
+    f.solids.clear()
+    if area.starts.is_empty() { return }
+    let odd = k & 1 == 1
+    let width = s.width.to_f64() / 1000.0
+    let above = s.top > 0 && k + s.top >= layers
+    let below = s.bottom > k
+    for n in 0..(area.starts.len() - 1) {
+        let i = area.first + n.to_i64()
+        line_of(area, i, mut f.line)
+        if f.line.is_empty() { continue }
+        f.top.clear()
+        f.bottom.clear()
+        // What every neighbour covers needs no solid layer.
+        f.inside.clear()
+        if !above && !below { f.inside.append_copy(f.line) }
+        if s.top > 0 {
+            if k + 1 == layers { f.other.clear() }
+            else { cover_of(sections[k + 1 - base], odd, i, mut f.other) }
+            combine(f.line, f.other, true, mut f.top)
+            drop_short(mut f.top, width)
+        }
+        if s.bottom > 0 {
+            if k == 0 { f.other.clear() }
+            else { cover_of(sections[k - 1 - base], odd, i, mut f.other) }
+            combine(f.line, f.other, true, mut f.kept)
+            combine(f.kept, f.top, true, mut f.bottom)
+            drop_short(mut f.bottom, width)
+        }
+        let from = if s.bottom < k { k - s.bottom } else { 0 }
+        for j in from..std.num.min(k + s.top + 1, layers) {
+            if f.inside.is_empty() { break }
+            if j == k { continue }
+            cover_of(sections[j - base], odd, i, mut f.other)
+            combine(f.inside, f.other, false, mut f.kept)
+            std.mem.swap(mut f.inside, mut f.kept)
+        }
+        fill_gaps(mut f.inside, f.line, 2.0 * width)
+        combine(f.line, f.inside, true, mut f.kept)
+        combine(f.kept, f.top, true, mut f.other)
+        combine(f.other, f.bottom, true, mut f.solid)
+        drop_short(mut f.solid, width)
+        collect(f.top, i, mut f.tops)
+        collect(f.bottom, i, mut f.bottoms)
+        collect(f.solid, i, mut f.solids)
+    }
+}
+
+priv fn emit_strokes(mut buf: std.bytes.Bytes, name: str, strokes: [Stroke], odd: bool, s: Settings, height: u64)
+    fails { Invalid } {
+    if strokes.is_empty() { return }
+    emit_feature(mut buf, name)
+    let width = s.width.to_f64() / 1000.0
+    for stroke in strokes {
+        let y = line_at(stroke.line, width)
+        let a = rounded(unturned(Point { x: stroke.from, y }, odd))
+        let b = rounded(unturned(Point { x: stroke.to, y }, odd))
+        // Go back and forth, as a printer would.
+        let ends: [XY; 2] = if stroke.line & 1 == 0 { [a, b] } else { [b, a] }
+        emit_path(mut buf, ends, false, s.width, height)?
+    }
+}

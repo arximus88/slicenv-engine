@@ -82,3 +82,25 @@ priv fn crosses(p: [Point], mut blocks: Vec<Block>) -> bool {
     }
     false
 }
+
+// Bounding boxes over runs of consecutive edges, halved down to eight.
+// Nodes are in depth-first order: `skip` jumps over a whole subtree.
+@derive(Copy)
+priv struct Node { bounds: Bounds, begin: u64, end: u64, skip: u64 }
+
+priv fn grow(mut nodes: Vec<Node>, boxes: [Bounds], begin: u64, end: u64) -> Bounds {
+    let at = nodes.len()
+    let bounds = boxes[begin]
+    nodes.push(Node { bounds, begin, end, skip: at + 1 })
+    if end - begin <= 8 {
+        for i in (begin + 1)..end { bounds = extend(extend(bounds, boxes[i].lo), boxes[i].hi) }
+    } else {
+        let half = begin + (end - begin) / 2
+        bounds = grow(mut nodes, boxes, begin, half)
+        let rest = grow(mut nodes, boxes, half, end)
+        bounds = extend(extend(bounds, rest.lo), rest.hi)
+    }
+    nodes[at].bounds = bounds
+    nodes[at].skip = nodes.len()
+    bounds
+}

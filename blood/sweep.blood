@@ -50,60 +50,177 @@ priv fn emit_ring(mut result: Rendered, curves: Contours, ring: Ring, mut pts: V
     let reverse = (ring.area2 < 0.0) != ring.hole
     snap(curves.points.view_of()[ring.begin..ring.end], reverse, mut pts)
     if pts.len() < 3 { return }
-    emit_wall(mut result.bytes, pts, width, height)?
+    emit_path(mut result.bytes, pts, true, width, height)?
     result.loops += 1
 }
 
 priv fn emit_curves(mut result: Rendered, curves: Contours, mut pts: Vec<XY>, width: u64, height: u64)
     -> bool fails { Invalid } {
-    let before_count = result.loops
+    let before_size = result.bytes.len()
     for ring in curves.rings {
         emit_ring(mut result, curves, ring, mut pts, width, height)?
     }
-    result.loops != before_count
+    result.bytes.len() != before_size
+}
+
+// Scratch space, reused by all the layers of a batch.
+priv struct Bench {
+    edges: Vec<Segment> = []
+    graph: Graph = Graph {}
+    path: Vec<Point> = []
+    offset: Offset = Offset {}
+    wall: Vec<XY> = []
+    // The space inside the innermost wall, for the solid fill.
+    room: Contours = Contours {}
+    fills: Fills = Fills {}
+}
+
+// The outline of the whole layer. Returns the number of open chains.
+priv fn outline(data: [u8], ids: [u32], z: i64, mut w: Bench, mut contours: Contours) -> u64 {
+    section(data, ids, z, mut w.edges)
+    // A merged outline of the layer before leaves its finer tolerance behind.
+    contours.tolerance = 0.001
+    let open = stitch(w.edges, mut w.graph, mut w.path, mut contours)
+    if open != 0 && repair(mut w.edges, w.graph) {
+        open = stitch(w.edges, mut w.graph, mut w.path, mut contours)
+    }
+    if open == 0 { unite(w.edges, mut w.graph, mut w.path, mut contours) }
+    open
+}
+
+priv fn append_curves(mut to: Contours, from: Contours) {
+    let shift = to.points.len()
+    to.points.append_copy(from.points)
+    for ring in from.rings {
+        to.rings.push(Ring { begin: ring.begin + shift, end: ring.end + shift, lo: ring.lo, hi: ring.hi, area2: ring.area2, hole: ring.hole })
+    }
+}
+
+// Every wall is offset from the outline itself, so errors do not add up.
+// `Nothing` remains once the island is too narrow for this distance.
+priv enum Curves { Nothing, Plain, Clipped { curves: Contours } }
+
+priv fn offset_island(contours: Contours, i: u64, radius: f64, mut w: Bench) -> Curves {
+    let ring = contours.rings[i]
+    if ring.hi.x - ring.lo.x <= 2.0 * radius || ring.hi.y - ring.lo.y <= 2.0 * radius { return .Nothing }
+    if prepare(contours, i, radius, mut w.offset) { return .Plain }
+    match clip(w.offset.curves, mut w.graph, mut w.path) {
+        .Some(curves) => .Clipped { curves: move curves },
+        .None => .Nothing,
+    }
+}
+
+priv fn draw_walls(mut result: Rendered, contours: Contours, s: Settings, height: u64, mut w: Bench) fails { Invalid } {
+    let width = s.width.to_f64() / 1000.0
+    for i in 0..contours.rings.len() {
+        if contours.rings[i].hole { continue }
+        let drawn = match offset_island(contours, i, 0.5 * width, mut w) {
+            .Nothing => false,
+            .Plain => emit_curves(mut result, w.offset.curves, mut w.wall, s.width, height)?,
+            .Clipped { curves } => emit_curves(mut result, curves, mut w.wall, s.width, height)?,
+        }
+        if drawn { continue }
+        // Even if no centreline fits, keep the entire thin detail.
+        let j = i
+        while j != NONE {
+            emit_ring(mut result, contours, contours.rings[j], mut w.wall, s.width, height)?
+            j = contours.rings[j].link
+        }
+    }
+    // Only outer walls are reported.
+    let loops = result.loops
+    let named = false
+    for n in 1..s.walls {
+        // A part exactly three lines thick must keep its middle one.
+        let radius = (n.to_f64() + 0.49) * width
+        for i in 0..contours.rings.len() {
+            if contours.rings[i].hole { continue }
+            let found = offset_island(contours, i, radius, mut w)
+            if found is .Nothing { continue }
+            if !named { emit_feature(mut result.bytes, "Inner wall") }
+            named = true
+            let _ = match found {
+                .Nothing => false,
+                .Plain => emit_curves(mut result, w.offset.curves, mut w.wall, s.width, height)?,
+                .Clipped { curves } => emit_curves(mut result, curves, mut w.wall, s.width, height)?,
+            }
+        }
+    }
+    result.loops = loops
+}
+
+priv fn begin_layer(mut result: Rendered, s: Settings, k: u64) -> u64 {
+    let height = if k == 0 { s.first } else { s.step }
+    emit_layer(mut result.bytes, s.first + k * s.step, height, s.width)
+    height
+}
+
+priv fn count_open(mut result: Rendered, open: u64) {
+    result.open_chains += open
+    if open != 0 { result.open_layers += 1 }
 }
 
 priv fn render(data: [u8], g: Grid, s: Settings, batch: Batch) -> Rendered fails { Invalid } {
     let result = Rendered { bytes: std.bytes.Bytes.with_capacity(65536) }
-    let edges: Vec<Segment> = []
-    let graph = Graph {}
-    let path: Vec<Point> = []
+    let w = Bench {}
     let contours = Contours {}
-    let offset = Offset {}
-    let wall_points: Vec<XY> = []
     let start: u64 = 0
     for j in 0..batch.ends.len() {
         let k = batch.first + j
-        let height = if k == 0 { s.first } else { s.step }
         let end = batch.ends[j]
-        section(data, batch.ids.view_of()[start..end], plane(g, k), mut edges)
+        count_open(mut result, outline(data, batch.ids.view_of()[start..end], plane(g, k), mut w, mut contours))
         start = end
-        let open = stitch(edges, mut graph, mut path, mut contours)
-        if open != 0 && repair(mut edges, graph) {
-            open = stitch(edges, mut graph, mut path, mut contours)
-        }
-        result.open_chains += open
-        if open != 0 { result.open_layers += 1 }
-        else { unite(edges, mut graph, mut path, mut contours) }
-        emit_layer(mut result.bytes, s.first + k * s.step, height, s.width)
-        let radius = s.width.to_f64() / 2000.0
-        for i in 0..contours.rings.len() {
-            let ring = contours.rings[i]
-            if ring.hole { continue }
-            if ring.hi.x - ring.lo.x > 2.0 * radius && ring.hi.y - ring.lo.y > 2.0 * radius {
-                if prepare(contours, i, radius, mut offset) {
-                    if emit_curves(mut result, offset.curves, mut wall_points, s.width, height)? { continue }
-                } else if clip(offset.curves, mut graph, mut path) is .Some(clipped) {
-                    if emit_curves(mut result, clipped, mut wall_points, s.width, height)? { continue }
-                }
+        let height = begin_layer(mut result, s, k)
+        draw_walls(mut result, contours, s, height, mut w)?
+    }
+    result
+}
+
+// With solid layers a layer depends on its neighbours, in other batches
+// too. First find all the outlines, then draw those whose neighbours are
+// known, and keep only the few that the next group will look back at.
+priv fn cut_batch(data: [u8], g: Grid, s: Settings, batch: Batch) -> Vec<Section> {
+    let out = Vec.with_capacity<Section>(batch.ends.len())
+    let w = Bench {}
+    let width = s.width.to_f64() / 1000.0
+    let start: u64 = 0
+    for j in 0..batch.ends.len() {
+        let end = batch.ends[j]
+        let contours = Contours {}
+        let open = outline(data, batch.ids.view_of()[start..end], plane(g, batch.first + j), mut w, mut contours)
+        start = end
+        let even = hatch(contours, width, false)
+        let odd = hatch(contours, width, true)
+        out.push(Section { contours: move contours, even: move even, odd: move odd, open })
+    }
+    out
+}
+
+priv fn draw_filled(sections: [Section], base: u64, r: Run, layers: u64, s: Settings) -> Rendered fails { Invalid } {
+    let result = Rendered { bytes: std.bytes.Bytes.with_capacity(65536) }
+    let w = Bench {}
+    let width = s.width.to_f64() / 1000.0
+    for k in r.begin..r.end {
+        let here = sections[k - base]
+        count_open(mut result, here.open)
+        let height = begin_layer(mut result, s, k)
+        draw_walls(mut result, here.contours, s, height, mut w)?
+        w.room.points.clear()
+        w.room.rings.clear()
+        for i in 0..here.contours.rings.len() {
+            if here.contours.rings[i].hole { continue }
+            match offset_island(here.contours, i, s.walls.to_f64() * width, mut w) {
+                .Nothing => {},
+                .Plain => append_curves(mut w.room, w.offset.curves),
+                .Clipped { curves } => append_curves(mut w.room, curves),
             }
-            // Even if no centreline fits, keep the entire thin detail.
-            let j = i
-            while j != NONE {
-                emit_ring(mut result, contours, contours.rings[j], mut wall_points, s.width, height)?
-                j = contours.rings[j].link
-            }
         }
+        let odd = k & 1 == 1
+        let area = hatch(w.room, width, odd)
+        solid_fill(area, sections, base, k, layers, s, mut w.fills)
+        emit_strokes(mut result.bytes, "Internal solid infill", w.fills.solids, odd, s, height)?
+        emit_strokes(mut result.bytes, "Bottom surface", w.fills.bottoms, odd, s, height)?
+        emit_strokes(mut result.bytes, "Top surface", w.fills.tops, odd, s, height)?
     }
     result
 }
@@ -125,6 +242,9 @@ priv fn generate(data: [u8], mesh: Mesh, s: Settings, file: std.sys.AtomicFile) 
     let active: Vec<Active> = []
     let batches: Vec<Batch> = []
     let target = std.num.clamp((mesh.hits + 63) / 64, 2048, 16384)
+    let sections: Vec<Section> = []
+    let base: u64 = 0
+    let done: u64 = 0
     let k: u64 = 0
     while k < report.layers {
         // Bound queued work even for tall models. A single very dense
@@ -138,7 +258,34 @@ priv fn generate(data: [u8], mesh: Mesh, s: Settings, file: std.sys.AtomicFile) 
             hits += batch.ids.len()
             batches.push(move batch)
         }
-        if batches.len() == 1 {
+        if s.top + s.bottom > 0 {
+            let groups = std.tasks.par_map_dynamic(batches, 1, { batch => cut_batch(data, mesh.grid, s, batch) })
+            for group in move groups { sections.append_move(move group) }
+            let ready = if k == report.layers { k } else if k > s.top { std.num.max(k - s.top, done) } else { done }
+            let runs: Vec<Run> = []
+            while done < ready {
+                let end = std.num.min(done + 4, ready)
+                runs.push(Run { begin: done, end })
+                done = end
+            }
+            let layers = report.layers
+            let parts = std.tasks.par_map_dynamic(runs, 1, { r => try draw_filled(sections, base, r, layers, s) })
+            for part in move parts {
+                let result = part?
+                write_batch(file, result, mut report)?
+            }
+            let past = if done > s.bottom { done - s.bottom } else { 0 }
+            if past > base {
+                let kept: Vec<Section> = []
+                let n = base
+                for one in move sections {
+                    if n >= past { kept.push(move one) }
+                    n += 1
+                }
+                sections = move kept
+                base = past
+            }
+        } else if batches.len() == 1 {
             write_batch(file, render(data, mesh.grid, s, batches[0])?, mut report)?
         } else {
             let parts = std.tasks.par_map_dynamic(batches, 1) { batch => try render(data, mesh.grid, s, batch) }
