@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 """Runs the built engine on small models and reads its G-code back: `tools/test.py [ENGINE [PART/PARTS]]`,
 for example `1/4` for the first of four parts to run at the same time."""
-import json, math, re, struct, subprocess, sys, tempfile
+import json
+import os, math, re, struct, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -662,6 +663,27 @@ def test_corner_at_the_very_edge():
         assert r.returncode == 0 and got, (points, r.stderr)
         xs = [p[0] for l in got for ps in l.walls.values() for q in ps for p in q]
         assert min(p[0] for p in points) - 0.01 < min(xs) and max(xs) < max(p[0] for p in points) + 0.01
+
+
+def test_threads_do_not_change_anything():
+    if not hasattr(os, "sched_setaffinity"):
+        return
+    # Over two batches of layers, with a different shape on each.
+    ring = lambda r: [(128 + r * math.cos(i / 20 * math.pi), 128 + r * math.sin(i / 20 * math.pi)) for i in range(40)]
+    cone = [t for low, high in [(ring(6), ring(24))] for i in range(40) for j in [(i + 1) % 40]
+            for t in (((*low[i], 0), (*low[j], 0), (*high[j], 60)), ((*low[i], 0), (*high[j], 60), (*high[i], 60)))]
+    cores = os.sched_getaffinity(0)
+    got = []
+    for some in (cores, {min(cores)}):
+        os.sched_setaffinity(0, some)
+        try:
+            r, text = sliced(stl(cone), **SUPPORT)
+            shown, layers = run(stl(cone), "--walls", "2", "--infill", "20")
+        finally:
+            os.sched_setaffinity(0, cores)
+        assert r.returncode == 0 and shown.returncode == 0, r
+        got.append((text, r.stdout, shown.stdout, [l.walls for l in layers]))
+    assert got[0] == got[1]
 
 
 def test_version():

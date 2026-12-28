@@ -5,6 +5,7 @@
 
 use crate::contours::{self, Part};
 use crate::infill::{self, Path};
+use crate::threads;
 use crate::tree::{self, Growth};
 
 /// Lengths are in micrometres, and gaps above and below in layers.
@@ -78,27 +79,32 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
     // What has to be held, at the layer that does it.
     let mut held: Vec<Vec<Part>> = (0..n).map(|_| Vec::new()).collect();
     let mut lowest = Vec::new();
-    for k in need.above + 1..n {
-        if of[k] == of[k - 1] {
-            continue;
-        }
+    let over = |k: usize| -> Option<Vec<Part>> {
         let steady = contours::outset(&shapes[of[k - 1]], need.reach)?;
         // Less than 0.02 mm is only rounding.
         let over = contours::opened(&contours::without(&shapes[of[k]], &steady)?, 10.0)?;
-        if !over.is_empty() {
-            held[k - 1 - need.above] = under(&over, &shapes[of[k]], &contours::outset(&shapes[of[k - 1]], need.beside)?, need.line)?;
+        if over.is_empty() {
+            return Some(over);
         }
+        under(&over, &shapes[of[k]], &contours::outset(&shapes[of[k - 1]], need.beside)?, need.line)
+    };
+    let new: Vec<usize> = (need.above + 1..n).filter(|&k| of[k] != of[k - 1]).collect();
+    for (&k, parts) in new.iter().zip(threads::all(new.len(), |i| over(new[i]))) {
+        held[k - 1 - need.above] = parts?;
     }
     // With branches, what they hold gets a roof, and only the rest goes down upright.
     let mut roofs: Vec<Vec<Part>> = vec![Vec::new(); n];
     let mut branches: Vec<Vec<Part>> = vec![Vec::new(); n];
     if let Some(growth) = &need.tree {
-        for k in 0..n {
-            if !held[k].is_empty() {
-                let parts = contours::covered(&contours::joined(&held[k])?, &[plate.as_slice()])?;
-                let parts = contours::without(&parts, closed)?;
-                held[k] = clean(&contours::without(&parts, &contours::outset(&shapes[of[k]], need.beside)?)?, need.line, least)?;
-            }
+        let roof = |k: usize| -> Option<Vec<Part>> {
+            let parts = contours::covered(&contours::joined(&held[k])?, &[plate.as_slice()])?;
+            let parts = contours::without(&parts, closed)?;
+            clean(&contours::without(&parts, &contours::outset(&shapes[of[k]], need.beside)?)?, need.line, least)
+        };
+        let some: Vec<usize> = (0..n).filter(|&k| !held[k].is_empty()).collect();
+        let found = threads::all(some.len(), |i| roof(some[i]));
+        for (&k, parts) in some.iter().zip(found) {
+            held[k] = parts?;
         }
         let (grown, rest) = tree::grow(shapes, of, &held, growth, frame, closed)?;
         branches = grown;

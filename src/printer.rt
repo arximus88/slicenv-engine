@@ -10,7 +10,8 @@ use crate::gaps::Strip;
 use crate::support::{self, Need};
 use crate::tree::Growth;
 use crate::template::{self, Names, Value};
-use crate::{uncrossed, gap_width, heights, mm, plastic, spacing, survey, Drawing, Model, Painter, Settings, Widths, LIMIT};
+use crate::{threads, uncrossed, gap_width, heights, mm, plastic, spacing, survey, Drawing, Layers, Model, Painter, Settings, Widths, AHEAD, LIMIT};
+use std::sync::Arc;
 
 /// Settings that the engine does not follow, and the values that say what it does anyway.
 const UNKNOWN: &[(&str, &str)] = &[
@@ -427,6 +428,11 @@ impl<'a> Known<'a> {
 }
 
 impl Printer {
+    /// Whether it matters how far a wall hangs over.
+    fn watches(&self) -> bool {
+        self.hanging.is_some() || self.fan_bridge.is_some()
+    }
+
     pub fn read(text: &str) -> Result<Printer, String> {
         let c = Config::read(text);
         for (name, plain) in [("spiral_mode", "0"), ("raft_layers", "0"), ("z_offset", "0")] {
@@ -1085,35 +1091,36 @@ impl<'a> Pen<'a> {
     /// Cuts a wall `width` wide where it hangs over the layer below more or less than before. `below` has the
     /// outlines of this layer and of the last one. Gives the speed of each
     /// piece and whether it needs the fan of a bridge.
-    fn cut(&self, points: Vec<Point>, feature: &str, width: u64, below: Option<&(Outline, Outline)>) -> (Vec<Point>, Vec<(f64, bool)>) {
+    fn cut(&self, points: Vec<Point>, feature: &str, width: u64, below: Option<&Overhang>) -> (Vec<Point>, Vec<(f64, bool)>) {
         let usual = self.p.pace(feature, self.first).speed;
-        let (own, below) = match below {
-            Some((o, b)) if self.p.hanging.is_some() || self.p.fan_bridge.is_some() => (o, b),
+        let below = match below {
+            Some(b) if self.p.watches() => b,
             _ => {
                 let paces = vec![(usual, false); points.len() - 1];
                 return (points, paces);
             }
         };
-        let width = width as f64;
         let mut out = vec![points[0]];
         let mut paces: Vec<(f64, bool)> = Vec::new();
         for i in 1..points.len() {
             let (a, b) = (points[i - 1], points[i]);
-            let count = (far(a, b) / 500.0).ceil().max(1.0);
-            let place = |t: f64| (a.0 + ((b.0 - a.0) as f64 * t).round() as i64, a.1 + ((b.1 - a.1) as f64 * t).round() as i64);
+            let own;
+            let all: &[f64] = match below.known(a, b, width) {
+                Some(found) => found,
+                None => {
+                    own = below.along(a, b, width);
+                    &own
+                }
+            };
+            let count = all.len() as f64;
             let mut last: Option<(f64, bool)> = None;
-            for k in 0..count as usize {
-                let middle = place((k as f64 + 0.5) / count);
-                // A line keeps half its width from the outline. In a thin place it is on the outline, and what
-                // is outside hangs over no more than on the layer below.
-                let at = own.outside(middle, 2.0 * width).max(-width / 2.0);
-                let hangs = (below.outside(middle, 2.0 * width) - at) / width;
+            for (k, &hangs) in all.iter().enumerate() {
                 let pace = (self.p.hang(usual, hangs).round().max(1.0), self.p.fan_bridge.is_some() && hangs >= self.p.fan_hanging.max(0.05));
                 match last {
                     // Small changes are not worth another command.
                     Some(l) if l.1 == pace.1 && (l.0 - pace.0).abs() <= 0.05 * l.0 => {}
                     Some(l) => {
-                        out.push(place(k as f64 / count));
+                        out.push(part_way(a, b, k as f64 / count));
                         paces.push(l);
                         last = Some(pace);
                     }
@@ -1237,7 +1244,7 @@ impl<'a> Pen<'a> {
     }
 
     /// Prints the lines of a feature, each time the nearest one.
-    fn lines(&mut self, now: &Drawing, feature: &str, paths: &[Vec<Point>], closed: bool, width: u64, height: u64, below: Option<&(Outline, Outline)>) -> Result<(), String> {
+    fn lines(&mut self, now: &Drawing, feature: &str, paths: &[Vec<Point>], closed: bool, width: u64, height: u64, below: Option<&Overhang>) -> Result<(), String> {
         let mut left: Vec<usize> = (0..paths.len()).filter(|&i| paths[i].len() > 1).collect();
         if left.is_empty() {
             return Ok(());
@@ -1343,6 +1350,55 @@ impl<'a> Pen<'a> {
             self.steps.push(Step::Fan(false));
         }
         Ok(())
+    }
+}
+
+fn part_way(a: Point, b: Point, t: f64) -> Point {
+    (a.0 + ((b.0 - a.0) as f64 * t).round() as i64, a.1 + ((b.1 - a.1) as f64 * t).round() as i64)
+}
+
+/// How far the walls of a layer hang over the one below.
+struct Overhang {
+    own: Outline,
+    below: Outline,
+    /// The pieces of the walls, in order: their ends, their width and what `along` says of them.
+    pieces: Vec<(Point, Point, u64, Vec<f64>)>,
+}
+
+impl Overhang {
+    fn new(own: Outline, below: Outline, walls: &[(&[Loop], u64)]) -> Overhang {
+        let mut all = Overhang { own, below, pieces: Vec::new() };
+        let mut pieces = Vec::new();
+        for &(loops, width) in walls {
+            for p in loops {
+                for i in 0..p.len() {
+                    let (a, b) = (p[i], p[if i + 1 == p.len() { 0 } else { i + 1 }]);
+                    pieces.push((a, b, width, all.along(a, b, width)));
+                }
+            }
+        }
+        pieces.sort_unstable_by(|x, y| (x.0, x.1, x.2).cmp(&(y.0, y.1, y.2)));
+        all.pieces = pieces;
+        all
+    }
+
+    fn known(&self, a: Point, b: Point, width: u64) -> Option<&[f64]> {
+        self.pieces.binary_search_by(|x| (x.0, x.1, x.2).cmp(&(a, b, width))).ok().map(|i| self.pieces[i].3.as_slice())
+    }
+
+    /// How far a line `width` wide hangs over, in widths, at even steps of up to 0.5 mm from `a` to `b`.
+    fn along(&self, a: Point, b: Point, width: u64) -> Vec<f64> {
+        let width = width as f64;
+        let count = (far(a, b) / 500.0).ceil().max(1.0);
+        (0..count as usize)
+            .map(|k| {
+                let middle = part_way(a, b, (k as f64 + 0.5) / count);
+                // A line keeps half its width from the outline. In a thin place it is on the outline, and what
+                // is outside hangs over no more than on the layer below.
+                let at = self.own.outside(middle, 2.0 * width).max(-width / 2.0);
+                (self.below.outside(middle, 2.0 * width) - at) / width
+            })
+            .collect()
     }
 }
 
@@ -1530,6 +1586,54 @@ fn free(now: &Drawing, round: &[Loop], body: &[Vec<Point>], skin: &[Vec<Point>])
     fill.push(("Support", all(body)));
     fill.push(("Support interface", all(skin)));
     uncrossed(&Drawing { outer: all(&now.outer).into_iter().chain(all(round)).collect(), inner: all(&now.inner), fill, gaps: now.gaps.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), grid: now.grid })
+}
+
+/// What a layer needs before the nozzle goes there.
+struct Ready {
+    lines: Arc<Drawing>,
+    below: Option<Overhang>,
+    /// The lines of the support, those of its roof, and how wide they are.
+    support: Option<(Vec<Vec<Point>>, Vec<Vec<Point>>, u64)>,
+}
+
+impl Ready {
+    fn new(k: usize, lines: Arc<Drawing>, layers: &Layers, p: &Printer, hold: Option<&support::Support>, brim: &[Loop], skirt: &[Loop]) -> Result<Ready, String> {
+        let w = p.set.widths(k);
+        let (h, _) = heights(k as u64, &p.set);
+        // Straight sides hang over nothing.
+        let below = if k > 0 && layers.like[k] != layers.like[k - 1] && p.watches() {
+            let far = w.outer.max(w.inner) as f64 * 2.0;
+            let outline = |k: usize| Outline::new(&layers.shapes[layers.of[k]], far);
+            Some(Overhang::new(outline(k), outline(k - 1), &[(&lines.outer, w.outer), (&lines.inner, w.inner)]))
+        } else {
+            None
+        };
+        let mut support = None;
+        if let (Some(found), Some((need, wide, _, _))) = (hold, &p.support) {
+            let place = &found.places[found.of[k]];
+            if !place.body.is_empty() || !place.skin.is_empty() {
+                let wide = if k == 0 { p.set.first_widths.outer } else { *wide };
+                let mut beside: Vec<Loop> = if k == 0 { brim.to_vec() } else { Vec::new() };
+                if k < p.skirt.layers {
+                    beside.extend(skirt.iter().cloned());
+                }
+                for joined in [true, false] {
+                    let (body, skin) = match support::lines(place, need, spacing(wide, h), k == 0, joined) {
+                        Some(l) => l,
+                        None => return Err(format!("the support of layer {} could not be drawn", k + 1)),
+                    };
+                    if free(&lines, &beside, &body, &skin) {
+                        support = Some((body, skin, wide));
+                        break;
+                    }
+                }
+                if support.is_none() {
+                    return Err(format!("the support of layer {} crosses something", k + 1));
+                }
+            }
+        }
+        Ok(Ready { lines, below, support })
+    }
 }
 
 /// Proves that the loops round the parts do not cross.
@@ -1797,13 +1901,25 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         body.push_str(&format!("M106 P3 S{}\n", (p.exhaust.0 * 2.55) as u64));
     }
 
-    let mut painter = Painter::new();
+    let mut painter = Painter::new(&layers, set);
     let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, way: Vec::new(), steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1 };
     let mut fan = 0;
-    let mut before: Option<(usize, Outline)> = None;
+    let mut ahead = Vec::new().into_iter();
     for k in 0..count {
-        painter.draw(k, &layers, set)?;
-        let now = &painter.now;
+        if k % AHEAD == 0 {
+            // What does not depend on where the nozzle is, for several layers at once.
+            let mut drawn: Vec<Arc<Drawing>> = Vec::new();
+            for i in k..(k + AHEAD).min(count) {
+                drawn.push(painter.draw(i)?);
+            }
+            let hold = hold.as_ref();
+            ahead = threads::all(drawn.len(), |i| Ready::new(k + i, drawn[i].clone(), &layers, p, hold, &brim, &skirt)).into_iter();
+        }
+        let ready = match ahead.next() {
+            Some(r) => r?,
+            None => return Err("a layer was lost".to_string()),
+        };
+        let now: &Drawing = &ready.lines;
         let (h, top) = heights(k as u64, set);
         let w = set.widths(k);
         // What is left of the last layer: the filament is pulled back before the nozzle goes up.
@@ -1832,49 +1948,15 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         if k == 1 && p.bed.0 != p.bed.1 {
             pen.steps.push(Step::Text(format!("M140 S{}\n", p.bed.1)));
         }
-        // Straight sides hang over nothing.
-        let below = if k > 0 && layers.like[k] != layers.like[k - 1] {
-            let far = w.outer.max(w.inner) as f64 * 2.0;
-            let outline = |k: usize| Outline::new(&layers.shapes[layers.of[k]], far);
-            let last = match before.take() {
-                Some((n, o)) if n == k - 1 => o,
-                _ => outline(k - 1),
-            };
-            Some((outline(k), last))
-        } else {
-            None
-        };
         if k < p.skirt.layers {
             pen.lines(now, "Skirt", &skirt, true, round, h, None)?;
         }
         if k == 0 {
             pen.lines(now, "Brim", &brim, true, round, h, None)?;
         }
-        if let (Some(found), Some((need, wide, _, _))) = (&hold, &p.support) {
-            let place = &found.places[found.of[k]];
-            if !place.body.is_empty() || !place.skin.is_empty() {
-                let wide = if k == 0 { round } else { *wide };
-                let mut ready = false;
-                let mut beside: Vec<Loop> = if k == 0 { brim.clone() } else { Vec::new() };
-                if k < p.skirt.layers {
-                    beside.extend(skirt.iter().cloned());
-                }
-                for joined in [true, false] {
-                    let (body, skin) = match support::lines(place, need, spacing(wide, h), k == 0, joined) {
-                        Some(l) => l,
-                        None => return Err(format!("the support of layer {} could not be drawn", k + 1)),
-                    };
-                    if free(now, &beside, &body, &skin) {
-                        pen.lines(now, "Support", &body, false, wide, h, None)?;
-                        pen.lines(now, "Support interface", &skin, false, wide, h, None)?;
-                        ready = true;
-                        break;
-                    }
-                }
-                if !ready {
-                    return Err(format!("the support of layer {} crosses something", k + 1));
-                }
-            }
+        if let Some((body, skin, wide)) = &ready.support {
+            pen.lines(now, "Support", body, false, *wide, h, None)?;
+            pen.lines(now, "Support interface", skin, false, *wide, h, None)?;
         }
         let mut groups = [("Inner wall", &now.inner), ("Outer wall", &now.outer)];
         // From a brim the way goes inwards.
@@ -1882,7 +1964,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             groups.reverse();
         }
         for (feature, group) in groups {
-            pen.lines(now, feature, group, true, w.of(feature), h, below.as_ref())?;
+            pen.lines(now, feature, group, true, w.of(feature), h, ready.below.as_ref())?;
         }
         // The infill hides it if a drop comes back with the nozzle.
         if moves(&lapse) {
@@ -1894,8 +1976,6 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             pen.lines(now, feature, paths, false, w.of(feature), h, None)?;
         }
         pen.strips(&now.gaps, h)?;
-
-        before = below.map(|b| (k, b.0));
 
         // A layer that would take too little time to cool gets slower lines, the fastest first.
         let mut cap = f64::MAX;
