@@ -170,6 +170,7 @@ priv struct Fills {
     tops: Vec<Stroke> = []
     bottoms: Vec<Stroke> = []
     solids: Vec<Stroke> = []
+    sparse: Vec<Stroke> = []
 }
 
 @derive(Copy)
@@ -179,15 +180,24 @@ priv fn collect(spans: [f64], line: i64, mut out: Vec<Stroke>) {
     for i in 0..(spans.len() / 2) { out.push(Stroke { line, from: spans[2 * i], to: spans[2 * i + 1] }) }
 }
 
+// Evenly every so many lines, and the same ones on every layer, so that
+// the lines of each direction stand on each other.
+@inline
+priv fn chosen(line: i64, percent: u64) -> bool {
+    let p = percent.to_i64()
+    ((line + 1) * p).div_floor(100) != (line * p).div_floor(100)
+}
+
 // Solid wherever any of the nearest layers above or below is missing.
 // `area` is the space within the walls of layer k.
 priv fn solid_fill(area: Hatch, stack: Stack, k: u64, layers: u64, s: Settings, mut f: Fills) {
     f.tops.clear()
     f.bottoms.clear()
     f.solids.clear()
+    f.sparse.clear()
     if area.starts.is_empty() { return }
     let odd = k & 1 == 1
-    let width = s.width.to_f64() / 1000.0
+    let width = s.inner.to_f64() / 1000.0
     let above = s.top > 0 && k + s.top >= layers
     let below = s.bottom > k
     let first = stack.of[if s.bottom < k { k - s.bottom } else { 0 }]
@@ -227,6 +237,10 @@ priv fn solid_fill(area: Hatch, stack: Stack, k: u64, layers: u64, s: Settings, 
         combine(f.kept, f.top, true, mut f.other)
         combine(f.other, f.bottom, true, mut f.solid)
         drop_short(mut f.solid, width)
+        if s.infill > 0 && chosen(i, s.infill) {
+            drop_short(mut f.inside, width)
+            if s.infill == 100 { collect(f.inside, i, mut f.solids) } else { collect(f.inside, i, mut f.sparse) }
+        }
         collect(f.top, i, mut f.tops)
         collect(f.bottom, i, mut f.bottoms)
         collect(f.solid, i, mut f.solids)
@@ -236,14 +250,14 @@ priv fn solid_fill(area: Hatch, stack: Stack, k: u64, layers: u64, s: Settings, 
 priv fn emit_strokes(mut buf: std.bytes.Bytes, name: str, strokes: [Stroke], odd: bool, s: Settings, height: u64)
     fails { Invalid } {
     if strokes.is_empty() { return }
-    emit_feature(mut buf, name)
-    let width = s.width.to_f64() / 1000.0
+    emit_feature(mut buf, name, s)
+    let width = s.inner.to_f64() / 1000.0
     for stroke in strokes {
         let y = line_at(stroke.line, width)
         let a = rounded(unturned(Point { x: stroke.from, y }, odd))
         let b = rounded(unturned(Point { x: stroke.to, y }, odd))
         // Go back and forth, as a printer would.
         let ends: [XY; 2] = if stroke.line & 1 == 0 { [a, b] } else { [b, a] }
-        emit_path(mut buf, ends, false, s.width, height)?
+        emit_path(mut buf, ends, false, s.inner, height)?
     }
 }

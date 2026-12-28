@@ -121,7 +121,7 @@ def test_invalid_options():
         bad = ([], ["--version", "extra"], ["slice", m, o], ["preview", m], ["preview", m, o, "--layer", 200, "extra"],
                *(["preview", m, o, f, v] for f, v in (("--first-layer", 0), ("--first-layer", 10001), ("--layer", 10001),
                  ("--width", 0), ("--width", 10001), ("--layer", -5), ("--layer", "200.5"), ("--layer", 2**64), ("--walls", 0), ("--walls", 101),
-                 ("--top", -1), ("--bottom", 101))))
+                 ("--top", -1), ("--bottom", 101), ("--infill", 101), ("--infill", -1), ("--inner-width", 0), ("--inner-width", 10001))))
         for args in bad:
             r = call(*args)
             assert r.returncode == 2 and r.stderr and not r.stdout and not o.exists(), (args, r.returncode)
@@ -204,6 +204,51 @@ def test_solid_layers_do_not_depend_on_threads():
     ring = lambda n, r: [(r * math.cos(math.tau * i / n), r * math.sin(math.tau * i / n)) for i in range(n)]
     data = stl(Case("", 60.0, [shell(ring(48, 20), ring(48, 12))], 200, 200, 420))
     one, many = (run(data, *SHELL, env={"BLOOD_THREADS": n})[1] for n in ("1", "8"))
+    assert one and one == many
+
+
+def test_sparse_infill():
+    data = box_stl(6.0)
+    for percent in (10, 15, 50):
+        got = features(run(data, "--walls", 2, "--infill", percent)[1])
+        assert len(got) == 30
+        for k, layer in enumerate(got):
+            # 4 solid layers on top and 3 at the bottom, as in the engine.
+            assert ("Sparse infill" in layer) == (3 <= k < 26), (k, list(layer))
+        # The plastic of a layer follows the density.
+        inside = (10 - 4 * 0.42) ** 2
+        for layer in got[3:26]:
+            share = length(layer["Sparse infill"]) * 0.42 / inside
+            assert abs(share - percent / 100) < 0.03, (percent, share)
+        assert got[10]["Sparse infill"] == got[12]["Sparse infill"] != got[11]["Sparse infill"]
+
+
+def test_full_infill_is_solid():
+    got = features(run(box_stl(4.0), "--infill", 100, "--top", 0, "--bottom", 0)[1])
+    assert len(got) == 20 and all(set(l) == {"Outer wall", "Internal solid infill"} for l in got)
+    assert abs(length(got[5]["Internal solid infill"]) * 0.42 / (10 - 2 * 0.42) ** 2 - 1) < 0.03
+
+
+def test_inner_width():
+    raw = run(box_stl(4.0), "--walls", 3, "--inner-width", 600, "--infill", 20)[1]
+    wall = features(raw)[8]["Inner wall"]
+    # One outer line of 0.42 and one and a half (a little less) inner ones.
+    assert sorted(round(min(x for x, _ in p), 3) for p in wall) == [0.714, 1.314], wall
+    width = None
+    for line in raw.decode().splitlines():
+        if line.startswith("; LINE_WIDTH: "): width = line[14:]
+        elif line.startswith("; FEATURE: "): name, width = line[11:], None if name_is_inner(line) else "0.420"
+        elif line.startswith("G1 X"): assert width == ("0.420" if name == "Outer wall" else "0.600"), (name, width)
+
+
+def name_is_inner(line):
+    return line != "; FEATURE: Outer wall"
+
+
+def test_infill_does_not_depend_on_threads():
+    ring = lambda n, r: [(r * math.cos(math.tau * i / n), r * math.sin(math.tau * i / n)) for i in range(n)]
+    data = stl(Case("", 60.0, [shell(ring(48, 20), ring(48, 12)), shell(ring(4, 5))], 200, 200, 420))
+    one, many = (run(data, "--walls", 2, "--infill", 15, env={"BLOOD_THREADS": n})[1] for n in ("1", "8"))
     assert one and one == many
 
 

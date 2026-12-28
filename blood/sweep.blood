@@ -179,6 +179,14 @@ priv struct Bench {
     room: Contours = Contours {}
     fills: Fills = Fills {}
     entries: Vec<Entry> = []
+    even: Pattern = Pattern {}
+    odd: Pattern = Pattern {}
+}
+
+// The infill of the last shape that had nothing but sparse lines.
+priv struct Pattern {
+    shape: u64 = NONE
+    text: std.bytes.Bytes = std.bytes.Bytes.new()
 }
 
 // The outline of the whole layer. Returns the number of open chains.
@@ -280,17 +288,17 @@ priv fn draw_walls(mut result: Rendered, contours: Contours, s: Settings, height
     let named = false
     for n in 1..s.walls {
         // A part exactly three lines thick must keep its middle one.
-        let radius = (n.to_f64() + 0.49) * width
+        let radius = width + ((n - 1).to_f64() + 0.49) * s.inner.to_f64() / 1000.0
         for i in 0..contours.rings.len() {
             if contours.rings[i].hole { continue }
             let found = offset_island(contours, i, radius, mut w)
             if found is .Nothing { continue }
-            if !named { emit_feature(mut result.bytes, "Inner wall") }
+            if !named { emit_feature(mut result.bytes, "Inner wall", s) }
             named = true
             let _ = match found {
                 .Nothing => false,
-                .Plain => emit_curves(mut result, w.offset.curves, mut w.wall, s.width, height)?,
-                .Clipped { curves } => emit_curves(mut result, curves, mut w.wall, s.width, height)?,
+                .Plain => emit_curves(mut result, w.offset.curves, mut w.wall, s.inner, height)?,
+                .Clipped { curves } => emit_curves(mut result, curves, mut w.wall, s.inner, height)?,
             }
         }
     }
@@ -327,6 +335,9 @@ priv struct Shape {
     odd: Hatch = Hatch {}
 }
 
+@inline
+priv fn filled_in(s: Settings) -> bool { s.top + s.bottom + s.infill > 0 }
+
 priv struct Shapes {
     list: Vec<Shape> = []
     // For each layer of the batch its shape in the list.
@@ -335,7 +346,7 @@ priv struct Shapes {
 
 priv fn cut_batch(data: [u8], g: Grid, s: Settings, batch: Batch, mut w: Bench) -> Shapes fails { Invalid } {
     let out = Shapes {}
-    let width = s.width.to_f64() / 1000.0
+    let width = s.inner.to_f64() / 1000.0
     for j in 0..batch.jobs.len() {
         let job = batch.jobs[j]
         let k = batch.first + j
@@ -355,7 +366,7 @@ priv fn cut_batch(data: [u8], g: Grid, s: Settings, batch: Batch, mut w: Bench) 
         let walls = Rendered { bytes: std.bytes.Bytes.with_capacity(4096) }
         draw_walls(mut walls, contours, s, height, mut w)?
         let shape = Shape { contours: move contours, open, walls: move walls, height }
-        if s.top + s.bottom > 0 {
+        if filled_in(s) {
             shape.even = hatch(shape.contours, width, false)
             shape.odd = hatch(shape.contours, width, true)
         }
@@ -444,20 +455,30 @@ priv fn pile(mut stack: Stack, move group: Shapes) {
 
 priv fn draw_filled(stack: Stack, r: Run, layers: u64, s: Settings, mut w: Bench) -> Rendered fails { Invalid } {
     let result = Rendered { bytes: std.bytes.Bytes.with_capacity(65536) }
-    let width = s.width.to_f64() / 1000.0
+    let width = s.inner.to_f64() / 1000.0
     for k in r.begin..r.end {
         let own = stack.of[k]
         let here = stack.shapes[own - stack.base]
         draw_shape(mut result, here, s, k)
         let from = if s.bottom < k { k - s.bottom } else { 0 }
         let to = std.num.min(k + s.top, layers - 1)
+        let plain = false
         // Shapes are numbered upwards, so equal ends mean equal layers.
-        if k >= s.bottom && k + s.top < layers && stack.of[from] == own && stack.of[to] == own { continue }
+        if k >= s.bottom && k + s.top < layers && stack.of[from] == own && stack.of[to] == own {
+            if s.infill == 0 { continue }
+            // Only sparse lines, and the same as two layers below.
+            let last = if k & 1 == 1 { w.odd } else { w.even }
+            if last.shape == own {
+                result.bytes.push_bytes(last.text.view_of())
+                continue
+            }
+            plain = true
+        }
         w.room.points.clear()
         w.room.rings.clear()
         for i in 0..here.contours.rings.len() {
             if here.contours.rings[i].hole { continue }
-            match offset_island(here.contours, i, s.walls.to_f64() * width, mut w) {
+            match offset_island(here.contours, i, s.width.to_f64() / 1000.0 + (s.walls - 1).to_f64() * width, mut w) {
                 .Nothing => {},
                 .Plain => append_curves(mut w.room, w.offset.curves),
                 .Clipped { curves } => append_curves(mut w.room, curves),
@@ -466,9 +487,16 @@ priv fn draw_filled(stack: Stack, r: Run, layers: u64, s: Settings, mut w: Bench
         let odd = k & 1 == 1
         let area = hatch(w.room, width, odd)
         solid_fill(area, stack, k, layers, s, mut w.fills)
+        let begin = result.bytes.len()
         emit_strokes(mut result.bytes, "Internal solid infill", w.fills.solids, odd, s, here.height)?
         emit_strokes(mut result.bytes, "Bottom surface", w.fills.bottoms, odd, s, here.height)?
         emit_strokes(mut result.bytes, "Top surface", w.fills.tops, odd, s, here.height)?
+        emit_strokes(mut result.bytes, "Sparse infill", w.fills.sparse, odd, s, here.height)?
+        if plain {
+            let last = Pattern { shape: own }
+            last.text.push_bytes(result.bytes.view_of()[begin..result.bytes.len()])
+            if odd { w.odd = move last } else { w.even = move last }
+        }
     }
     result
 }
@@ -566,7 +594,7 @@ priv fn generate(data: [u8], mesh: Mesh, s: Settings, file: std.sys.AtomicFile) 
             sort_run(mesh.ranges[i], mesh.runs[i].begin, block_of, blocks.len())
         })
     }
-    let solid = s.top + s.bottom > 0
+    let solid = filled_in(s)
     let stack = Stack {}
     let done: u64 = 0
     let b: u64 = 0

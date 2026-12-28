@@ -65,10 +65,16 @@ priv fn extrusion(mut buf: std.bytes.Bytes, e: u64) {
     pair(mut buf, e % 100)
 }
 
-priv fn emit_feature(mut buf: std.bytes.Bytes, name: str) {
+// Anything but the outer wall, which `emit_layer` begins with.
+priv fn emit_feature(mut buf: std.bytes.Bytes, name: str, s: Settings) {
     buf.push_str("; FEATURE: ")
     buf.push_str(name)
     buf.push_byte('\n')
+    if s.inner != s.width {
+        buf.push_str("; LINE_WIDTH: ")
+        millimetres(mut buf, s.inner)
+        buf.push_byte('\n')
+    }
 }
 
 // M82 is absolute. Sum the length of the *emitted* edges in nm, carrying

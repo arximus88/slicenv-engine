@@ -6,10 +6,14 @@ priv struct Settings {
     first: u64 = 200
     step: u64 = 200
     width: u64 = 420
+    // Of everything but the outer wall.
+    inner: u64 = 420
     walls: u64 = 1
     // Solid layers under each top surface and above each bottom one.
     top: u64 = 0
     bottom: u64 = 0
+    // Percent of the lines that sparse places get.
+    infill: u64 = 0
 }
 
 priv struct Invalid { reason: str }
