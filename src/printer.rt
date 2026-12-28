@@ -1016,7 +1016,7 @@ impl<'a> Pen<'a> {
             let mut arc = None;
             if p.arcs {
                 let mut same = i + 1;
-                while same < es.len() && paces[same] == paces[i] {
+                while same < es.len().min(i + 400) && paces[same] == paces[i] {
                     same += 1;
                 }
                 if let Some((n, center, left)) = bend(&points[i..same + 1]) {

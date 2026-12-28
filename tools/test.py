@@ -734,6 +734,10 @@ def test_slice_draws_arcs():
             assert min(abs(math.dist(l[2], (120, 120)) - r) for r in (11.79, 9.21)) < 0.013, l
     walls = lambda text: len(re.findall(r"^G[123] X.* E", text.split("; CHANGE_LAYER")[5].split("FEATURE: Outer wall")[1].split("; FEATURE")[0], re.M))
     assert walls(b) < walls(a) / 5, (walls(a), walls(b))
+    # The time is about the same, whatever limits the acceleration. On an arc there are no corners to slow down at.
+    for c in ({k: "0" for k in PRINTER if k.endswith("_acceleration")}, {"machine_max_acceleration_x": "200", "machine_max_acceleration_y": "200", "machine_max_jerk_x": "1", "machine_max_jerk_y": "1"}):
+        x, y = (json.loads(sliced(tube, enable_arc_fitting=v, slow_down_for_layer_cooling="0", **c)[0].stdout)["seconds"] for v in ("0", "1"))
+        assert abs(x - y) < 0.2 * x, (x, y)
     # What has corners keeps them.
     for shape in (ring(12, 1, 12), ring(3, 1, 16), [(100, 100), (120, 100), (120, 120), (100, 120)]):
         assert not Print(sliced(stl(prism(shape, 2)), enable_arc_fitting="1")[1]).arcs
