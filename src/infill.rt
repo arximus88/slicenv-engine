@@ -375,8 +375,8 @@ impl Waves {
         // For x in terms of y this is a wave without gaps in one half of the heights, and in the other one it is for
         // y in terms of x.
         let flat = z.sin().abs() < z.cos().abs();
-        // Between rows the curve leaves the straight line by some 10 micrometres at most.
-        let rows = ((period / 8.0).sqrt() / 4.0).ceil().max(3.0).min(100.0) * 4.0;
+        // Between rows the curve leaves the straight line by some 5 micrometres at most. With fewer rows there are fewer arcs, and longer files.
+        let rows = ((period / 4.0).sqrt() / 4.0).ceil().max(3.0).min(100.0) * 4.0;
         // At some heights the two curves would touch.
         let most = (FRAC_PI_2 - PI * line / period).max(0.0);
         let mut curves = [Vec::new(), Vec::new()];
