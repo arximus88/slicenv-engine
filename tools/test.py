@@ -548,6 +548,12 @@ def test_slice_tree_support():
     beam = box(0.6, 20, 0, 3.6, 23, 12) + box(0.6, 50, 0, 3.6, 53, 12) + box(0.6, 20, 12, 3.6, 53, 13.6)
     layers = held(beam)
     assert {round(y / 5) for l in layers[56] for _, y in l[2:4]} >= set(range(5, 10)) and 0 in layers
+    # The roof ends where the part does. Under a thin fin it may be wider.
+    for kind in ("tree(auto)", "normal(auto)"):
+        ends = [p for l in held(tee, support_type=kind)[78] for p in l[2:4]]
+        assert abs(min(x for x, _ in ends) - 105.21) < 0.03 and abs(max(y for _, y in ends) - 139.79) < 0.03, kind
+        fin = held(box(120, 120, 0, 130, 140, 16) + box(105, 120, 16, 120, 120.5, 18) + box(120, 120, 16, 130, 140, 18), support_type=kind)
+        assert min(p[0] for l in fin[78] for p in l[2:4]) < 106, kind
     # Lower than a branch is, or narrower.
     assert held(box(120, 120, 0, 130, 130, 0.6) + box(110, 120, 0.6, 130, 130, 2)) != {}
 
