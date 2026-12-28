@@ -55,6 +55,20 @@ fn clean(parts: &[Part], line: f64, least: f64) -> Option<Vec<Part>> {
     Some(out)
 }
 
+/// What goes under `over`, the places of `shape` that hang over. It reaches a line further into the part, but not
+/// out of it, or its edge would stick to the side of the part. Only where two lines do not fit between that and
+/// `walls`, which it has to keep out of, it gets more.
+fn under(over: &[Part], shape: &[Part], walls: &[Part], line: f64) -> Option<Vec<Part>> {
+    let mut out = contours::covered(&contours::outset(over, line)?, &[shape])?;
+    let reached = contours::outset(&contours::opened(&contours::without(&out, walls)?, line)?, line)?;
+    let thin = contours::opened(&contours::without(over, &reached)?, 20.0)?;
+    if !thin.is_empty() {
+        out.append(&mut contours::outset(&thin, line)?);
+        out = contours::joined(&out)?;
+    }
+    Some(out)
+}
+
 /// `shapes[of[k]]` are the parts of layer `k`. The support stays in `plate` and out of `closed`.
 pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], closed: &[Part]) -> Option<Support> {
     let plate = &[vec![vec![(frame[0], frame[1]), (frame[2], frame[1]), (frame[2], frame[3]), (frame[0], frame[3])]]];
@@ -72,7 +86,7 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
         // Less than 0.02 mm is only rounding.
         let over = contours::opened(&contours::without(&shapes[of[k]], &steady)?, 10.0)?;
         if !over.is_empty() {
-            held[k - 1 - need.above] = contours::outset(&over, need.line)?;
+            held[k - 1 - need.above] = under(&over, &shapes[of[k]], &contours::outset(&shapes[of[k - 1]], need.beside)?, need.line)?;
         }
     }
     // With branches, what they hold gets a roof, and only the rest goes down upright.
