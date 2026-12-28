@@ -1,0 +1,183 @@
+// SPDX-License-Identifier: Apache-2.0
+// The curves in which a layer cuts a gyroid:
+// sin x cos y + sin y cos z + sin z cos x = 0.
+namespace slicenv
+
+// How long they are on an area of 1 if the period is 1, on average over the
+// height.
+priv const GYROID: f64 = 2.4584
+
+// Curves side by side that all go the same way, along y or along x. Each has
+// a corner on every row, and between two rows it is straight.
+priv struct Waves {
+    // Whether they go along x. Then x and y change places in all of this.
+    flat: bool
+    // The corner of the model, from where they are counted, so that they stay
+    // the same wherever it is on the plate.
+    low: Point
+    period: f64
+    // The rows of a period, and where on each of them its two curves are.
+    rows: i64
+    curves: [Vec<f64>; 2] = [[], []]
+}
+
+priv fn new_waves(low: Point, height: f64, period: f64, line: f64) -> Waves {
+    let turn = 2.0 * std.f64.PI
+    let z = (height / period - (height / period).floor()) * turn
+    let sin = std.f64.sin(z)
+    let cos = std.f64.cos(z)
+    // At some heights x in terms of y is a wave without gaps, and at the
+    // others it is y in terms of x.
+    let flat = sin.abs() < cos.abs()
+    // Between rows the curve leaves the straight line by some 5 micrometres
+    // at most.
+    let rows = 4.0 * std.num.clamp(((250.0 * period).sqrt() / 4.0).ceil(), 3.0, 100.0)
+    // At some heights the two curves would touch.
+    let limit = most(std.f64.HALF_PI - std.f64.PI * line / period, 0.0)
+    let out = Waves { flat, low, period, rows: rows.to_i64() }
+    for i in 0..rows.to_u64() {
+        let (s, c) = std.f64.sin_cos(i.to_f64() / rows * turn)
+        // p sin v + q cos v = r
+        let (p, q, r) = if flat { (cos, s, -sin * c) } else { (c, sin, -s * cos) }
+        let far = std.num.clamp(std.f64.asin(std.num.clamp(r / (p * p + q * q).sqrt(), -1.0, 1.0)), -limit, limit)
+        // Without a jump where q changes its sign, which it only does along x.
+        let angle = std.f64.atan2(q, p)
+        if flat && p < 0.0 && angle < 0.0 { angle += turn }
+        out.curves[0].push((far - angle) / turn * period)
+        out.curves[1].push((std.f64.PI - far - angle) / turn * period)
+    }
+    out
+}
+
+@inline
+priv fn to_waves(w: Waves, p: Point) -> Point {
+    let q = sub(p, w.low)
+    if w.flat { Point { x: q.y, y: q.x } } else { q }
+}
+
+@inline
+priv fn from_waves(w: Waves, p: Point) -> Point {
+    if w.flat { Point { x: p.y + w.low.x, y: p.x + w.low.y } } else { Point { x: p.x + w.low.x, y: p.y + w.low.y } }
+}
+
+@inline
+priv fn on_row(w: Waves, curve: u64, row: i64) -> f64 { w.curves[curve][((row % w.rows + w.rows) % w.rows).to_u64()] }
+
+// How far `p` is to the right of the first curve of a kind.
+priv fn right_of(w: Waves, curve: u64, p: Point) -> f64 {
+    let y = p.y / w.period * w.rows.to_f64()
+    let row = y.floor().to_i64()
+    let a = on_row(w, curve, row)
+    p.x - a - (on_row(w, curve, row + 1) - a) * (y - row.to_f64())
+}
+
+// Adds where the curves meet loop `r`, in the order of that.
+priv fn cut_waves(w: Waves, c: Contours, r: u64, mut hits: Vec<Hit>) {
+    let ring = c.rings[r]
+    let mine: Vec<Hit> = []
+    let high = w.period / w.rows.to_f64()
+    for curve in 0..2u64 {
+        for e in ring.begin..ring.end {
+            let a = to_waves(w, c.points[e])
+            let b = to_waves(w, c.points[if e + 1 == ring.end { ring.begin } else { e + 1 }])
+            let up = a.y < b.y
+            let low_row = (least(a.y, b.y) / high).floor().to_i64() + 1
+            let count = std.num.max((most(a.y, b.y) / high).ceil().to_i64() - low_row, 0)
+            // The edge in pieces that each stay between two rows.
+            let t0 = 0.0
+            let from = right_of(w, curve, a)
+            for i in 0..=count {
+                let t1 = 1.0
+                let to = 0.0
+                if i == count { to = right_of(w, curve, b) } else {
+                    let row = if up { low_row + i } else { low_row + count - 1 - i }
+                    t1 = (row.to_f64() * high - a.y) / (b.y - a.y)
+                    to = a.x + (b.x - a.x) * t1 - on_row(w, curve, row)
+                }
+                // An end belongs to the piece that goes on from it, so each
+                // curve meets a loop an even number of times.
+                let k = (least(from, to) / w.period).ceil().to_i64()
+                let end = (most(from, to) / w.period).ceil().to_i64()
+                while k < end {
+                    let t = t0 + (t1 - t0) * (k.to_f64() * w.period - from) / (to - from)
+                    let at = Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+                    mine.push(Hit { line: 2 * k + curve.to_i64(), u: at.y, t, at: from_waves(w, at), ring: r.to_u32(), edge: (e - ring.begin).to_u32() })
+                    k += 1
+                }
+                t0 = t1
+                from = to
+            }
+        }
+    }
+    mine.sort_unstable_by { a, b => a.edge.cmp(b.edge).then(a.t.cmp(b.t)).then(a.line.cmp(b.line)) }
+    hits.append_copy(mine)
+}
+
+// The corners of a curve on the way from `a` to `b`.
+priv fn follow_wave(w: Waves, a: Hit, b: Hit, mut out: Paths) {
+    let high = w.period / w.rows.to_f64()
+    let low_row = (least(a.u, b.u) / high).floor().to_i64() + 1
+    let count = (most(a.u, b.u) / high).ceil().to_i64() - low_row
+    let curve = (a.line & 1).to_u64()
+    let far = (a.line >> 1).to_f64() * w.period
+    for i in 0..count {
+        let row = if a.u < b.u { low_row + i } else { low_row + count - 1 - i }
+        add_printed(mut out, from_waves(w, Point { x: on_row(w, curve, row) + far, y: row.to_f64() * high }))
+    }
+}
+
+// The curves at `height` on `c`, where their middles may be. They are as
+// dense as lines `step` apart, and nowhere closer than `line`. The end of one
+// goes on along the outline to one next to it, if that is not far.
+priv fn draw_gyroid(c: Contours, low: Point, height: f64, step: f64, line: f64, mut out: Paths) {
+    let w = new_waves(low, height, GYROID * step, line)
+    let hits: Vec<Hit> = []
+    let next_hit: Vec<u64> = []
+    for r in 0..c.rings.len() {
+        let first = hits.len()
+        cut_waves(w, c, r, mut hits)
+        for i in first..hits.len() { next_hit.push(if i + 1 == hits.len() { first } else { i + 1 }) }
+    }
+    let n = hits.len()
+    if n == 0 { return }
+    let last_hit = Vec.filled(n, 0u64)
+    let sorted = Vec.with_capacity<u64>(n)
+    for i in 0..n {
+        last_hit[next_hit[i]] = i
+        sorted.push(i)
+    }
+    // The two ends of each piece of a curve are next to each other here.
+    sorted.sort_unstable_by { a, b => hits[a].line.cmp(hits[b].line).then(hits[a].u.cmp(hits[b].u)) }
+    let place = Vec.filled(n, 0u64)
+    for i in 0..n { place[sorted[i]] = i }
+    let used = Vec.filled(n, false)
+    let scrap = Paths {}
+    for i in 0..n / 2 {
+        let from = sorted[2 * i]
+        if used[from] { continue }
+        while from != NONE {
+            let to = sorted[place[from] ^ 1]
+            used[from] = true
+            used[to] = true
+            add_printed(mut out, hits[from].at)
+            follow_wave(w, hits[from], hits[to], mut out)
+            add_printed(mut out, hits[to].at)
+            from = NONE
+            let nearest = w.period
+            let ahead = false
+            for turn in 0..2u64 {
+                let other = if turn == 0 { next_hit[to] } else { last_hit[to] }
+                if used[other] { continue }
+                scrap.points.clear()
+                add_printed(mut scrap, hits[to].at)
+                follow_outline(c, hits[to], hits[other], turn == 0, mut scrap)
+                add_printed(mut scrap, hits[other].at)
+                let long = 0.0
+                for j in 1..scrap.points.len() { long += apart(scrap.points[j - 1], scrap.points[j]) }
+                if long <= nearest { nearest = long; from = other; ahead = turn == 0 }
+            }
+            if from != NONE { follow_outline(c, hits[to], hits[from], ahead, mut out) }
+        }
+        end_path(mut out, line)
+    }
+}

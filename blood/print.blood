@@ -428,8 +428,10 @@ priv fn slice(input: str, output: str, settings: str) -> str
     let count = mesh.load.len()
     if count == 0 { fail Invalid { reason: "the model is lower than a layer" } }
     let tall = p.shell.first + (count - 1) * p.shell.step
-    check_place(footprint(data.view_of(), mesh.runs), tall, p)?
+    let area = footprint(data.view_of(), mesh.runs)
+    check_place(area, tall, p)?
     let stack = outlines(data.view_of(), mesh, s)?
+    stack.low = Point { x: area[0].to_f64() / 1000.0, y: area[1].to_f64() / 1000.0 }
     let holes: u64 = 0
     for i in stack.of { if stack.shapes[i].open > 0 { holes += 1 } }
     if holes > 0 { fail Invalid { reason: "the mesh has holes on $holes layers" } }
