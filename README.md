@@ -25,6 +25,8 @@ The kernel in [`slicing`](slicing) works on whole micrometres and is proved, for
 
 The command line around it is proved memory safe and nothing more. Reading the STL, joining segments into contours, simplifying them, merging parts that overlap, moving the walls inwards and choosing the infill are only tested.
 
+The layers are worked on by up to 16 threads. The G-code does not depend on how many there are.
+
 ## Walls and infill
 
 Parts that overlap or touch are merged, and slits under 0.1 mm are closed. The outer wall keeps half a line from the contour, the second one is a whole line further, and the next ones overlap a little, as in OrcaSlicer. Where a detail is thinner than a line, its contour is drawn instead, down to 0.1 mm.

@@ -82,11 +82,6 @@ fn faces(e: &Edge, p: Point) -> bool {
 /// `snap` of an end, they meet there: a new point next to it could cross again, and again.
 fn meet(edges: &[Edge], a: usize, b: usize, snap: i64, cuts: &mut Vec<(usize, i64, Point)>) {
     let (ea, eb) = (edges[a], edges[b]);
-    let (a_low, a_high) = (ea.l.1.min(ea.r.1), ea.l.1.max(ea.r.1));
-    let (b_low, b_high) = (eb.l.1.min(eb.r.1), eb.l.1.max(eb.r.1));
-    if a_high < b_low || b_high < a_low {
-        return;
-    }
     let (s0, s1) = (side(ea.l, ea.r, eb.l), side(ea.l, ea.r, eb.r));
     if (s0 > 0 && s1 > 0) || (s0 < 0 && s1 < 0) {
         return;
@@ -145,29 +140,79 @@ fn cut(e: &Edge, at: usize, p: Point, cuts: &mut Vec<(usize, i64, Point)>) {
     }
 }
 
-/// Sorts the edges and joins the equal ones. Edges that cancel out go away.
-fn merge(edges: &mut Vec<Edge>) {
-    edges.sort_unstable_by(|a, b| (a.l, a.r).cmp(&(b.l, b.r)));
-    let mut kept = 0;
-    let mut i = 0;
-    while i < edges.len() {
-        let mut e = edges[i];
-        i += 1;
-        while i < edges.len() && edges[i].l == e.l && edges[i].r == e.r {
-            e.turns += edges[i].turns;
-            e.fresh = e.fresh || edges[i].fresh;
+/// A point as one number with the same order. Coordinates are under 2^31 either way.
+fn rank(p: Point) -> u64 {
+    ((p.0 + (1 << 31)) as u64) << 32 | (p.1 + (1 << 31)) as u64
+}
+
+fn before(a: &Edge, b: &Edge) -> std::cmp::Ordering {
+    rank(a.l).cmp(&rank(b.l)).then_with(|| rank(a.r).cmp(&rank(b.r)))
+}
+
+/// Sorts the edges and joins the equal ones. Edges that cancel out go away. The first `sorted` are in order.
+fn merge(edges: &mut Vec<Edge>, sorted: usize, spare: &mut Vec<Edge>) {
+    edges[sorted..].sort_unstable_by(before);
+    spare.clear();
+    let n = edges.len();
+    let (mut i, mut j) = (0, sorted);
+    while i < sorted || j < n {
+        let first = j == n || i < sorted && before(&edges[i], &edges[j]) != std::cmp::Ordering::Greater;
+        let e = edges[if first { i } else { j }];
+        if first {
             i += 1;
+        } else {
+            j += 1;
         }
-        if e.turns != 0 {
-            edges[kept] = e;
-            kept += 1;
+        if e.turns == 0 {
+            continue;
+        }
+        let last = spare.len();
+        if last > 0 && spare[last - 1].l == e.l && spare[last - 1].r == e.r {
+            let same = &mut spare[last - 1];
+            same.turns += e.turns;
+            same.fresh = same.fresh || e.fresh;
+        } else {
+            if last > 0 && spare[last - 1].turns == 0 {
+                spare.pop();
+            }
+            spare.push(e);
         }
     }
-    edges.truncate(kept);
+    if spare.last().map(|e| e.turns == 0).unwrap_or(false) {
+        spare.pop();
+    }
+    std::mem::swap(edges, spare);
 }
 
 fn first_band(e: &Edge, low: i64, tall: i64) -> usize {
     ((e.l.1.min(e.r.1) - low) / tall) as usize
+}
+
+/// An edge that the sweep has met: which one, where it ends, how high it reaches, whether this is its first
+/// band.
+#[derive(Clone, Copy)]
+struct Seen {
+    at: usize,
+    right: i64,
+    low: i64,
+    high: i64,
+    starts: bool,
+}
+
+/// Compares an edge with those that the sweep still meets, and drops the others.
+fn compare(edges: &[Edge], one: &Seen, from: i64, active: &mut Vec<Seen>, snap: i64, cuts: &mut Vec<(usize, i64, Point)>) {
+    let mut keep = 0;
+    for k in 0..active.len() {
+        let a = active[k];
+        if a.right >= from {
+            active[keep] = a;
+            keep += 1;
+            if a.high >= one.low && one.high >= a.low && (one.starts || a.starts) {
+                meet(edges, a.at, one.at, snap, cuts);
+            }
+        }
+    }
+    active.truncate(keep);
 }
 
 /// Cuts the edges until they meet only at their ends. Rounding a cut moves the edge by up to a
@@ -175,11 +220,18 @@ fn first_band(e: &Edge, low: i64, tall: i64) -> usize {
 /// many cuts it took, or `None` if it gave up.
 fn separate(edges: &mut Vec<Edge>) -> Option<usize> {
     let mut total = 0;
-    // An edge, its right end, whether this is its first band, and whether it is fresh.
-    let mut active: Vec<(usize, i64, bool, bool)> = Vec::new();
+    // The fresh ones, and the others, which have been compared with each other before.
+    let mut active: Vec<Seen> = Vec::new();
+    let mut old: Vec<Seen> = Vec::new();
     let mut cuts: Vec<(usize, i64, Point)> = Vec::new();
+    let mut spare: Vec<Edge> = Vec::with_capacity(edges.len());
+    let mut sorted = 0;
+    // The edges of each band one after another, where each band ends, and whether it has a fresh edge.
+    let mut members: Vec<u32> = Vec::new();
+    let mut ends: Vec<usize> = Vec::new();
+    let mut busy: Vec<bool> = Vec::new();
     for round in 0..100 {
-        merge(edges);
+        merge(edges, sorted, &mut spare);
         cuts.clear();
         // Only edges in the same band can meet. A pair that shares several is compared in the first.
         let (mut low, mut high) = (i64::MAX, i64::MIN);
@@ -188,35 +240,50 @@ fn separate(edges: &mut Vec<Edge>) -> Option<usize> {
             high = high.max(e.l.1).max(e.r.1);
         }
         let mut count = 1;
-        while count < 128 && count * count * 16 < edges.len() {
+        while count < MOST_BANDS && count * count * BAND_FILL < edges.len() {
             count *= 2;
         }
         let tall = if edges.is_empty() { 1 } else { (high - low) / count as i64 + 1 };
-        let mut bands: Vec<Vec<usize>> = (0..count).map(|_| Vec::new()).collect();
-        for i in 0..edges.len() {
-            let e = edges[i];
-            for b in first_band(&e, low, tall)..((e.l.1.max(e.r.1) - low) / tall) as usize + 1 {
-                bands[b].push(i);
+        let last_band = |e: &Edge| ((e.l.1.max(e.r.1) - low) / tall) as usize;
+        ends.clear();
+        ends.resize(count + 1, 0);
+        busy.clear();
+        busy.resize(count, false);
+        for e in edges.iter() {
+            for b in first_band(e, low, tall)..last_band(e) + 1 {
+                ends[b + 1] += 1;
+                busy[b] = busy[b] || e.fresh;
             }
         }
         for b in 0..count {
+            ends[b + 1] += ends[b];
+        }
+        members.clear();
+        members.resize(ends[count], 0);
+        // While they are filled, `ends[b]` is where the next edge of band `b` goes. After that it is the band's end.
+        for i in 0..edges.len() {
+            for b in first_band(&edges[i], low, tall)..last_band(&edges[i]) + 1 {
+                members[ends[b]] = i as u32;
+                ends[b] += 1;
+            }
+        }
+        for b in 0..count {
+            if !busy[b] {
+                continue;
+            }
             active.clear();
-            for &i in &bands[b] {
+            old.clear();
+            for m in if b == 0 { 0 } else { ends[b - 1] }..ends[b] {
+                let i = members[m] as usize;
                 let e = edges[i];
-                let starts = first_band(&e, low, tall) == b;
-                let mut keep = 0;
-                for k in 0..active.len() {
-                    let (a, right, a_starts, a_fresh) = active[k];
-                    if right >= e.l.0 {
-                        active[keep] = active[k];
-                        keep += 1;
-                        if (e.fresh || a_fresh) && (starts || a_starts) {
-                            meet(edges, a, i, 2 + round / 10, &mut cuts);
-                        }
-                    }
+                let one = Seen { at: i, right: e.r.0, low: e.l.1.min(e.r.1), high: e.l.1.max(e.r.1), starts: first_band(&e, low, tall) == b };
+                compare(edges, &one, e.l.0, &mut active, 2 + round / 10, &mut cuts);
+                if e.fresh {
+                    compare(edges, &one, e.l.0, &mut old, 2 + round / 10, &mut cuts);
+                    active.push(one);
+                } else {
+                    old.push(one);
                 }
-                active.truncate(keep);
-                active.push((i, e.r.0, starts, e.fresh));
             }
         }
         if cuts.is_empty() {
@@ -227,6 +294,7 @@ fn separate(edges: &mut Vec<Edge>) -> Option<usize> {
         for e in edges.iter_mut() {
             e.fresh = false;
         }
+        sorted = edges.len();
         let mut c = 0;
         while c < cuts.len() {
             let at = cuts[c].0;
@@ -244,6 +312,10 @@ fn separate(edges: &mut Vec<Edge>) -> Option<usize> {
     None
 }
 
+/// The most bands, and how many edges there are for each one, over the number of bands.
+const MOST_BANDS: usize = 512;
+const BAND_FILL: usize = 4;
+
 struct Region {
     parts: Vec<Part>,
     /// How many times edges had to be cut: 0 if the input did not cross itself.
@@ -257,12 +329,9 @@ const NONE: usize = usize::MAX;
 fn resolve(mut edges: Vec<Edge>, rule: Rule) -> Option<Region> {
     let cuts = separate(&mut edges)?;
     let n = edges.len();
-    let mut points: Vec<Point> = Vec::with_capacity(2 * n);
-    for e in &edges {
-        points.push(e.l);
-        points.push(e.r);
-    }
-    points.sort_unstable();
+    // The left ends are in order.
+    let mut rights: Vec<u64> = edges.iter().map(|e| rank(e.r)).collect();
+    rights.sort_unstable();
     // The edges that the sweep line meets, from the lowest up.
     let mut status: Vec<usize> = Vec::new();
     // The winding above each edge; whether it is on the outline, and with the region above it.
@@ -278,9 +347,13 @@ fn resolve(mut edges: Vec<Edge>, rule: Rule) -> Option<Region> {
     let mut ring: Vec<(usize, bool)> = Vec::new();
     let mut start = 0;
     let mut p = 0;
-    while p < points.len() {
-        let v = points[p];
-        while p < points.len() && points[p] == v {
+    // Every point has edges that end or start there, and the last one is where some end.
+    while p < n {
+        let right = rights[p];
+        let left = if start < n { rank(edges[start].l) } else { u64::MAX };
+        let first = right.min(left);
+        let v = ((first >> 32) as i64 - (1 << 31), (first & 0xffff_ffff) as i64 - (1 << 31));
+        while p < n && rights[p] == first {
             p += 1;
         }
         let at = status.partition_point(|&e| side(edges[e].l, edges[e].r, v) > 0);
@@ -342,10 +415,17 @@ fn resolve(mut edges: Vec<Edge>, rule: Rule) -> Option<Region> {
                 status[at + i] = fan[i];
             }
         } else {
-            let tail: Vec<usize> = status[end..].to_vec();
-            status.truncate(at);
-            status.extend_from_slice(&fan);
-            status.extend_from_slice(&tail);
+            let (old, after) = (status.len(), at + fan.len());
+            if after > end {
+                status.resize(old + after - end, 0);
+                status.copy_within(end..old, after);
+            } else {
+                status.copy_within(end..old, after);
+                status.truncate(old + after - end);
+            }
+            for i in 0..fan.len() {
+                status[at + i] = fan[i];
+            }
         }
     }
     if !status.is_empty() {

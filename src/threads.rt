@@ -1,0 +1,47 @@
+// Copyright 2026 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! Work on several threads. The answer never depends on how many there are.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// More threads than this do not help.
+const MOST: usize = 16;
+
+pub fn count() -> usize {
+    std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1).min(MOST)
+}
+
+/// `work(0)`, `work(1)` and so on up to `n`, in this order.
+pub fn all<T: Send, F: Fn(usize) -> T + Sync>(n: usize, work: F) -> Vec<T> {
+    let threads = count().min(n);
+    if threads < 2 {
+        return (0..n).map(|i| work(i)).collect();
+    }
+    let next = AtomicUsize::new(0);
+    // Each thread takes the next number until there is none.
+    let some = || {
+        let mut done: Vec<(usize, T)> = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            if i >= n {
+                return done;
+            }
+            done.push((i, work(i)));
+        }
+    };
+    let mut done = std::thread::scope(|s| {
+        let others: Vec<_> = (1..threads).map(|_| s.spawn(&some)).collect();
+        let mut done = some();
+        for other in others {
+            match other.join() {
+                Ok(mut more) => done.append(&mut more),
+                // A panic ends the whole program, so this cannot be.
+                Err(_) => std::process::abort(),
+            }
+        }
+        done
+    });
+    done.sort_unstable_by_key(|d| d.0);
+    done.into_iter().map(|d| d.1).collect()
+}

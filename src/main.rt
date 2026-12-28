@@ -23,11 +23,13 @@ mod infill;
 mod printer;
 mod support;
 mod template;
+mod threads;
 mod tree;
 
 use std::process::ExitCode;
 
 use contours::{Loop, Part, Point};
+use std::sync::Arc;
 use gaps::Strip;
 use infill::Path;
 
@@ -360,19 +362,6 @@ struct Drawing {
     grid: bool,
 }
 
-/// The shape and the height of walls, whether they are of the first layer, and how many each part has, if
-/// it is not the usual number.
-type Shape = (usize, u64, bool, Vec<u64>);
-
-struct Filled {
-    /// The height and the shapes that the infill depends on.
-    key: Vec<usize>,
-    /// The walls that it was checked with.
-    shape: Shape,
-    fill: Vec<(&'static str, Vec<Path>)>,
-    gaps: Vec<Strip>,
-}
-
 /// Leaves out the gaps that cross a line of `d`, which has none itself. Halves that pass need no closer look.
 fn free_gaps(d: &mut Drawing, gaps: Vec<Strip>) -> Vec<Strip> {
     let mut out = Vec::new();
@@ -654,56 +643,42 @@ struct Layers {
     open_layers: usize,
 }
 
-fn survey(model: &Model, set: &Settings) -> Result<Layers, String> {
-    let tris = &model.tris;
-    let n = tris.len();
-    let mut high = Vec::with_capacity(n);
-    let mut order: Vec<(u64, usize)> = Vec::with_capacity(n);
-    for i in 0..n {
-        let t = tris[i];
-        high.push(t[2].max(t[5]).max(t[8]));
-        order.push((t[2].min(t[5]).min(t[8]), i));
-    }
-    order.sort_unstable();
-    let layers = layer_count(model.size[2], set.first, set.layer);
-    if layers > 100000 {
-        return Err("over 100000 layers".to_string());
-    }
+/// The contours of some layers that follow each other.
+struct Slab {
+    /// The loops of each shape, and the parts that they make.
+    shapes: Vec<(Vec<Loop>, Vec<Part>)>,
+    /// Which shape each layer has.
+    of: Vec<usize>,
+    open_chains: usize,
+    open_layers: usize,
+}
+
+/// Cuts layers `from` to `to`. `order` has the triangles by their lowest point, and `high` the highest one of each.
+fn cut(model: &Model, set: &Settings, order: &[(u64, usize)], high: &[u64], from: u64, to: u64) -> Result<Slab, String> {
     let mut next = 0;
     let mut active: Vec<usize> = Vec::new();
     let mut segs: Vec<Seg> = Vec::new();
-    let (mut total_open, mut open_layers) = (0usize, 0usize);
-    // Straight sides give the same contours on many layers in a row: they share a shape. Others differ
-    // only by rounding, and `like` has the first shape that is like it: the infill needs no more.
-    let mut like: Vec<usize> = Vec::new();
-    let mut shapes: Vec<Vec<Part>> = Vec::new();
-    let mut of: Vec<usize> = Vec::new();
-    let mut before: Vec<Loop> = Vec::new();
-    for k in 0..layers {
+    let mut slab = Slab { shapes: Vec::new(), of: Vec::new(), open_chains: 0, open_layers: 0 };
+    for k in from..to {
         // The layer is cut half way up.
         let (h, top) = heights(k, set);
         let z = top - h + h / 2;
-        while next < n && order[next].0 <= z {
-            active.push(order[next].1);
+        active.retain(|&a| high[a] > z);
+        while next < order.len() && order[next].0 <= z {
+            if high[order[next].1] > z {
+                active.push(order[next].1);
+            }
             next += 1;
         }
-        let mut keep = 0;
-        for a in 0..active.len() {
-            if high[active[a]] > z {
-                active[keep] = active[a];
-                keep += 1;
-            }
-        }
-        active.truncate(keep);
         segs.clear();
         // One segment for each active triangle that meets the plane, none for the rest (proved).
-        if slicing::section(tris, &active, z, &mut segs) > 0 {
+        if slicing::section(&model.tris, &active, z, &mut segs) > 0 {
             return Err("a vertex is out of range".to_string());
         }
         let (chains, open) = stitch(&segs);
-        total_open += open;
+        slab.open_chains += open;
         if open > 0 {
-            open_layers += 1;
+            slab.open_layers += 1;
         }
         let mut loops: Vec<Loop> = Vec::new();
         for chain in &chains {
@@ -728,61 +703,130 @@ fn survey(model: &Model, set: &Settings) -> Result<Layers, String> {
                 loops.push(p.iter().map(|q| (q.0 as i64, q.1 as i64)).collect());
             }
         }
-        if shapes.is_empty() || loops != before {
+        if slab.shapes.last().map(|s| s.0 != loops).unwrap_or(true) {
             match contours::unite(&loops) {
-                Some(parts) => shapes.push(parts),
+                Some(parts) => slab.shapes.push((loops, parts)),
                 None => return Err(format!("the contours of layer {} could not be joined", k + 1)),
             }
-            before = loops;
-            let new = shapes.len() - 1;
-            let same = like.last().copied().filter(|&l| alike(&shapes[l], &shapes[new]));
-            like.push(same.unwrap_or(new));
         }
-        of.push(shapes.len() - 1);
+        slab.of.push(slab.shapes.len() - 1);
     }
-    let like = of.iter().map(|&s| like[s]).collect();
-    Ok(Layers { shapes, of, like, open_chains: total_open, open_layers })
+    Ok(slab)
 }
 
-/// Draws the layers one after another and keeps what the next ones can use again.
-struct Painter {
-    now: Drawing,
-    drawn: Shape,
-    /// The gaps between these walls. Some layers have infill in the way.
-    gaps: Vec<Strip>,
-    /// Of the last even and of the last odd layer.
-    filled: [Filled; 2],
+fn survey(model: &Model, set: &Settings) -> Result<Layers, String> {
+    let tris = &model.tris;
+    let n = tris.len();
+    let mut high = Vec::with_capacity(n);
+    let mut order: Vec<(u64, usize)> = Vec::with_capacity(n);
+    for i in 0..n {
+        let t = tris[i];
+        high.push(t[2].max(t[5]).max(t[8]));
+        order.push((t[2].min(t[5]).min(t[8]), i));
+    }
+    order.sort_unstable();
+    let layers = layer_count(model.size[2], set.first, set.layer);
+    if layers > 100000 {
+        return Err("over 100000 layers".to_string());
+    }
+    let slabs = if threads::count() < 2 { 1 } else { (layers / 4).min(threads::count() as u64 * 3).max(1) };
+    let found = threads::all(slabs as usize, |i| cut(model, set, &order, &high, layers * i as u64 / slabs, layers * (i as u64 + 1) / slabs));
+    // Straight sides give the same contours on many layers in a row: they share a shape. Others differ
+    // only by rounding, and `like` has the first shape that is like it: the infill needs no more.
+    let mut all = Layers { shapes: Vec::new(), of: Vec::new(), like: Vec::new(), open_chains: 0, open_layers: 0 };
+    let mut last: Vec<Loop> = Vec::new();
+    for slab in found {
+        let slab = slab?;
+        all.open_chains += slab.open_chains;
+        all.open_layers += slab.open_layers;
+        let mut names: Vec<usize> = Vec::new();
+        let end = slab.shapes.len();
+        for (i, (loops, parts)) in slab.shapes.into_iter().enumerate() {
+            if i > 0 || all.shapes.is_empty() || loops != last {
+                all.shapes.push(parts);
+            }
+            names.push(all.shapes.len() - 1);
+            if i + 1 == end {
+                last = loops;
+            }
+        }
+        all.of.extend(slab.of.iter().map(|&s| names[s]));
+    }
+    let mut like: Vec<usize> = Vec::new();
+    for new in 0..all.shapes.len() {
+        let same = like.last().copied().filter(|&l| alike(&all.shapes[l], &all.shapes[new]));
+        like.push(same.unwrap_or(new));
+    }
+    all.like = all.of.iter().map(|&s| like[s]).collect();
+    Ok(all)
 }
 
-impl Painter {
-    fn new() -> Painter {
-        let none = (usize::MAX, 0, false, Vec::new());
-        let filled = || Filled { key: Vec::new(), shape: (usize::MAX, 0, false, Vec::new()), fill: Vec::new(), gaps: Vec::new() };
-        Painter { now: Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), grid: false }, drawn: none, gaps: Vec::new(), filled: [filled(), filled()] }
+/// What the walls of a layer leave to its infill.
+struct Walls {
+    /// The walls, and the gaps between them. Some layers have infill in the way.
+    lines: Drawing,
+    /// How many walls each part has, for the shape that the infill goes by, and that shape if it is pulled in.
+    counts: Vec<u64>,
+    pulled: Option<Vec<Part>>,
+}
+
+type Fill = Vec<(&'static str, Vec<Path>)>;
+
+/// How many layers are drawn at once.
+const AHEAD: usize = 128;
+
+/// Draws the layers, several at once. What a layer has in common with the last one, or with the one before that,
+/// whose infill has the same direction, is drawn once.
+struct Painter<'a> {
+    layers: &'a Layers,
+    set: &'a Settings,
+    /// Of the layers from `start`, and of two before them. The numbers tell which are the same.
+    start: usize,
+    walls: Vec<(usize, Arc<Walls>)>,
+    fills: Vec<(usize, Arc<Fill>)>,
+    ready: Vec<Arc<Drawing>>,
+}
+
+impl<'a> Painter<'a> {
+    fn new(layers: &'a Layers, set: &'a Settings) -> Painter<'a> {
+        Painter { layers, set, start: 0, walls: Vec::new(), fills: Vec::new(), ready: Vec::new() }
     }
 
-    /// Leaves the lines of layer `k` in `now`, after a proved check that they do not cross.
-    fn draw(&mut self, k: usize, layers: &Layers, set: &Settings) -> Result<(), String> {
+    /// Whether some parts of layer `k` may have only one wall.
+    fn lone(&self, k: usize) -> bool {
+        let of = &self.layers.like;
+        self.set.walls > 1 && if k == 0 { self.set.lone_first } else { self.set.lone_top && (k + 1 == of.len() || of[k + 1] != of[k]) }
+    }
+
+    /// Everything that the walls of layer `k` depend on.
+    fn wall_key(&self, k: usize) -> (usize, bool, usize) {
+        let like = &self.layers.like;
+        (self.layers.of[k], k == 0, if !self.lone(k) { usize::MAX } else if k + 1 < like.len() { like[k + 1] } else { usize::MAX - 1 })
+    }
+
+    fn walls(&self, k: usize) -> Result<Walls, String> {
+        let (layers, set) = (self.layers, self.set);
         let (h, _) = heights(k as u64, set);
         let of = &layers.like;
-        let mut pulled: Vec<Part> = Vec::new();
+        let mut pulled = None;
         let mut parts: &[Part] = &layers.shapes[layers.of[k]];
         // The infill needs less precision than the walls.
         let mut round: &[Part] = &layers.shapes[of[k]];
         if k == 0 && set.foot > 0 {
+            let mut less: Vec<Part> = Vec::new();
             for part in parts {
                 match contours::inset(part, set.foot as f64) {
-                    Some(mut p) => pulled.append(&mut p),
+                    Some(mut p) => less.append(&mut p),
                     None => return Err("the first layer could not be pulled in".to_string()),
                 }
             }
-            parts = &pulled;
-            round = &pulled;
+            let less: &Vec<Part> = pulled.insert(less);
+            parts = less;
+            round = less;
         }
         let usual = || vec![set.walls; parts.len()];
         let (mut counts, mut round_counts) = (usual(), vec![set.walls; round.len()]);
-        let lone = if k == 0 { set.lone_first } else { set.lone_top && (k + 1 == of.len() || of[k + 1] != of[k]) };
-        if lone && set.walls > 1 {
+        if self.lone(k) {
             let above: &[Part] = if k + 1 < of.len() { &layers.shapes[of[k + 1]] } else { &[] };
             round_counts = match set.walls_of(k, round, above) {
                 Some(c) => c,
@@ -800,118 +844,205 @@ impl Painter {
                 }
             }
         }
-        let shape = (layers.of[k], h, k == 0, if counts.iter().all(|&c| c == set.walls) { Vec::new() } else { counts.clone() });
-        if self.drawn != shape {
-            self.now = match walls(parts, &counts, set.widths(k), h, set.infill.is_some()) {
-                Some(w) => w,
-                None => return Err(format!("the walls of layer {} could not be drawn", k + 1)),
-            };
-            self.drawn = shape.clone();
-            let gaps = std::mem::take(&mut self.now.gaps);
-            self.now.fill.clear();
-            self.gaps = free_gaps(&mut self.now, gaps);
-        }
-        let mut key = vec![h as usize];
-        if set.infill.is_some() {
-            let first = set.bottom.max(1) as usize;
-            for i in 0..first + set.top.max(1) as usize + 1 {
-                key.push(if k + i < first || k + i - first >= of.len() { usize::MAX } else { of[k + i - first] });
-            }
-        }
-        if round_counts.iter().any(|&c| c != set.walls) {
-            key.extend(round_counts.iter().map(|&c| c as usize));
-        }
-        let old = &mut self.filled[k % 2];
-        let known = old.key == key;
-        if known && old.shape == shape {
-            // These walls and this infill have been checked together.
-            self.now.fill = old.fill.clone();
-            self.now.gaps = old.gaps.clone();
-            return Ok(());
-        }
-        self.now.fill = if known { old.fill.clone() } else { Vec::new() };
-        self.now.gaps = self.gaps.clone();
-        self.now.grid = set.crossed();
+        let mut lines = match walls(parts, &counts, set.widths(k), h, set.infill.is_some()) {
+            Some(w) => w,
+            None => return Err(format!("the walls of layer {} could not be drawn", k + 1)),
+        };
+        let gaps = std::mem::take(&mut lines.gaps);
+        lines.gaps = free_gaps(&mut lines, gaps);
+        lines.grid = set.crossed();
+        Ok(Walls { lines, counts: round_counts, pulled })
+    }
+
+    /// Whether the infill of layer `k` is the same as that of layer `k - 2`, with their walls `w` and `v`.
+    fn same_fill(&self, k: usize, w: &Walls, v: &Walls) -> bool {
+        let of = &self.layers.like;
+        let below = self.set.bottom.max(1) as usize;
+        let shape = |i: usize| if i < below || i - below >= of.len() { usize::MAX } else { of[i - below] };
+        k > 2 && w.counts == v.counts && (0..below + self.set.top.max(1) as usize + 1).all(|i| shape(k + i) == shape(k - 2 + i))
+    }
+
+    fn fill(&self, k: usize, walls: &Walls, joined: bool) -> Result<Fill, String> {
+        let density = match self.set.infill {
+            Some(d) => d,
+            None => return Ok(Vec::new()),
+        };
+        let of = &self.layers.like;
+        let round: &[Part] = match &walls.pulled {
+            Some(p) => p,
+            None => &self.layers.shapes[of[k]],
+        };
+        fill(k, heights(k as u64, self.set).0, density, round, &walls.counts, &self.layers.shapes, of, self.set, joined).ok_or_else(|| format!("the infill of layer {} could not be drawn", k + 1))
+    }
+
+    /// The lines of layer `k`, after a proved check that they do not cross.
+    fn together(&self, k: usize, walls: &Walls, fill: &Fill) -> Result<Drawing, String> {
+        let w = &walls.lines;
+        let mut now = Drawing { outer: w.outer.clone(), inner: w.inner.clone(), fill: fill.clone(), gaps: w.gaps.clone(), grid: w.grid };
         // Lines on their own are the way out if rounding makes the ends that join them cross something.
         // Before that, the gaps that are in the way stay empty, and then all of them.
         for tries in 0..4 {
-            let joined = tries < 3;
-            if tries > 0 && joined && self.now.gaps.is_empty() {
+            if tries > 0 && tries < 3 && now.gaps.is_empty() {
                 continue;
             }
             if tries == 1 {
-                let fill = self.now.fill.clone();
-                let mut both = Drawing { outer: Vec::new(), inner: Vec::new(), fill, gaps: Vec::new(), grid: self.now.grid };
-                self.now.gaps = free_gaps(&mut both, std::mem::take(&mut self.now.gaps));
+                let fill = now.fill.clone();
+                let mut both = Drawing { outer: Vec::new(), inner: Vec::new(), fill, gaps: Vec::new(), grid: now.grid };
+                now.gaps = free_gaps(&mut both, std::mem::take(&mut now.gaps));
             } else if tries > 1 {
-                self.now.gaps.clear();
+                now.gaps.clear();
             }
-            if let Some(density) = set.infill {
-                if !known && tries == 0 || !joined {
-                    self.now.fill = match fill(k, h, density, round, &round_counts, &layers.shapes, of, set, joined) {
-                        Some(f) => f,
-                        None => return Err(format!("the infill of layer {} could not be drawn", k + 1)),
-                    };
-                }
+            if tries == 3 {
+                now.fill = self.fill(k, walls, false)?;
             }
-            if uncrossed(&self.now) {
-                *old = Filled { key, shape, fill: self.now.fill.clone(), gaps: self.now.gaps.clone() };
-                return Ok(());
+            if uncrossed(&now) {
+                return Ok(now);
             }
         }
         Err(format!("the lines of layer {} cross", k + 1))
     }
+
+    /// The lines of layer `k`, for layers one after another.
+    fn draw(&mut self, k: usize) -> Result<Arc<Drawing>, String> {
+        if k >= self.start + self.ready.len() {
+            self.more(k)?;
+        }
+        Ok(self.ready[k - self.start].clone())
+    }
+
+    /// Draws the layers from `from` on.
+    fn more(&mut self, from: usize) -> Result<(), String> {
+        let to = (from + AHEAD).min(self.layers.of.len());
+        // Two layers before them stay.
+        let low = from.saturating_sub(2);
+        let old = self.start.saturating_sub(2);
+        self.walls.drain(..low - old);
+        self.fills.drain(..low - old);
+        let before = self.ready.split_off((low.max(self.start) - self.start).min(self.ready.len()));
+
+        let new: Vec<usize> = (from..to).filter(|&k| k == 0 || self.wall_key(k) != self.wall_key(k - 1)).collect();
+        let mut done = threads::all(new.len(), |i| self.walls(new[i])).into_iter();
+        let mut next = 0;
+        for k in from..to {
+            let one = if next < new.len() && new[next] == k {
+                next += 1;
+                match done.next() {
+                    Some(w) => (k, Arc::new(w?)),
+                    None => return Err("a layer was lost".to_string()),
+                }
+            } else {
+                self.walls[k - 1 - low].clone()
+            };
+            self.walls.push(one);
+        }
+
+        let new: Vec<usize> = (from..to).filter(|&k| k < 2 || !self.same_fill(k, &self.walls[k - low].1, &self.walls[k - 2 - low].1)).collect();
+        let mut done = threads::all(new.len(), |i| self.fill(new[i], &self.walls[new[i] - low].1, true)).into_iter();
+        let mut next = 0;
+        for k in from..to {
+            let one = if next < new.len() && new[next] == k {
+                next += 1;
+                match done.next() {
+                    Some(f) => (k, Arc::new(f?)),
+                    None => return Err("a layer was lost".to_string()),
+                }
+            } else {
+                self.fills[k - 2 - low].clone()
+            };
+            self.fills.push(one);
+        }
+
+        let same = |k: usize| k >= 2 && self.walls[k - low].0 == self.walls[k - 2 - low].0 && self.fills[k - low].0 == self.fills[k - 2 - low].0;
+        let new: Vec<usize> = (from..to).filter(|&k| !same(k)).collect();
+        let mut done = threads::all(new.len(), |i| self.together(new[i], &self.walls[new[i] - low].1, &self.fills[new[i] - low].1)).into_iter();
+        let mut next = 0;
+        let mut ready: Vec<Arc<Drawing>> = Vec::with_capacity(to - from);
+        for k in from..to {
+            let one = if next < new.len() && new[next] == k {
+                next += 1;
+                match done.next() {
+                    Some(d) => Arc::new(d?),
+                    None => return Err("a layer was lost".to_string()),
+                }
+            } else if k - 2 >= from {
+                ready[k - 2 - from].clone()
+            } else {
+                before[k - 2 - low].clone()
+            };
+            ready.push(one);
+        }
+        self.ready = ready;
+        self.start = from;
+        Ok(())
+    }
+}
+
+/// The G-code of a layer for viewing, and how many loops its walls have.
+fn view(k: usize, now: &Drawing, model: &Model, set: &Settings) -> Result<(String, usize), String> {
+    // 1.75 mm filament: pi * 875^2 square micrometres.
+    let area = 2405282;
+    let mut out = String::new();
+    let mut loops = 0;
+    let (h, top) = heights(k as u64, set);
+    let w = set.widths(k);
+    out.push_str(&format!(
+        "; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\nG0 Z{} F1200\n",
+        mm(top as i64), mm(h as i64), mm(top as i64)
+    ));
+    for (feature, group) in [("Outer wall", &now.outer), ("Inner wall", &now.inner)] {
+        if group.is_empty() {
+            continue;
+        }
+        loops += group.len();
+        out.push_str(&format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(w.of(feature) as i64)));
+        for p in group {
+            path(p, true, model, plastic(w.of(feature), h), area, &mut out)?;
+        }
+    }
+    for (feature, lines) in &now.fill {
+        out.push_str(&format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(w.of(feature) as i64)));
+        for p in lines {
+            path(p, false, model, plastic(w.of(feature), h), area, &mut out)?;
+        }
+    }
+    if !now.gaps.is_empty() {
+        out.push_str("; FEATURE: Gap infill\n");
+        for (points, widths) in &now.gaps {
+            for i in 0..widths.len() {
+                let wide = gap_width(widths[i], h);
+                out.push_str(&format!("; LINE_WIDTH: {}\n", mm(wide as i64)));
+                path(&points[i..i + 2], false, model, plastic(wide, h), area, &mut out)?;
+            }
+        }
+    }
+    Ok((out, loops))
 }
 
 fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> {
     let layers = survey(model, set)?;
-    // 1.75 mm filament: pi * 875^2 square micrometres.
-    let area = 2405282;
+    let count = layers.of.len();
     let mut out = String::new();
     out.push_str("; HEADER_BLOCK_START\n; Slicenv fast preview, not for printing\n");
-    out.push_str(&format!("; total layer number: {}\n; HEADER_BLOCK_END\nG90\nM82\n", layers.of.len()));
+    out.push_str(&format!("; total layer number: {}\n; HEADER_BLOCK_END\nG90\nM82\n", count));
     let mut total_loops = 0;
-    let mut painter = Painter::new();
-    for k in 0..layers.of.len() {
-        painter.draw(k, &layers, set)?;
-        let now = &painter.now;
-        let (h, top) = heights(k as u64, set);
-        let w = set.widths(k);
-        out.push_str(&format!(
-            "; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\nG0 Z{} F1200\n",
-            mm(top as i64), mm(h as i64), mm(top as i64)
-        ));
-        for (feature, group) in [("Outer wall", &now.outer), ("Inner wall", &now.inner)] {
-            if group.is_empty() {
-                continue;
-            }
-            total_loops += group.len();
-            out.push_str(&format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(w.of(feature) as i64)));
-            for p in group {
-                path(p, true, model, plastic(w.of(feature), h), area, &mut out)?;
-            }
+    let mut painter = Painter::new(&layers, set);
+    let mut from = 0;
+    while from < count {
+        let mut now: Vec<Arc<Drawing>> = Vec::new();
+        for k in from..(from + AHEAD).min(count) {
+            now.push(painter.draw(k)?);
         }
-        for (feature, lines) in &now.fill {
-            out.push_str(&format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(w.of(feature) as i64)));
-            for p in lines {
-                path(p, false, model, plastic(w.of(feature), h), area, &mut out)?;
-            }
+        for text in threads::all(now.len(), |i| view(from + i, &now[i], model, set)) {
+            let (text, loops) = text?;
+            out.push_str(&text);
+            total_loops += loops;
         }
-        if !now.gaps.is_empty() {
-            out.push_str("; FEATURE: Gap infill\n");
-            for (points, widths) in &now.gaps {
-                for i in 0..widths.len() {
-                    let wide = gap_width(widths[i], h);
-                    out.push_str(&format!("; LINE_WIDTH: {}\n", mm(wide as i64)));
-                    path(&points[i..i + 2], false, model, plastic(wide, h), area, &mut out)?;
-                }
-            }
-        }
+        from += now.len();
     }
     save(out_path, &out)?;
     println!(
         "{{\"layers\":{},\"loops\":{},\"open_chains\":{},\"open_layers\":{},\"triangles\":{}}}",
-        layers.of.len(), total_loops, layers.open_chains, layers.open_layers, model.tris.len()
+        count, total_loops, layers.open_chains, layers.open_layers, model.tris.len()
     );
     Ok(())
 }
