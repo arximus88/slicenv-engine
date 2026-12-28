@@ -23,6 +23,7 @@ mod infill;
 mod printer;
 mod support;
 mod template;
+mod tree;
 
 use std::process::ExitCode;
 

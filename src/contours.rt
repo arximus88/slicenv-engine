@@ -628,7 +628,7 @@ pub fn outset(parts: &[Part], d: f64) -> Option<Vec<Part>> {
 }
 
 /// Whether `p` is inside `part`.
-fn holds(part: &Part, p: Point) -> bool {
+pub fn holds(part: &Part, p: Point) -> bool {
     let mut inside = false;
     for ring in part {
         for i in 0..ring.len() {

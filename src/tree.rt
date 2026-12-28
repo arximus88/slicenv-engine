@@ -1,0 +1,367 @@
+// Copyright 2026 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! Supports like trees. Branches start under what hangs over, and on the way down they lean round the part,
+//! meet and get thicker.
+
+use crate::contours::{self, Part, Point};
+
+/// Lengths are in micrometres.
+pub struct Growth {
+    /// How far a branch may go sideways in one layer.
+    pub lean: f64,
+    /// How far apart the branches start.
+    pub apart: f64,
+    /// The radius at the top, and how much it grows in one layer: at first, and then.
+    pub tip: f64,
+    pub swell: f64,
+    pub taper: f64,
+    /// Where the first of these ends.
+    pub thin: f64,
+    /// The gap beside the part.
+    pub beside: f64,
+    /// Empty layers under what is held, and layers of the roof on the branches.
+    pub above: usize,
+    pub roof: usize,
+    pub plate_only: bool,
+}
+
+/// A branch keeps away from the part as if it had the next of these radii.
+const SIZES: [f64; 4] = [500.0, 1000.0, 2000.0, 3500.0];
+
+/// Branches this far apart lean towards each other.
+const REACH: f64 = 20000.0;
+
+#[derive(Clone, Copy)]
+struct Branch {
+    at: (f64, f64),
+    radius: f64,
+    /// How many started.
+    weight: f64,
+    /// Whether there is a way down to the plate.
+    down: bool,
+}
+
+/// Where branches of one size may not be: `parts[of[k]]` in layer `k`.
+struct Shut {
+    parts: Vec<Vec<Part>>,
+    of: Vec<usize>,
+}
+
+impl Shut {
+    fn at(&self, k: usize) -> &[Part] {
+        &self.parts[self.of[k]]
+    }
+}
+
+fn size(radius: f64) -> usize {
+    SIZES.iter().position(|&s| radius <= s).unwrap_or(SIZES.len() - 1)
+}
+
+fn whole(p: (f64, f64)) -> Point {
+    (p.0.round() as i64, p.1.round() as i64)
+}
+
+fn far(a: (f64, f64), b: (f64, f64)) -> f64 {
+    ((a.0 - b.0) * (a.0 - b.0) + (a.1 - b.1) * (a.1 - b.1)).sqrt()
+}
+
+fn within(parts: &[Part], p: Point) -> bool {
+    parts.iter().any(|part| contours::holds(part, p))
+}
+
+/// The nearest point on the outline of `parts`, and a little further out.
+fn way_out(parts: &[Part], p: (f64, f64)) -> Option<(f64, f64)> {
+    let mut best: Option<(f64, (f64, f64))> = None;
+    for ring in parts.iter().flatten() {
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }]);
+            let (x, y) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+            let long = x * x + y * y;
+            if long == 0.0 {
+                continue;
+            }
+            let t = (((p.0 - a.0 as f64) * x + (p.1 - a.1 as f64) * y) / long).max(0.0).min(1.0);
+            let q = (a.0 as f64 + x * t, a.1 as f64 + y * t);
+            let d = far(p, q);
+            if best.map(|b| d < b.0).unwrap_or(true) {
+                // The outside is on the right of an edge.
+                let l = long.sqrt();
+                best = Some((d, (q.0 + y / l * 3.0, q.1 - x / l * 3.0)));
+            }
+        }
+    }
+    best.map(|b| b.1)
+}
+
+/// The places where branches start under `parts`, at least one for each part that has room for it.
+fn starts(part: &Part, g: &Growth, shut: &[Part]) -> Option<Vec<(f64, f64)>> {
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    let mut inner: Vec<Part> = Vec::new();
+    // A branch that is all under the part is best, but a narrow one gets one as well.
+    for d in [g.tip, g.tip / 2.0, g.tip / 8.0] {
+        inner = contours::inset(part, d)?;
+        if !inner.is_empty() {
+            break;
+        }
+    }
+    let mut add = |p: (f64, f64), least: f64, out: &mut Vec<(f64, f64)>| {
+        // Too close to the part it moves away, but stays under what it holds.
+        let q = if within(shut, whole(p)) { way_out(shut, p).unwrap_or(p) } else { p };
+        if far(p, q) < 0.5 * g.apart && !within(shut, whole(q)) && (q == p || contours::holds(part, whole(q))) && out.iter().all(|&o| far(q, o) >= least) {
+            out.push(q);
+        }
+    };
+    for left in &inner {
+        // Along the edge first: the roof must not hang down there.
+        for ring in left {
+            let mut next = 0.0;
+            let mut gone = 0.0;
+            for i in 0..ring.len() {
+                let (a, b) = (ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }]);
+                let (x, y) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+                let long = (x * x + y * y).sqrt();
+                while next < gone + long {
+                    let t = (next - gone) / long;
+                    add((a.0 as f64 + x * t, a.1 as f64 + y * t), 0.6 * g.apart, &mut out);
+                    next += g.apart / 4.0;
+                }
+                gone += long;
+            }
+        }
+        let (mut low, mut high) = ((i64::MAX, i64::MAX), (i64::MIN, i64::MIN));
+        for p in left.iter().flatten() {
+            low = (low.0.min(p.0), low.1.min(p.1));
+            high = (high.0.max(p.0), high.1.max(p.1));
+        }
+        // The same places for all parts.
+        let step = g.apart;
+        let mut row = (low.1 as f64 / step).ceil();
+        while row * step < high.1 as f64 {
+            // Only the crossings of this row are looked at, or a big plate would take too long.
+            let y = row * step + 0.5;
+            let mut cuts: Vec<f64> = Vec::new();
+            for ring in left {
+                for i in 0..ring.len() {
+                    let (a, b) = (ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }]);
+                    if ((a.1 as f64) < y) != ((b.1 as f64) < y) {
+                        cuts.push(a.0 as f64 + (b.0 - a.0) as f64 * (y - a.1 as f64) / (b.1 - a.1) as f64);
+                    }
+                }
+            }
+            cuts.sort_unstable_by(|a, b| a.total_cmp(b));
+            for c in cuts.chunks(2) {
+                if c.len() < 2 {
+                    break;
+                }
+                let mut column = (c[0] / step).ceil();
+                while column * step < c[1] {
+                    add((column * step, y), 0.6 * step, &mut out);
+                    column += 1.0;
+                }
+            }
+            row += 1.0;
+        }
+    }
+    Some(out)
+}
+
+/// Where branches of radius `size` touch something in each layer, and from where they cannot get to the plate.
+fn closed_to(shapes: &[Vec<Part>], of: &[usize], g: &Growth, size: f64, high: usize, never: &[Part]) -> Option<(Shut, Shut)> {
+    let mut touch = Shut { parts: Vec::new(), of: Vec::new() };
+    let mut stuck = Shut { parts: Vec::new(), of: Vec::new() };
+    let mut last: Vec<usize> = Vec::new();
+    let mut still = false;
+    let never = contours::outset(never, size)?;
+    for k in 0..high {
+        let mut key = vec![of[k]];
+        for i in 1..g.above + 1 {
+            key.push(if k + i < of.len() { of[k + i] } else { usize::MAX });
+        }
+        let same = key == last;
+        if !same {
+            let mut all = contours::outset(&shapes[of[k]], size + g.beside)?;
+            let mut done = vec![of[k]];
+            for &s in &key {
+                if s != usize::MAX && !done.contains(&s) {
+                    done.push(s);
+                    // What is just above needs a gap below it only.
+                    all.append(&mut contours::outset(&shapes[s], size)?);
+                }
+            }
+            all.extend(never.iter().cloned());
+            touch.parts.push(contours::joined(&all)?);
+        }
+        touch.of.push(touch.parts.len() - 1);
+        if same && still {
+            stuck.of.push(stuck.parts.len() - 1);
+            continue;
+        }
+        let mut all = touch.at(k).to_vec();
+        if k > 0 {
+            // From the middle of what is shut below there is no way out in one layer.
+            for part in stuck.at(k - 1) {
+                all.append(&mut contours::inset(part, g.lean)?);
+            }
+        }
+        let all = contours::joined(&all)?;
+        still = same && k > 0 && all == stuck.at(k - 1);
+        if still {
+            stuck.of.push(stuck.parts.len() - 1);
+        } else {
+            stuck.parts.push(all);
+            stuck.of.push(stuck.parts.len() - 1);
+        }
+        last = key;
+    }
+    Some((touch, stuck))
+}
+
+fn circle(b: &Branch) -> Part {
+    let n = 24;
+    vec![(0..n)
+        .map(|i| {
+            let (s, c) = (i as f64 / n as f64 * 2.0 * std::f64::consts::PI).sin_cos();
+            whole((b.at.0 + b.radius * c, b.at.1 + b.radius * s))
+        })
+        .collect()]
+}
+
+/// The branches in each layer under `held`. What no branch can hold comes back as well, by layer. `frame` is
+/// the plate, and branches stay out of `never`.
+pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, frame: [i64; 4], never: &[Part]) -> Option<(Vec<Vec<Part>>, Vec<Vec<Part>>)> {
+    let n = of.len();
+    let mut out: Vec<Vec<Part>> = vec![Vec::new(); n];
+    let mut rest: Vec<Vec<Part>> = vec![Vec::new(); n];
+    let high = match held.iter().rposition(|h| !h.is_empty()) {
+        Some(h) => h + 1,
+        None => return Some((out, rest)),
+    };
+    let mut shut: Vec<(Shut, Shut)> = Vec::new();
+    for s in SIZES {
+        shut.push(closed_to(shapes, of, g, s, high, never)?);
+    }
+    let inside = |p: (f64, f64), r: f64| {
+        let least = |low: i64, high: i64, v: f64| if (high - low) as f64 > 2.0 * r { v.max(low as f64 + r).min(high as f64 - r) } else { v };
+        (least(frame[0], frame[2], p.0), least(frame[1], frame[3], p.1))
+    };
+    let mut now: Vec<Branch> = Vec::new();
+    for j in (0..high).rev() {
+        // Those from the layer above, a little further down.
+        let mut next: Vec<Branch> = Vec::new();
+        now.sort_unstable_by(|a, b| a.at.0.total_cmp(&b.at.0));
+        let mut gone = vec![false; now.len()];
+        for i in 0..now.len() {
+            if gone[i] {
+                continue;
+            }
+            let mut b = now[i];
+            // The nearest one that goes to the same place.
+            let mut near: Option<(f64, usize)> = None;
+            for up in [true, false] {
+                let mut k = i;
+                loop {
+                    if up {
+                        k += 1;
+                    } else if k == 0 {
+                        break;
+                    } else {
+                        k -= 1;
+                    }
+                    if k >= now.len() {
+                        break;
+                    }
+                    let most = near.map(|n| n.0).unwrap_or(REACH);
+                    if (now[k].at.0 - b.at.0).abs() > most {
+                        break;
+                    }
+                    let d = far(now[k].at, b.at);
+                    if !gone[k] && now[k].down == b.down && d < most {
+                        near = Some((d, k));
+                    }
+                }
+            }
+            let class = size(b.radius);
+            // Without a way to the plate it goes to the part.
+            let walls = if b.down { shut[class].1.at(j) } else { shut[class].0.at(j) };
+            let mut wish = b.at;
+            if let Some((d, k)) = near {
+                let o = now[k];
+                if d <= 2.0 * g.lean {
+                    // They are one from here on.
+                    let w = b.weight + o.weight;
+                    let at = ((b.at.0 * b.weight + o.at.0 * o.weight) / w, (b.at.1 * b.weight + o.at.1 * o.weight) / w);
+                    if far(at, b.at) <= 1.5 * g.lean && far(at, o.at) <= 1.5 * g.lean && !within(walls, whole(at)) {
+                        gone[k] = true;
+                        wish = at;
+                        b.radius = b.radius.max(o.radius).max((b.radius * b.radius + o.radius * o.radius).sqrt().min(1.15 * b.radius.max(o.radius)));
+                        b.weight = w;
+                    }
+                } else if d / 2.0 < j as f64 * g.lean {
+                    let step = g.lean.min(d / 2.0);
+                    wish = (b.at.0 + (o.at.0 - b.at.0) / d * step, b.at.1 + (o.at.1 - b.at.1) / d * step);
+                }
+            }
+            // Thicker, if there is room for it.
+            let more = (b.radius + if b.radius < g.thin { g.swell } else { g.taper }).min(SIZES[SIZES.len() - 1]);
+            let from = b.at;
+            let limit = far(wish, from).max(g.lean) * 1.05 + 3.0;
+            let mut placed = false;
+            for (radius, down) in [(more, b.down), (b.radius.min(SIZES[class]), b.down), (b.radius.min(SIZES[class]), false)] {
+                let s = &shut[size(radius)];
+                let walls = if down { s.1.at(j) } else { s.0.at(j) };
+                for start in [wish, from] {
+                    let mut p = inside(start, radius);
+                    if within(walls, whole(p)) {
+                        match way_out(walls, p) {
+                            Some(q) => p = q,
+                            None => continue,
+                        }
+                    }
+                    if far(p, from) <= limit && !within(walls, whole(p)) && far(inside(p, radius), p) < 1.0 {
+                        next.push(Branch { at: p, radius, weight: b.weight, down });
+                        placed = true;
+                        break;
+                    }
+                }
+                if placed || g.plate_only && down {
+                    if placed {
+                        break;
+                    }
+                }
+            }
+            // Otherwise it stands on the part here.
+        }
+        now = next;
+        // New ones, under the roof over this layer.
+        let top = j + g.roof;
+        if top < high && !held[top].is_empty() {
+            for part in &held[top] {
+                let mut found = 0;
+                let walls = shut[0].0.at(j);
+                for p in starts(part, g, walls)? {
+                    if j < 2 {
+                        break;
+                    }
+                    let down = !within(shut[0].1.at(j), whole(p));
+                    if !down && g.plate_only {
+                        continue;
+                    }
+                    found += 1;
+                    if now.iter().all(|b| far(b.at, p) > (0.5 * g.apart).max(b.radius)) {
+                        now.push(Branch { at: p, radius: g.tip, weight: 1.0, down });
+                    }
+                }
+                if found == 0 {
+                    rest[top].push(part.clone());
+                }
+            }
+        }
+        out[j] = now.iter().map(circle).collect();
+    }
+    // Too low for a branch.
+    for top in 0..g.roof.min(high) {
+        rest[top] = held[top].clone();
+    }
+    Some((out, rest))
+}
