@@ -484,6 +484,20 @@ def test_slice_tree_support():
     # On the plate only, what no branch can hold stays bare.
     closed = box(100, 100, 0, 140, 140, 2) + box(118, 118, 2, 122, 122, 5) + box(110, 110, 5, 130, 130, 7)
     assert held(closed, support_on_build_plate_only="1") == {} and min(held(closed)) == 11
+    # A branch that does get to the plate is not cut where it passes over the part's foot, and no roof goes further than the branches.
+    post = box(120, 120, 0, 140, 140, 1) + box(120, 120, 1, 124, 140, 16) + box(120, 120, 16, 140, 140, 18)
+    assert len(held(post, support_on_build_plate_only="1")[78]) == len(held(post)[78])
+    # One that cannot go on in a narrow hole does not take what it holds with it.
+    ring = lambda a, b, *hole: box(100, 100, a, 112, 112, b) + box(*hole[:2], a, *hole[2:], b, hole=True)
+    wide = (102, 102, 110, 110)
+    for m in (0, 0.2):
+        pit = box(100, 100, 0, 112, 112, 1) + ring(1, 6, 103.8 - m, 104.1 - m, 108.6 + m, 109.4 + m) + ring(6, 12, *wide) + box(100, 100, 12, 112, 112, 13.2)
+        layers = held(pit)
+        assert len(layers.get(58, [])) > 5 and 31 in layers, sorted(layers)
+    # At the edge of the plate there is room for branches as well.
+    beam = box(0.6, 20, 0, 3.6, 23, 12) + box(0.6, 50, 0, 3.6, 53, 12) + box(0.6, 20, 12, 3.6, 53, 13.6)
+    layers = held(beam)
+    assert {round(y / 5) for l in layers[56] for _, y in l[2:4]} >= set(range(5, 10)) and 0 in layers
     # Lower than a branch is, or narrower.
     assert held(box(120, 120, 0, 130, 130, 0.6) + box(110, 120, 0.6, 130, 130, 2)) != {}
 
