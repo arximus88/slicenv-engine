@@ -465,6 +465,10 @@ impl Printer {
             top: shells("top_shell_layers", "top_shell_thickness")?,
             bottom: shells("bottom_shell_layers", "bottom_shell_thickness")?,
             bridge: Some(c.or("bridge_angle", 0.0, 360.0, 0.0)?).filter(|&a| a > 0.0),
+            single_top: c.first("top_surface_pattern") == "monotonicline",
+            single_bottom: c.first("bottom_surface_pattern") == "monotonicline",
+            lone_top: c.on("only_one_wall_top"),
+            lone_first: c.on("only_one_wall_first_layer"),
         };
 
         let push = c.within("default_acceleration", 0.0, 100000.0)?;
@@ -984,7 +988,10 @@ impl<'a> Pen<'a> {
                 self.lift(self.z.max((self.top + hop).min(p.tall)));
             }
         }
-        self.accelerate(pace.push);
+        // For a hop to the next line another acceleration is not worth it.
+        if pull || d > p.least_travel || self.push == 0.0 || self.push > pace.push {
+            self.accelerate(pace.push);
+        }
         let from = self.at.map(|a| far(a, to)).unwrap_or(0.0);
         self.steps.push(Step::Move(format!("G1 {}", self.xy(to)), from / 1000.0, pace.speed, false));
         self.at = Some(to);
@@ -1171,12 +1178,17 @@ impl<'a> Pen<'a> {
             }
             seams.push(s);
         }
+        let order = if !closed && self.p.set.single(feature) { sweep(paths) } else { Vec::new() };
+        let mut done = vec![false; paths.len()];
         while !left.is_empty() {
             let (mut best, mut start, mut least) = (0, 0, f64::MAX);
             if let Some(at) = self.at {
                 // Looking at every line for each one would take too long on a full plate.
                 for n in 0..left.len().min(2000) {
                     let i = left[n];
+                    if !order.is_empty() && order[i].iter().any(|&j| !done[j]) {
+                        continue;
+                    }
                     let p = &paths[i];
                     if closed && !back {
                         for s in 0..p.len() {
@@ -1198,7 +1210,9 @@ impl<'a> Pen<'a> {
                 start = seams[left[0]];
             }
             // The order of the others stays, because neighbours are next to each other in it.
-            let p = &paths[left.remove(best)];
+            let line = left.remove(best);
+            done[line] = true;
+            let p = &paths[line];
             let mut points: Vec<Point> = Vec::with_capacity(p.len() + 1);
             if closed {
                 for i in 0..p.len() + 1 {
@@ -1237,6 +1251,46 @@ impl<'a> Pen<'a> {
         }
         Ok(())
     }
+}
+
+/// The lines that have to be there before each one, so that single lines next to each other always lie on the
+/// same side of the last one and shine the same. All of `paths` go in one direction, those of a part in order.
+fn sweep(paths: &[Vec<Point>]) -> Vec<Vec<usize>> {
+    let mut before: Vec<Vec<usize>> = vec![Vec::new(); paths.len()];
+    let longest = paths.iter().filter(|p| p.len() == 2).max_by(|a, b| far(a[0], a[1]).total_cmp(&far(b[0], b[1])));
+    let (a, b) = match longest {
+        Some(p) => (p[0], p[1]),
+        None => return before,
+    };
+    // At 45 degrees or at 135.
+    let turned = ((b.0 - a.0) > 0) != ((b.1 - a.1) > 0);
+    let place = |p: Point| if turned { (p.0 + p.1, p.1 - p.0) } else { (p.0 - p.1, p.0 + p.1) };
+    let mut all: Vec<(i64, i64, i64, usize)> = Vec::new();
+    for (i, p) in paths.iter().enumerate() {
+        let (a, b) = (place(p[0]), place(p[p.len() - 1]));
+        all.push(((a.0 + b.0) / 2, a.1.min(b.1), a.1.max(b.1), i));
+    }
+    all.sort_unstable();
+    // The next line is the first one that is more than rounding away.
+    let mut step = i64::MAX;
+    for i in 1..all.len() {
+        let d = all[i].0 - all[i - 1].0;
+        if d > 100 {
+            step = step.min(d);
+        }
+    }
+    let mut first = 0;
+    for i in 0..all.len() {
+        while all[i].0 - all[first].0 > step.saturating_add(step / 2) {
+            first += 1;
+        }
+        for j in first..i {
+            if all[i].0 - all[j].0 > 100 && all[j].1 < all[i].2 && all[i].1 < all[j].2 {
+                before[all[i].3].push(all[j].3);
+            }
+        }
+    }
+    before
 }
 
 /// Whether the way from `a` to `b` meets no wall and no line that could be seen.
@@ -1545,6 +1599,8 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     if !nozzle {
         body.push_str(&format!("M104 S{}\nM109 S{}\n", p.nozzle.0, p.nozzle.0));
     }
+    // For programs that show the file, or look for lines outside the plate.
+    body.push_str("; FEATURE: Custom\n");
     body.push_str(&start);
     if nozzle && !has(&start, "M109") {
         // It has not waited, and cold plastic must not be pushed.
@@ -1717,6 +1773,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     if p.side_fan.is_some() {
         body.push_str("M106 P2 S0\n");
     }
+    body.push_str("; FEATURE: Custom\n");
     body.push_str(&end);
     // Whatever the end G-code does, the heaters must be off after it.
     for (now, wait) in [("M104", "M109"), ("M140", "M190")] {
@@ -1734,7 +1791,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let volume = used * p.filament as f64 / 1.0e9;
     let (body, prepare, total) = timed(&body, p);
     let mut out = String::new();
-    out.push_str("; HEADER_BLOCK_START\n; generated by slicenv-engine, not tried on a printer yet\n");
+    out.push_str("; HEADER_BLOCK_START\n; generated by slicenv-engine\n");
     out.push_str(&format!("; model printing time: {}; total estimated time: {}\n", clock::words(total - prepare), clock::words(total)));
     out.push_str(&format!("; total layer number: {}\n; filament_diameter: {}\n; max_z_height: {}\n; HEADER_BLOCK_END\n\n", count, ((p.filament as f64 / std::f64::consts::PI).sqrt() / 5.0).round() / 100.0, mm(height as i64)));
     out.push_str("; EXECUTABLE_BLOCK_START\n");
