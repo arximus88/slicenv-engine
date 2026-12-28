@@ -144,7 +144,6 @@ pub fn times(text: &str, limits: &Limits) -> Vec<f64> {
                     start = (j * sign / radius * across, -i * sign / radius * across);
                     let r = (x * x + y * y).sqrt().max(1.0e-9);
                     end = (-y * sign / r * across, x * sign / r * across);
-                    most = most.min((push[0].max(1.0) * radius).sqrt());
                 }
                 let space = (across * across + d[2] * d[2]).sqrt();
                 let length = if space > 0.0 { space } else { d[3].abs() };
@@ -168,6 +167,10 @@ pub fn times(text: &str, limits: &Limits) -> Vec<f64> {
                             force = force.min(limits.push[a] / part);
                         }
                     }
+                }
+                if arc {
+                    // To turn takes acceleration as well.
+                    most = most.min((force * radius).sqrt());
                 }
                 let mut from = most.min(moves.last().map(|m| m.speed).unwrap_or(f64::MAX));
                 for a in 0..4 {
