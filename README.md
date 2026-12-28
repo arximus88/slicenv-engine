@@ -86,7 +86,7 @@ To use a compiler of your own, set `RATTLE` to the `rattle` folder of an Open Ra
 
 [`blood`](blood) is a second program for `preview` only, with the same command line and `protocol 1`, written in [Blood](https://github.com/anomalyco/blood). It has no proofs, only tests, and does not make G-code for a printer. It is there for speed: on 56 real models it takes 6 ms (median) where the engine takes 25 ms, and 12 ms instead of 100 ms with two walls and solid layers. A release has it next to the engine as `slicenv-preview`, and Slicenv draws the layers with it while you edit.
 
-By default it draws the outer wall only. `--walls N` adds inner walls, and `--top N` and `--bottom N` add solid layers.
+By default it draws the outer wall only. `--walls`, `--inner-width`, `--infill`, `--top` and `--bottom` mean the same as for the engine, but `--top` and `--bottom` also work without `--infill`. The lines of the infill are not joined along the walls, and there are no bridges and no gap infill.
 
 ```sh
 ./blood/build.sh           # downloads Blood 0.0.25, tests and builds build/slicenv-engine-blood
