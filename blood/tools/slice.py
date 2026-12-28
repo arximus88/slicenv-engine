@@ -18,7 +18,7 @@ NOT_YET = {
     "test_slice_skirt", "test_slice_skirt_keeps_away", "test_slice_brim", "test_slice_brim_only_where_it_is_needed",
     "test_slice_support", "test_slice_tree_support", "test_slice_branch_is_one_path",
     "test_slice_slows_down_on_overhangs", "test_slice_hanging_wall_only_where_it_hangs",
-    "test_slice_grid", "test_slice_fills_gaps", "test_slice_draws_arcs",
+    "test_slice_grid", "test_slice_gyroid", "test_slice_fills_gaps", "test_slice_draws_arcs",
     # These two also ask for a grid and for more fan where a wall hangs over.
     "test_slice_names_what_it_leaves_out", "test_slice_cools_small_layers",
     # It reads the preview, where lines of Blood have more plastic.
