@@ -720,6 +720,25 @@ def test_slice_fills_gaps():
     assert all(abs(l[4] * math.pi * 0.875 ** 2 / math.dist(l[2], l[3]) - (1.1 - 0.84 + 0.2 * (1 - math.pi / 4)) * 0.2 * 0.98) < 0.002 for l in gap if math.dist(l[2], l[3]) > 5)
 
 
+def test_slice_draws_arcs():
+    ring = lambda r, way, n: [(120 + r * math.cos(way * i * 2 * math.pi / n), 120 + r * math.sin(way * i * 2 * math.pi / n)) for i in range(n)]
+    tube = stl(prism(ring(12, 1, 200), 2) + prism(ring(9, -1, 200), 2))
+    (plain, a), (short, b) = (sliced(tube, enable_arc_fitting=v) for v in ("0", "enabled"))
+    assert "\nG3 " in b and "\nG2 " in b and "\nG3 " not in a and "\nG2 " not in a
+    p, q = Print(a), Print(b)
+    assert abs(sum(l[4] for l in p.lines) - sum(l[4] for l in q.lines)) < 1e-3 * sum(l[4] for l in p.lines)
+    assert abs(json.loads(plain.stdout)["seconds"] - json.loads(short.stdout)["seconds"]) <= 5
+    # The walls are round, and there are far fewer commands.
+    for l in q.lines:
+        if l[1] == "Outer wall" and l[0]:
+            assert min(abs(math.dist(l[2], (120, 120)) - r) for r in (11.79, 9.21)) < 0.013, l
+    walls = lambda text: len(re.findall(r"^G[123] X.* E", text.split("; CHANGE_LAYER")[5].split("FEATURE: Outer wall")[1].split("; FEATURE")[0], re.M))
+    assert walls(b) < walls(a) / 5, (walls(a), walls(b))
+    # What has corners keeps them.
+    for shape in (ring(12, 1, 12), ring(3, 1, 16), [(100, 100), (120, 100), (120, 120), (100, 120)]):
+        assert not Print(sliced(stl(prism(shape, 2)), enable_arc_fitting="1")[1]).arcs
+
+
 def test_open_mesh_is_counted():
     r, _ = run(stl(box(0, 0, 0, 10, 10, 2)[:-1]))
     report = json.loads(r.stdout)

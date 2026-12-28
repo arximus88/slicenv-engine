@@ -58,6 +58,7 @@ class Print:
     """What a printer would do with a file. Fails on a command that could harm it or the part."""
 
     def __init__(self, text, plate=(0, 0, 256, 256), hop=0.4, least=1.0, lazy=False):
+        self.arcs = 0
         self.lines, self.fans, self.times, self.heat, self.steps = [], [], [], {}, []
         x = y = None
         z, e, back, speed, layer, feature, push, fan = 0.0, 0.0, 0.0, 0.0, -1, None, None, 0
@@ -87,13 +88,25 @@ class Print:
                 self.fans.append((layer, fan))
             elif code[0] == "M204" and "S" in word:
                 push = word["S"]
-            elif code[0] == "G1" and relative:
-                assert all(c[0] in "XYZEF" for c in code[1:]), line
+            elif code[0] in ("G1", "G2", "G3") and relative:
+                assert all(c[0] in ("XYZEF" if code[0] == "G1" else "XYIJEF") for c in code[1:]), line
                 speed = word.get("F", speed)
                 assert speed > 0, line
                 to = (word.get("X", x), word.get("Y", y), word.get("Z", z))
                 far = 0.0 if x is None or to[0] is None else math.dist((x, y), to[:2])
                 feed = word.get("E", 0.0)
+                way = [(x, y), to[:2]]
+                if code[0] != "G1" and layer >= 0:
+                    # The arc as short lines, with both ends as far from the centre.
+                    c = (x + word["I"], y + word["J"])
+                    r = math.dist(c, way[0])
+                    assert feed > 0 and abs(math.dist(c, way[1]) - r) < 0.003, line
+                    a, b = (math.atan2(q[1] - c[1], q[0] - c[0]) for q in way)
+                    turn = (b - a) % (2 * math.pi) if code[0] == "G3" else -((a - b) % (2 * math.pi))
+                    n = max(2, math.ceil(abs(turn) * 30))
+                    way = [way[0]] + [(c[0] + r * math.cos(a + turn * i / n), c[1] + r * math.sin(a + turn * i / n)) for i in range(1, n)] + [way[1]]
+                    far = abs(turn) * r
+                    self.arcs += 1
                 if layer >= 0:
                     self.times[layer] += 60 * max(far, abs(to[2] - z), abs(feed) if not far else 0) / speed
                 if "X" in word:
@@ -101,7 +114,8 @@ class Print:
                 if feed > 0 and "X" in word:
                     assert self.heat.get("M109", 0) >= 150, "cold extrusion"
                     assert back == 0 and abs(z - top) < 1e-9, line
-                    self.lines.append((layer, feature, (x, y), to[:2], feed, speed / 60, push, fan))
+                    for p, q in zip(way, way[1:]):
+                        self.lines.append((layer, feature, p, q, feed / (len(way) - 1), speed / 60, push, fan))
                 elif feed > 0:
                     back = round(back - feed, 5)
                     assert back <= 0, line

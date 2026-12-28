@@ -52,7 +52,9 @@ With `enable_support`, what hangs over further than `support_threshold_angle` al
 
 With `auto_brim`, only things that are over 6 times as high as their foot is wide, or that stand on less than 50 mm², get a brim. This rule is ours, so its width is not the same as in OrcaSlicer.
 
-Not there yet: arcs and timelapse.
+With `enable_arc_fitting`, at least four lines in a row that stay within 0.012 mm of a circle are written as one arc (`G2`, `G3`).
+
+Not there yet: timelapse.
 
 ## Building
 
