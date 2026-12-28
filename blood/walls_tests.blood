@@ -31,3 +31,17 @@ test "a clockwise shell still shrinks and comes out anticlockwise" {
     assert pts[3].x == -1789500 && pts[3].y == 210500
     assert pts[0].x == 789500 && pts[0].y == 210500
 }
+
+test "a wall keeps its distance from the tip of a cut that has no width" {
+    let out = Contours {}
+    let path: Vec<Point> = [Point { x: 0.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }, Point { x: 10.0, y: 10.0 },
+                           Point { x: 5.0, y: 10.0 }, Point { x: 5.0, y: 4.998 }, Point { x: 5.0, y: 5.0 },
+                           Point { x: 3.0, y: 10.0 }, Point { x: 0.0, y: 10.0 }]
+    add_ring(mut out, path)
+    let work = Offset {}
+    let graph = Graph {}
+    let scratch: Vec<Point> = []
+    assert !prepare(out, 0, 0.2, mut work)
+    let .Some(walls) = clip(work.curves, mut graph, mut scratch) else { assert false; return }
+    for p in walls.points { assert (p.x - 5.0).abs() > 0.199 || p.y < 4.8 || p.y > 9.0 }
+}
