@@ -469,6 +469,52 @@ priv fn island(c: Contours, i: u64) -> Contours {
     out
 }
 
+// The same outline with fewer points: from each one that stays the line goes
+// on for as long as it passes all points in between within `tol`. Every
+// point narrows the directions that it may take. For the borders of the
+// infill this is enough, and there is much less to compare.
+priv fn coarse(c: Contours, tol: f64) -> Contours {
+    let out = Contours {}
+    for ring in c.rings {
+        let p = c.points.view_of()[ring.begin..ring.end]
+        let begin = out.points.len()
+        out.points.push(p[0])
+        let a = p[0]
+        let limited = false
+        let right = a
+        let left = a
+        for i in 1..p.len() {
+            let v = sub(p[i], a)
+            let len2 = dot(v, v)
+            if len2 > tol * tol {
+                // The tangents to the circle round this point.
+                let along = (len2 - tol * tol).sqrt()
+                let r = Point { x: v.x * along + v.y * tol, y: v.y * along - v.x * tol }
+                let l = Point { x: v.x * along - v.y * tol, y: v.y * along + v.x * tol }
+                if !limited || cross(right, r) > 0.0 { right = r }
+                if !limited || cross(left, l) < 0.0 { left = l }
+                limited = true
+            }
+            let d = sub(p[next(i, p.len())], a)
+            let fits = !limited || (cross(right, d) >= 0.0 && cross(d, left) >= 0.0)
+            // The line has to go beyond this point, or the outline turned back.
+            if fits && dot(d, v) >= len2 { continue }
+            out.points.push(p[i])
+            a = p[i]
+            limited = false
+        }
+        let area2 = twice_area(out.points.view_of()[begin..out.points.len()])
+        if out.points.len() < begin + 3 || (area2 > 0.0) != (ring.area2 > 0.0) || area2 == 0.0 {
+            out.points.truncate(begin)
+            for q in p { out.points.push(q) }
+            area2 = ring.area2
+        }
+        out.rings.push(Ring { begin, end: out.points.len(), lo: ring.lo, hi: ring.hi, area2 })
+    }
+    relink(mut out)
+    out
+}
+
 // The islands of at least so many square millimetres.
 priv fn large(move c: Contours, area: f64) -> Contours {
     let small = false

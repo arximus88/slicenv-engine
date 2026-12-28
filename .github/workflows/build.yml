@@ -29,6 +29,7 @@ jobs:
           python3 blood/tools/preview.py "$PWD/build/slicenv-engine-blood"
           python3 blood/tools/accuracy.py build/slicenv-engine-blood
           python3 blood/tools/regression.py build/slicenv-engine-blood
+          python3 blood/tools/slice.py build/slicenv-engine-blood
       - name: Test and pack
         run: ./pack.sh
       - uses: actions/upload-artifact@v4
@@ -56,6 +57,7 @@ jobs:
           python -X utf8 blood/tools/preview.py "$(cygpath -w "$PWD/engine/slicenv-preview.exe")"
           python -X utf8 blood/tools/accuracy.py engine/slicenv-preview.exe
           python -X utf8 blood/tools/regression.py engine/slicenv-preview.exe
+          python -X utf8 blood/tools/slice.py engine/slicenv-preview.exe
   release:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [linux, windows]

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 namespace slicenv
 
-@derive(Copy)
 priv struct Settings {
     first: u64 = 200
     step: u64 = 200

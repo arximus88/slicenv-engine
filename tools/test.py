@@ -1019,13 +1019,14 @@ def test_bad_input_is_an_error():
         assert run(good, *options)[0].returncode == 2
 
 
-failed = 0
-part, parts = map(int, sys.argv[2].split("/")) if len(sys.argv) > 2 else (1, 1)
-for name, test in [(n, t) for n, t in globals().items() if n.startswith("test_")][part - 1::parts]:
-    try:
-        test()
-        print("ok    ", name, flush=True)
-    except Exception as e:
-        failed += 1
-        print("FAILED", name, type(e).__name__, e)
-sys.exit(failed > 0)
+if __name__ == "__main__":
+    failed = 0
+    part, parts = map(int, sys.argv[2].split("/")) if len(sys.argv) > 2 else (1, 1)
+    for name, test in [(n, t) for n, t in globals().items() if n.startswith("test_")][part - 1::parts]:
+        try:
+            test()
+            print("ok    ", name, flush=True)
+        except Exception as e:
+            failed += 1
+            print("FAILED", name, type(e).__name__, e)
+    sys.exit(failed > 0)

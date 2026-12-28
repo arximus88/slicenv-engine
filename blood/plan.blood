@@ -62,6 +62,8 @@ priv const OVERLAP: f64 = 0.15
 
 priv fn layer_shape(stack: Stack, k: u64) -> view Contours from { stack } { stack.shapes[stack.of[k] - stack.base].contours }
 
+priv fn rough_shape(stack: Stack, k: u64) -> view Contours from { stack } { stack.shapes[stack.of[k] - stack.base].rough }
+
 // Whether a part gets only one wall, because nothing is above it.
 priv fn alone(contours: Contours, i: u64, stack: Stack, k: u64, p: Printer, mut w: Bench) -> bool fails { Invalid } {
     if p.shell.walls < 2 { return false }
@@ -128,14 +130,15 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
     }
     if room.rings.is_empty() { return out }
     relink(mut room)
+    room = coarse(room, 0.004)
     let near: Vec<Link> = []
     let count = neighbours(stack, k, p.shell, mut near)
     let empty = Contours {}
     let small = if p.shell.infill > 0 { SMALL } else { 0.0 }
     let places = if k + 1 < stack.of.len() {
-        if k > 0 { sort_places(room, near, count, layer_shape(stack, k + 1), layer_shape(stack, k - 1), line, small, mut w)? }
-        else { sort_places(room, near, count, layer_shape(stack, k + 1), empty, line, small, mut w)? }
-    } else if k > 0 { sort_places(room, near, count, empty, layer_shape(stack, k - 1), line, small, mut w)? }
+        if k > 0 { sort_places(room, near, count, rough_shape(stack, k + 1), rough_shape(stack, k - 1), line, small, mut w)? }
+        else { sort_places(room, near, count, rough_shape(stack, k + 1), empty, line, small, mut w)? }
+    } else if k > 0 { sort_places(room, near, count, empty, rough_shape(stack, k - 1), line, small, mut w)? }
     else { sort_places(room, near, count, empty, empty, line, small, mut w)? }
     if p.shell.infill == 100 {
         places.solid = together(places.solid, places.sparse, mut w)?
@@ -150,7 +153,7 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
             let part = island(places.bottom, i)
             let (c, s) = match p.bridge_angle {
                 .Some(a) => (std.f64.cos(a), std.f64.sin(a)),
-                .None => bridge_angle(part, layer_shape(stack, k - 1), gap, mut w)? ?? (cos, sin),
+                .None => bridge_angle(part, rough_shape(stack, k - 1), gap, mut w)? ?? (cos, sin),
             }
             let middles = inset(part, 0.5 * gap, mut w)
             draw_lines(middles, gap, c, s, true, 0.5 * gap, mut out.groups[BRIDGE])
@@ -185,7 +188,7 @@ priv fn neighbours(stack: Stack, k: u64, s: Shell, mut out: Vec<Link>) -> u64 {
     // Equal shapes are always next to each other.
     for n in stack.of[k - s.bottom]..=stack.of[k + s.top] {
         if n == stack.of[k] { continue }
-        add_edges(stack.shapes[n - stack.base].contours, false, mut out)
+        add_edges(stack.shapes[n - stack.base].rough, false, mut out)
         count += 1
     }
     count
