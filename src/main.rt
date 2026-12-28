@@ -35,7 +35,7 @@ use infill::Path;
 const LIMIT: u64 = 1 << 30;
 
 /// The number after the version is the protocol: what the options and the output mean.
-const VERSION: &str = "slicenv-engine 0.1.1 protocol 1";
+const VERSION: &str = "slicenv-engine 0.2.0 protocol 1";
 
 /// The widths of the lines, in micrometres.
 #[derive(Clone, Copy)]
