@@ -154,9 +154,9 @@ fn half(a: Point, b: Point) -> Point {
     ((a.0 + b.0).div_euclid(2), (a.1 + b.1).div_euclid(2))
 }
 
-/// The lines along the middle of a narrow `part`. Pieces under `least` long are left out. If the triangles
-/// do not come out right, there are none.
-pub fn middle(part: &Part, least: f64) -> Vec<Strip> {
+/// The lines along the middle of a narrow `part`. Pieces under `least` long are left out, and
+/// none is narrower than `narrow`. If the triangles do not come out right, there are none.
+pub fn middle(part: &Part, least: f64, narrow: f64) -> Vec<Strip> {
     let mut round = 0.0;
     let (mut low, mut high) = ((i64::MAX, i64::MAX), (i64::MIN, i64::MIN));
     for ring in part {
@@ -260,7 +260,7 @@ pub fn middle(part: &Part, least: f64) -> Vec<Strip> {
         }
     }
     prune(&net, &inside, &mut ways);
-    trace(&net, &inside, &mut ways, least)
+    trace(&net, &inside, &mut ways, least, narrow)
 }
 
 fn find(sides: &[(usize, usize, usize)], a: usize, b: usize) -> usize {
@@ -325,7 +325,7 @@ fn prune(net: &Net, inside: &[bool], ways: &mut Vec<[usize; 3]>) {
 }
 
 /// Goes along the triangles from end to end, and from fork to fork.
-fn trace(net: &Net, inside: &[bool], ways: &mut Vec<[usize; 3]>, least: f64) -> Vec<Strip> {
+fn trace(net: &Net, inside: &[bool], ways: &mut Vec<[usize; 3]>, least: f64, narrow: f64) -> Vec<Strip> {
     let mut out = Vec::new();
     // Rings without an end come last.
     for loops in [false, true] {
@@ -349,6 +349,11 @@ fn trace(net: &Net, inside: &[bool], ways: &mut Vec<[usize; 3]>, least: f64) -> 
                     let on = count(&ways[t]) == 2;
                     ways[t][back] = NONE;
                     if !on {
+                        if t == start && points.len() > 3 {
+                            // Round and back.
+                            widths.push(widths[0]);
+                            points.push(points[0]);
+                        }
                         break;
                     }
                     let i = match (0..3).find(|&k| ways[t][k] != NONE) {
@@ -365,7 +370,10 @@ fn trace(net: &Net, inside: &[bool], ways: &mut Vec<[usize; 3]>, least: f64) -> 
                     t = ways[t][i];
                     ways[from][i] = NONE;
                 }
-                let strip = smooth(&points, &widths);
+                let mut strip = smooth(&points, &widths);
+                for w in strip.1.iter_mut() {
+                    *w = w.max(narrow);
+                }
                 if strip.0.len() > 1 && (1..strip.0.len()).map(|i| far(strip.0[i - 1], strip.0[i])).sum::<f64>() >= least {
                     out.push(strip);
                 }
