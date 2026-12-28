@@ -446,6 +446,8 @@ priv struct Stack {
     // Number of the first shape that is still here, and the shape of each layer.
     base: u64 = 0
     of: Vec<u64> = []
+    // The corner of the model.
+    low: Point = Point { x: 0.0, y: 0.0 }
 }
 
 priv fn pile(mut stack: Stack, move group: Shapes) {

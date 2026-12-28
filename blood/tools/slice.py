@@ -90,7 +90,7 @@ def test_closes_a_cavity():
     """What is missing in the middle of the layers below and above is found, not only at their edges."""
     hollow = engine.box(100, 100, 0, 130, 130, 5) + engine.box(107, 107, 2, 123, 123, 3, hole=True)
     long = lambda k, *names: sum(math.dist(l[2], l[3]) for l in lines if l[0] == k and l[1] in names)
-    for pattern in ("grid", "line"):
+    for pattern in ("grid", "line", "gyroid"):
         lines = Print(engine.sliced(stl(hollow), sparse_infill_pattern=pattern)[1], lazy=True).lines
         assert long(15, "Bridge") > 16 * 16 / 0.5 and long(9, "Top surface") > 16 * 16 / 0.5, pattern
         assert not any(long(k, "Bridge", "Top surface") for k in (5, 8, 12, 17))

@@ -9,7 +9,7 @@ priv fn plain_values() -> Vec<(str, str)> {
         ("draft_shield", "disabled"), ("ironing_type", "no ironing"), ("fuzzy_skin", "none"),
         ("xy_contour_compensation", "0"), ("xy_hole_compensation", "0"), ("seam_slope_type", "none"),
         ("slow_down_layers", "0"), ("wall_generator", "classic"), ("use_firmware_retraction", "0"), ("thick_bridges", "0"),
-        ("sparse_infill_pattern", "grid|line|zig-zag|rectilinear|alignedrectilinear"),
+        ("sparse_infill_pattern", "grid|gyroid|line|zig-zag|rectilinear|alignedrectilinear"),
         ("top_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
         ("bottom_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
         ("internal_solid_infill_pattern", "monotonic|zig-zag|rectilinear"),
@@ -43,6 +43,11 @@ priv struct Pace { width: u64, speed: f64, push: f64, flow: f64 = 1.0 }
 @derive(Copy, Eq)
 priv enum Seam { Aligned, Back, Nearest, Random }
 
+// The sparse infill: lines in one direction, turned on every layer, in both
+// directions on each layer, or curves that are different on each.
+@derive(Copy, Eq)
+priv enum Infill { Lines, Grid, Gyroid }
+
 // The layers and what is in them. Heights are in micrometres.
 @derive(Copy)
 priv struct Shell {
@@ -52,8 +57,7 @@ priv struct Shell {
     // How far the first layer is pulled in, because it is pressed wide.
     foot: f64
     infill: u64
-    // Whether the lines of the sparse infill cross.
-    grid: bool
+    pattern: Infill
     top: u64
     bottom: u64
     // Whether the lines that are seen are single ones, not joined.
@@ -264,7 +268,11 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         walls: whole(within(c, "wall_loops", 1.0, 1000.0)?).to_u64()
         foot: within_or(c, "elefant_foot_compensation", 0.0, 1.0, 0.0)?
         infill: whole(within(c, "sparse_infill_density", 0.0, 100.0)?).to_u64()
-        grid: first_value(c, "sparse_infill_pattern") == "grid"
+        pattern: match first_value(c, "sparse_infill_pattern") {
+            "grid" => .Grid,
+            "gyroid" => .Gyroid,
+            _ => .Lines,
+        }
         top: shell_layers(c, "top_shell_layers", "top_shell_thickness", step)?
         bottom: shell_layers(c, "bottom_shell_layers", "bottom_shell_thickness", step)?
         single_top: first_value(c, "top_surface_pattern") == "monotonicline"

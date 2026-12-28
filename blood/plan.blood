@@ -228,8 +228,11 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
         let width = spacing(paces[SPARSE].width, h)
         let middles = inset(places.sparse, 0.5 * width, mut w)
         let step = width * 100.0 / p.shell.infill.to_f64()
-        if p.shell.grid { draw_grid(middles, 2.0 * step, width, mut out.groups[SPARSE]) }
-        else { draw_lines(middles, step, cos, sin, true, false, width, mut out.groups[SPARSE]) }
+        match p.shell.pattern {
+            .Lines => draw_lines(middles, step, cos, sin, true, false, width, mut out.groups[SPARSE]),
+            .Grid => draw_grid(middles, 2.0 * step, width, mut out.groups[SPARSE]),
+            .Gyroid => draw_gyroid(middles, stack.low, (p.shell.first + k * p.shell.step).to_f64() / 1000.0, step, width, mut out.groups[SPARSE]),
+        }
     }
     out
 }
@@ -291,7 +294,7 @@ priv fn shape_at(stack: Stack, i: u64, below: u64) -> u64 {
 // Whether everything that the lines of layer `k` depend on is as two layers
 // below, where they go in the same direction.
 priv fn repeats(stack: Stack, k: u64, s: Shell) -> bool {
-    if k < 3 { return false }
+    if k < 3 || (s.pattern is .Gyroid && s.infill > 0 && s.infill < 100) { return false }
     let below = std.num.max(s.bottom, 1)
     let above = std.num.max(s.top, 1)
     for i in 0..(below + above + 1) { if shape_at(stack, k + i, below) != shape_at(stack, k - 2 + i, below) { return false } }
