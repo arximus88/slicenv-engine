@@ -2,14 +2,14 @@
 
 The slicing engine of [Slicenv](https://github.com/arximus88/slicenv), written in [Rattle](https://github.com/openrattleorg/rattle), a Rust-like language whose compiler checks proofs about the code.
 
-**It is an experiment: so far a real printer, a Bambu Lab A1, has made one cube with it.** Version 0.1 draws a fast preview: the walls and the infill of every layer, in milliseconds, for Slicenv to show while OrcaSlicer or Bambu Studio is still slicing. The goal is a full engine.
+**It is an experiment: so far a Bambu Lab A1 has printed a cube and a small table on tree supports with it, both in PLA.** `preview` draws the walls and the infill of every layer in milliseconds, for Slicenv to show while OrcaSlicer or Bambu Studio is still slicing. `slice` writes G-code for a printer. The goal is a full engine.
 
 ```sh
 slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]
                  [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]
 slicenv-engine slice MODEL.stl OUT.gcode --settings FILE
 slicenv-engine capabilities # {"preview":1,"slice":1}
-slicenv-engine --version    # slicenv-engine 0.1.1 protocol 1
+slicenv-engine --version    # slicenv-engine 0.2.0 protocol 1
 ```
 
 `MODEL.stl` is a binary STL in millimetres, already placed on the plate. Lengths are in micrometres. By default there is one wall and no infill; `--inner-width`, for everything but the outer wall, is the same as `--width`, `--top` is 4 and `--bottom` is 3. `OUT.gcode` has Bambu Studio's comments (`CHANGE_LAYER`, `Z_HEIGHT`, `FEATURE`, `LINE_WIDTH`) and is **for viewing only**. A one-line JSON report goes to stdout; `open_chains` above 0 means that the mesh has holes. `capabilities` lists the commands, each with the version of its options and output; 0.1.1 and older do not have it. The exit code is 0 on success, 1 for a bad file and 2 for bad options.
