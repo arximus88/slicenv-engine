@@ -694,6 +694,7 @@ def test_gaps_are_filled():
     # Round a tube it is one line, as long as the middle of its side.
     ring = lambda r, way: [(20 + r * math.cos(way * i * math.pi / 90), 20 + r * math.sin(way * i * math.pi / 90)) for i in range(180)]
     got = fill(stl(prism(ring(10, 1)) + prism(ring(8.9, -1))))
+    assert all(p[0] == p[-1] for g in got for p in g.lines["Gap infill"][-1:] if len(g.lines["Gap infill"]) == 1)
     assert all(abs(length(g, "Gap infill") - 2 * math.pi * 9.45) < 0.6 for g in got)
     # It gets narrower with the wall, and ends where it is too narrow.
     r, got = run(stl(prism([(0, 0), (30, 0), (30, 0.8), (0, 1.3)])), "--walls", "2", "--infill", "15")
@@ -706,6 +707,15 @@ def test_slice_fills_gaps():
     p = Print(sliced(stl(box(100, 100, 0, 130, 101.1, 2)), gap_infill_speed="77", slow_down_for_layer_cooling="0")[1])
     gap = [l for l in p.lines if l[1] == "Gap infill" and l[0]]
     assert gap and {round(l[5]) for l in gap} == {77}
+    assert sliced(stl(box(100, 100, 0, 130, 101.1, 2)), gap_infill_speed="0.0")[1]
+    # A bar at 45 degrees where the infill only just fits, and does not on some layers: each has one or the other.
+    s = math.sqrt(0.5)
+    for thick in (1.9, 1.94, 1.96, 1.98, 2.0, 2.04):
+        bar = [(100 + (x - y) * s, 100 + (x + y) * s) for x, y in ((0, 0), (60, 0), (60, thick), (0, thick))]
+        p = Print(sliced(stl(prism(bar, 1.4)), bottom_shell_layers="7", elefant_foot_compensation="0", initial_layer_line_width="0.42")[1])
+        for k in range(1, 7):
+            used = sum(l[4] for l in p.lines if l[0] == k) * math.pi * 0.875 ** 2 / 0.98
+            assert 0.93 < used / (60 * thick * 0.2) < 1.04, (thick, k, used / (60 * thick * 0.2))
     # 0.3 mm of plastic between the walls.
     assert all(abs(l[4] * math.pi * 0.875 ** 2 / math.dist(l[2], l[3]) - (1.1 - 0.84 + 0.2 * (1 - math.pi / 4)) * 0.2 * 0.98) < 0.002 for l in gap if math.dist(l[2], l[3]) > 5)
 

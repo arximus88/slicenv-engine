@@ -585,7 +585,7 @@ impl Printer {
             solid: pace("internal_solid_infill_speed", 0.0, "internal_solid_infill_acceleration", push)?,
             top: pace("top_surface_speed", 0.0, "top_surface_acceleration", push)?,
             bridge: pace("bridge_speed", 0.0, "bridge_acceleration", outer.push)?,
-            gap: if matches!(c.first("gap_infill_speed"), "" | "0") { pace("internal_solid_infill_speed", 0.0, "default_acceleration", push)? } else { pace("gap_infill_speed", 0.0, "default_acceleration", push)? },
+            gap: if c.or("gap_infill_speed", 0.0, 2000.0, 0.0)? == 0.0 { pace("internal_solid_infill_speed", 0.0, "default_acceleration", push)? } else { pace("gap_infill_speed", 0.0, "default_acceleration", push)? },
             first_wall: pace("initial_layer_speed", 0.0, "initial_layer_acceleration", push)?,
             first_fill: pace("initial_layer_infill_speed", 0.0, "initial_layer_acceleration", push)?,
             hanging,

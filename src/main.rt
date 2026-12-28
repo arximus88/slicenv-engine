@@ -336,6 +336,29 @@ struct Filled {
     /// The walls that it was checked with.
     shape: Shape,
     fill: Vec<(&'static str, Vec<Path>)>,
+    gaps: Vec<Strip>,
+}
+
+/// Leaves out the gaps that cross a line of `d`, which has none itself. Halves that pass need no closer look.
+fn free_gaps(d: &mut Drawing, gaps: Vec<Strip>) -> Vec<Strip> {
+    let mut out = Vec::new();
+    let mut groups = vec![gaps];
+    while let Some(group) = groups.pop() {
+        if group.is_empty() {
+            continue;
+        }
+        d.gaps = group;
+        let free = slicing::uncrossed(&edges(d));
+        let mut group = std::mem::take(&mut d.gaps);
+        if free {
+            out.append(&mut group);
+        } else if group.len() > 1 {
+            let rest = group.split_off(group.len() / 2);
+            groups.push(rest);
+            groups.push(group);
+        }
+    }
+    out
 }
 
 /// The walls of a layer `height` high.
@@ -368,15 +391,18 @@ fn walls(parts: &[Part], count: u64, w: Widths, height: u64, full: bool) -> Opti
         }
         if full {
             // The infill does not go where a line does not fit.
-            let half = (0.5 - OVERLAP) * line;
-            let (more, missed) = contours::inside(part, left + half)?;
+            // What is too narrow for sparse infill is solid.
+            let half = spacing(w.solid.min(w.top), height) / 2.0 - OVERLAP * line;
+            let (_, missed) = contours::inside(part, left + half)?;
             if missed {
+                // Here the thinnest hair counts, because it gets infill.
+                let more = contours::inset(part, left + half)?;
                 narrow.append(&mut unreached(part, left, &more, half)?);
             }
         }
         outer.extend(middle.into_iter().flatten());
     }
-    let gaps = narrow.iter().flat_map(|p| gaps::middle(p, GAP_LENGTH)).collect();
+    let gaps = narrow.iter().flat_map(|p| gaps::middle(p, GAP_LENGTH, GAP_WIDTH)).collect();
     Some(Drawing { outer, inner, fill: Vec::new(), gaps })
 }
 
@@ -664,6 +690,8 @@ fn survey(model: &Model, set: &Settings) -> Result<Layers, String> {
 struct Painter {
     now: Drawing,
     drawn: Shape,
+    /// The gaps between these walls. Some layers have infill in the way.
+    gaps: Vec<Strip>,
     /// Of the last even and of the last odd layer.
     filled: [Filled; 2],
 }
@@ -671,8 +699,8 @@ struct Painter {
 impl Painter {
     fn new() -> Painter {
         let none = (usize::MAX, 0, false);
-        let filled = || Filled { key: Vec::new(), shape: none, fill: Vec::new() };
-        Painter { now: Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new() }, drawn: none, filled: [filled(), filled()] }
+        let filled = || Filled { key: Vec::new(), shape: none, fill: Vec::new(), gaps: Vec::new() };
+        Painter { now: Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new() }, drawn: none, gaps: Vec::new(), filled: [filled(), filled()] }
     }
 
     /// Leaves the lines of layer `k` in `now`, after a proved check that they do not cross.
@@ -700,6 +728,9 @@ impl Painter {
                 None => return Err(format!("the walls of layer {} could not be drawn", k + 1)),
             };
             self.drawn = shape;
+            let gaps = std::mem::take(&mut self.now.gaps);
+            self.now.fill.clear();
+            self.gaps = free_gaps(&mut self.now, gaps);
         }
         let mut key = vec![h as usize];
         if set.infill.is_some() {
@@ -713,13 +744,11 @@ impl Painter {
         if known && old.shape == shape {
             // These walls and this infill have been checked together.
             self.now.fill = old.fill.clone();
+            self.now.gaps = old.gaps.clone();
             return Ok(());
         }
         self.now.fill = if known { old.fill.clone() } else { Vec::new() };
-        if !self.now.gaps.is_empty() && !slicing::uncrossed(&edges(&Drawing { outer: self.now.outer.clone(), inner: self.now.inner.clone(), fill: Vec::new(), gaps: self.now.gaps.clone() })) {
-            // Better a gap than a layer that cannot be printed.
-            self.now.gaps.clear();
-        }
+        self.now.gaps = self.gaps.clone();
         // Lines on their own are the way out if rounding makes the ends that join them cross something.
         // Before that, the gaps that are in the way stay empty, and then all of them.
         for tries in 0..4 {
@@ -730,10 +759,7 @@ impl Painter {
             if tries == 1 {
                 let fill = self.now.fill.clone();
                 let mut both = Drawing { outer: Vec::new(), inner: Vec::new(), fill, gaps: Vec::new() };
-                self.now.gaps.retain(|g| {
-                    both.gaps = vec![g.clone()];
-                    slicing::uncrossed(&edges(&both))
-                });
+                self.now.gaps = free_gaps(&mut both, std::mem::take(&mut self.now.gaps));
             } else if tries > 1 {
                 self.now.gaps.clear();
             }
@@ -746,7 +772,7 @@ impl Painter {
                 }
             }
             if slicing::uncrossed(&edges(&self.now)) {
-                *old = Filled { key, shape, fill: self.now.fill.clone() };
+                *old = Filled { key, shape, fill: self.now.fill.clone(), gaps: self.now.gaps.clone() };
                 return Ok(());
             }
         }
