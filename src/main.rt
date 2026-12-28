@@ -88,14 +88,24 @@ struct Settings {
     /// Only one wall where nothing is above, and on the first layer.
     lone_top: bool,
     lone_first: bool,
-    /// Whether sparse infill has lines in both directions on each layer.
-    grid: bool,
+    sparse: Pattern,
+}
+
+/// The lines of sparse infill.
+#[derive(Clone, Copy, PartialEq)]
+enum Pattern {
+    /// In one direction, turned on every layer.
+    Lines,
+    /// In both directions on each layer.
+    Grid,
+    /// Curves that are different on each layer.
+    Gyroid,
 }
 
 impl Settings {
-    /// Whether the lines of the sparse infill cross.
-    fn crossed(&self) -> bool {
-        self.grid && self.infill.map(|d| d > 0 && d < 100).unwrap_or(false)
+    /// Whether there is any sparse infill with this pattern.
+    fn has(&self, pattern: Pattern) -> bool {
+        self.sparse == pattern && self.infill.map(|d| d > 0 && d < 100).unwrap_or(false)
     }
 
     fn single(&self, feature: &str) -> bool {
@@ -510,8 +520,10 @@ fn fill(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64], sha
     if density > 0 {
         let line = spacing(w.sparse, height);
         let step = line * 100.0 / density as f64;
-        out.push(("Sparse infill", if set.crossed() {
+        out.push(("Sparse infill", if set.has(Pattern::Grid) {
             infill::grid(&places.sparse, 2.0 * step, line / 2.0, line, joined)?
+        } else if set.has(Pattern::Gyroid) {
+            infill::gyroid(&places.sparse, heights(k as u64, set).1 as f64, step, line, line, joined)?
         } else {
             infill::hatch(&places.sparse, step, line / 2.0, line, turned, joined)?
         }));
@@ -850,7 +862,7 @@ impl<'a> Painter<'a> {
         };
         let gaps = std::mem::take(&mut lines.gaps);
         lines.gaps = free_gaps(&mut lines, gaps);
-        lines.grid = set.crossed();
+        lines.grid = set.has(Pattern::Grid);
         Ok(Walls { lines, counts: round_counts, pulled })
     }
 
@@ -859,7 +871,7 @@ impl<'a> Painter<'a> {
         let of = &self.layers.like;
         let below = self.set.bottom.max(1) as usize;
         let shape = |i: usize| if i < below || i - below >= of.len() { usize::MAX } else { of[i - below] };
-        k > 2 && w.counts == v.counts && (0..below + self.set.top.max(1) as usize + 1).all(|i| shape(k + i) == shape(k - 2 + i))
+        k > 2 && !self.set.has(Pattern::Gyroid) && w.counts == v.counts && (0..below + self.set.top.max(1) as usize + 1).all(|i| shape(k + i) == shape(k - 2 + i))
     }
 
     fn fill(&self, k: usize, walls: &Walls, joined: bool) -> Result<Fill, String> {
@@ -1074,7 +1086,7 @@ fn main() -> ExitCode {
         return usage();
     }
     let widths = Widths::all(420);
-    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3, bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false, grid: false };
+    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3, bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false, sparse: Pattern::Lines };
     let (mut width, mut inner_width) = (420, None);
     let mut i = 4;
     while i < args.len() {

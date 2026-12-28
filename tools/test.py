@@ -602,7 +602,7 @@ def test_slice_names_what_it_leaves_out():
         return json.loads(r.stdout)["ignored"]
     # These ask for what the engine does anyway, also if written in another way.
     assert left(sparse_infill_pattern="grid", infill_direction="45.0", infill_wall_overlap="15%", print_sequence="by layer", bridge_density="100%", post_process="") == []
-    for name, value in [("sparse_infill_pattern", "gyroid"), ("infill_direction", "30"), ("infill_wall_overlap", "15"), ("top_surface_pattern", "concentric"),
+    for name, value in [("sparse_infill_pattern", "honeycomb"), ("infill_direction", "30"), ("infill_wall_overlap", "15"), ("top_surface_pattern", "concentric"),
                         ("print_sequence", "by object"), ("reduce_crossing_wall", "1"), ("small_perimeter_threshold", "3"), ("filament_shrink", "99%"), ("post_process", "x.py")]:
         assert left(**{name: value}) == [name], name
     # Supports only matter if there are any.
@@ -629,6 +629,39 @@ def test_slice_grid():
                     for k in (0, 1):
                         if max(abs(p[k] - a[k]) for p in (b, c, d)) < 0.01:
                             assert min(b[1 - k], d[1 - k]) - max(a[1 - k], c[1 - k]) < 0.01
+
+
+def test_slice_gyroid():
+    ell = box(100, 100, 0, 130, 115, 8) + box(100, 100, 0, 115, 130, 8)
+    for density in (10, 40):
+        r, text = sliced(stl(ell), sparse_infill_pattern="gyroid", sparse_infill_density=f"{density}%", enable_arc_fitting="0")
+        assert r.returncode == 0 and json.loads(r.stdout)["ignored"] == [], r
+        z, feature, at, on, lines, starts = 0, "", (0, 0), False, {}, 0
+        for line in text.splitlines():
+            if line.startswith("; Z_HEIGHT: "):
+                z = float(line[12:])
+            elif line.startswith("; FEATURE: "):
+                feature, on = line[11:], False
+            elif m := re.match(r"G1 X(\S+) Y(\S+)( E(\S+))?", line):
+                to, draws = (float(m[1]), float(m[2])), m[3] is not None and float(m[4]) > 0
+                if draws and feature == "Sparse infill":
+                    lines.setdefault(z, []).append((at, to))
+                    starts += not on
+                at, on = to, draws
+        # On the surface, but for what goes along the walls and where two curves would touch.
+        turn = math.tau / (2.4584 * 0.407 * 100 / density)
+        total = far = 0
+        for z, group in lines.items():
+            for a, b in group:
+                x, y, w = ((a[0] + b[0]) / 2 - 100) * turn, ((a[1] + b[1]) / 2 - 100) * turn, z * turn
+                f = math.sin(x) * math.cos(y) + math.sin(y) * math.cos(w) + math.sin(w) * math.cos(x)
+                slope = math.hypot(math.cos(x) * math.cos(y) - math.sin(w) * math.sin(x), math.cos(y) * math.cos(w) - math.sin(x) * math.sin(y))
+                total += math.dist(a, b)
+                far += math.dist(a, b) if abs(f) > 0.05 * max(slope, 0.5) else 0
+        want = (28.4 * 13.4 + 13.4 * 15) * density / 100 / 0.407 * len(lines)
+        assert 0.9 < total / want < 1.35 and far < 0.3 * total, (density, total / want, far / total)
+        # Most of a layer is one path.
+        assert starts < 4 * len(lines), (starts, len(lines))
 
 
 def test_slice_seams():
