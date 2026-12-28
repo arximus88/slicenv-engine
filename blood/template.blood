@@ -1,0 +1,454 @@
+// SPDX-License-Identifier: Apache-2.0
+// The placeholders of OrcaSlicer's start, end and layer change G-code:
+// `[name]`, `{expression}` and `{if condition}` ... `{elsif condition}` ...
+// `{else}` ... `{endif}`. What is not known is an error and never text for
+// the printer.
+namespace slicenv
+
+// How deep brackets may go.
+priv const DEEPEST: u64 = 100
+
+priv enum Value { Int { v: i64 }, Num { v: f64 }, Text { v: str }, Bool { v: bool } }
+
+priv fn number_of(v: Value) -> f64 fails { Invalid } {
+    match v {
+        .Int(i) => i.to_f64(),
+        .Num(n) => n,
+        .Text(t) => fail Invalid { reason: "\"$t\" is not a number" },
+        .Bool(b) => if b { 1.0 } else { 0.0 },
+    }
+}
+
+priv fn yes(v: Value) -> bool fails { Invalid } { number_of(v)? != 0.0 }
+
+priv fn show_value(v: Value, mut out: std.bytes.Bytes) {
+    match v {
+        .Int(i) => out.push_i64(i),
+        .Num(n) => six(n, mut out),
+        .Text(t) => out.push_str(t),
+        .Bool(b) => out.push_str(if b { "true" } else { "false" }),
+    }
+}
+
+// A fixed number of decimals, without those at the end that are zero if
+// `short`. The value has to be below 10^12 and is rounded to nearest.
+priv fn decimals(mut out: std.bytes.Bytes, v: f64, digits: u64, short: bool) {
+    let scale: u64 = 1
+    for _ in 0..digits { scale *= 10 }
+    let a = v.abs()
+    let ones = a.to_u64()
+    let rest = ((a - ones.to_f64()) * scale.to_f64() + 0.5).to_u64()
+    if rest >= scale {
+        ones += 1
+        rest -= scale
+    }
+    if v < 0.0 && (ones != 0 || rest != 0) { out.push_byte('-') }
+    out.push_u64(ones)
+    if short && rest == 0 || digits == 0 { return }
+    out.push_byte('.')
+    while scale > 1 {
+        scale /= 10
+        out.push_byte('0' + (rest / scale).to_u8())
+        rest = rest % scale
+        if short && rest == 0 { return }
+    }
+}
+
+// A number with six digits, as OrcaSlicer writes it, but never with an exponent.
+priv fn six(v: f64, mut out: std.bytes.Bytes) {
+    let digits: u64 = 5
+    let size = v.abs()
+    while size >= 10.0 && digits > 0 {
+        size = size / 10.0
+        digits -= 1
+    }
+    while size < 1.0 && digits < 9 {
+        size = size * 10.0
+        digits += 1
+    }
+    decimals(mut out, v, digits, true)
+}
+
+priv struct Expression {
+    text: Vec<u8>
+    at: u64 = 0
+    // Whether the value matters. What is skipped only has to be well formed.
+    live: bool
+    deep: u64 = 0
+    now: Moment
+}
+
+priv fn skip_space(mut e: Expression) {
+    while e.at < e.text.len() && std.bytes.is_space(e.text[e.at]) { e.at += 1 }
+}
+
+priv fn take(mut e: Expression, sign: str) -> bool {
+    skip_space(mut e)
+    if e.at + sign.len() > e.text.len() { return false }
+    for i in 0..sign.len() { if e.text[e.at + i] != sign.byte(i) { return false } }
+    e.at += sign.len()
+    true
+}
+
+priv fn need_sign(mut e: Expression, sign: str) fails { Invalid } {
+    if !take(mut e, sign) { fail Invalid { reason: "$sign is missing" } }
+}
+
+@inline
+priv fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+@inline
+priv fn word_part(c: u8) -> bool { digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+priv fn as_text(bytes: [u8]) -> str { std.bytes.to_str(bytes) ?? "?" }
+
+// The word that comes next, without taking it.
+priv fn next_word(mut e: Expression) -> str {
+    skip_space(mut e)
+    let to = e.at
+    while to < e.text.len() && word_part(e.text[to]) { to += 1 }
+    as_text(e.text.view_of()[e.at..to])
+}
+
+priv fn take_word(mut e: Expression, word: str) -> bool {
+    if next_word(mut e) != word { return false }
+    e.at += word.len()
+    true
+}
+
+priv fn at_end(mut e: Expression) fails { Invalid } {
+    skip_space(mut e)
+    if e.at < e.text.len() { fail Invalid { reason: "the end is not clear" } }
+}
+
+priv fn whole_value(mut e: Expression, k: Known) -> Value fails { Invalid } {
+    let v = choice(mut e, k)?
+    at_end(mut e)?
+    v
+}
+
+priv fn deeper(mut e: Expression) fails { Invalid } {
+    e.deep += 1
+    if e.deep > DEEPEST { fail Invalid { reason: "too many brackets" } }
+}
+
+priv fn choice(mut e: Expression, k: Known) -> Value fails { Invalid } {
+    deeper(mut e)?
+    let answer = either(mut e, k)?
+    if !take(mut e, "?") {
+        e.deep -= 1
+        return answer
+    }
+    let live = e.live
+    let first = live && yes(answer)?
+    e.live = first
+    let a = choice(mut e, k)?
+    need_sign(mut e, ":")?
+    e.live = live && !first
+    let b = choice(mut e, k)?
+    e.live = live
+    e.deep -= 1
+    if first { a } else { b }
+}
+
+priv fn either(mut e: Expression, k: Known) -> Value fails { Invalid } {
+    let a = both(mut e, k)?
+    while take(mut e, "||") || take_word(mut e, "or") {
+        let live = e.live
+        let known = live && yes(a)?
+        e.live = live && !known
+        let b = both(mut e, k)?
+        a = Value.Bool(known || (e.live && yes(b)?))
+        e.live = live
+    }
+    a
+}
+
+priv fn both(mut e: Expression, k: Known) -> Value fails { Invalid } {
+    let a = compared(mut e, k)?
+    while take(mut e, "&&") || take_word(mut e, "and") {
+        let live = e.live
+        let open = live && yes(a)?
+        e.live = open
+        let b = compared(mut e, k)?
+        a = Value.Bool(open && yes(b)?)
+        e.live = live
+    }
+    a
+}
+
+priv fn compared(mut e: Expression, k: Known) -> Value fails { Invalid } {
+    let a = sum_of(mut e, k)?
+    let signs: [str; 7] = ["==", "!=", "<>", "<=", ">=", "<", ">"]
+    for sign in signs {
+        if !take(mut e, sign) { continue }
+        let b = sum_of(mut e, k)?
+        if !e.live { return Value.Bool(false) }
+        let (less, same) = match (a, b) {
+            (.Text(x), .Text(y)) => (x < y, x == y),
+            _ => {
+                let x = number_of(a)?
+                let y = number_of(b)?
+                (x < y, x == y)
+            },
+        }
+        return Value.Bool(match sign {
+            "==" => same,
+            "!=" | "<>" => !same,
+            "<=" => less || same,
+            ">=" => !less,
+            "<" => less,
+            _ => !less && !same,
+        })
+    }
+    a
+}
+
+priv fn sum_of(mut e: Expression, k: Known) -> Value fails { Invalid } {
+    let a = product(mut e, k)?
+    while true {
+        let sign: u8 = if take(mut e, "+") { '+' } else if take(mut e, "-") { '-' } else { 0 }
+        if sign == 0 { break }
+        let b = product(mut e, k)?
+        a = count(e.live, sign, a, b)?
+    }
+    a
+}
+
+priv fn product(mut e: Expression, k: Known) -> Value fails { Invalid } {
+    let a = single(mut e, k)?
+    while true {
+        let sign: u8 = if take(mut e, "*") { '*' } else if take(mut e, "/") { '/' } else if take(mut e, "%") { '%' } else { 0 }
+        if sign == 0 { break }
+        let b = single(mut e, k)?
+        a = count(e.live, sign, a, b)?
+    }
+    a
+}
+
+priv const TOO_BIG: str = "the result is out of range"
+
+// Two whole numbers stay whole, also when divided.
+priv fn count_whole(sign: u8, x: i64, y: i64) -> i64 fails { Invalid } {
+    let far = 4611686018427387904
+    let small = x.abs() < far && y.abs() < far
+    match sign {
+        '+' => if small { return x + y },
+        '-' => if small { return x - y },
+        '*' => if (x.to_f64() * y.to_f64()).abs() < 4.0e18 { return x * y },
+        '/' => if y != 0 && small { return x / y },
+        _ => if y != 0 && small { return x % y },
+    }
+    fail Invalid { reason: TOO_BIG }
+}
+
+priv fn count(live: bool, sign: u8, a: Value, b: Value) -> Value fails { Invalid } {
+    if !live { return Value.Int(0) }
+    match (a, b) {
+        (.Int(x), .Int(y)) => return Value.Int(count_whole(sign, x, y)?),
+        _ => {},
+    }
+    if sign == '+' && a is .Text(x) {
+        let out = std.bytes.Bytes.new()
+        out.push_str(x)
+        show_value(b, mut out)
+        return Value.Text(as_text(out))
+    }
+    let x = number_of(a)?
+    let y = number_of(b)?
+    let v = match sign {
+        '+' => x + y,
+        '-' => x - y,
+        '*' => x * y,
+        '/' => x / y,
+        _ => x - (x / y).trunc() * y,
+    }
+    if !(v.abs() < 1.0e12) { fail Invalid { reason: TOO_BIG } }
+    Value.Num(v)
+}
+
+priv fn single(mut e: Expression, k: Known) -> Value fails { Invalid } {
+    deeper(mut e)?
+    let v = atom(mut e, k)?
+    e.deep -= 1
+    v
+}
+
+priv fn atom(mut e: Expression, k: Known) -> Value fails { Invalid } {
+    if take(mut e, "(") {
+        let v = choice(mut e, k)?
+        need_sign(mut e, ")")?
+        return v
+    }
+    if take(mut e, "-") {
+        let v = single(mut e, k)?
+        return count(e.live, '-', Value.Int(0), v)?
+    }
+    if take(mut e, "+") { return single(mut e, k)? }
+    if take(mut e, "!") || take_word(mut e, "not") {
+        let v = single(mut e, k)?
+        return Value.Bool(e.live && !yes(v)?)
+    }
+    if take(mut e, "\"") {
+        let out: Vec<u8> = []
+        while e.at < e.text.len() && e.text[e.at] != '"' {
+            if e.text[e.at] == '\\' && e.at + 1 < e.text.len() { e.at += 1 }
+            out.push(e.text[e.at])
+            e.at += 1
+        }
+        need_sign(mut e, "\"")?
+        return Value.Text(as_text(out))
+    }
+    skip_space(mut e)
+    let start = e.at
+    while e.at < e.text.len() && (digit(e.text[e.at]) || e.text[e.at] == '.') { e.at += 1 }
+    if e.at > start {
+        let digits = as_text(e.text.view_of()[start..e.at])
+        let number: Option<i64> = try std.num.parse_i64(digits)
+        if number is .Some(i) { return Value.Int(i) }
+        let v = std.num.parse_f64(digits) ?? std.f64.INFINITY
+        if !(v < 1.0e12) { fail Invalid { reason: "$digits is not a number" } }
+        return Value.Num(v)
+    }
+    let name = next_word(mut e)
+    if name.is_empty() { fail Invalid { reason: "a value is missing" } }
+    e.at += name.len()
+    if take(mut e, "(") { return called(mut e, k, name)? }
+    if name == "true" { return Value.Bool(true) }
+    if name == "false" { return Value.Bool(false) }
+    let index: Option<u64> = .None
+    if take(mut e, "[") {
+        let i = choice(mut e, k)?
+        need_sign(mut e, "]")?
+        if e.live {
+            let v = number_of(i)?
+            if i is .Text(_) || !(v >= 0.0 && v < 1000.0 && v == v.trunc()) {
+                fail Invalid { reason: "$name has no such place" }
+            }
+            index = .Some(v.to_u64())
+        }
+    }
+    if !e.live { return Value.Int(0) }
+    let .Some(v) = look_up(k, e.now, name, index) else { fail Invalid { reason: "$name is not known" } }
+    v
+}
+
+priv fn called(mut e: Expression, k: Known, name: str) -> Value fails { Invalid } {
+    let values: Vec<Value> = []
+    values.push(choice(mut e, k)?)
+    while take(mut e, ",") { values.push(choice(mut e, k)?) }
+    need_sign(mut e, ")")?
+    if !e.live { return Value.Int(0) }
+    let first = number_of(values[0])?
+    if values.len() == 2 && (name == "max" || name == "min") {
+        let second = number_of(values[1])?
+        let other = if name == "max" { second > first } else { second < first }
+        return values[if other { 1u64 } else { 0u64 }].clone()
+    }
+    if values.len() == 1 && name == "int" { return Value.Int(first.to_i64()) }
+    if values.len() == 1 && name == "round" { return Value.Int(whole(first)) }
+    fail Invalid { reason: "$name() is not supported yet" }
+}
+
+// One `{if}` that is still open.
+@derive(Copy)
+priv struct Branch {
+    // Whether the text round it is written.
+    outside: bool
+    // Whether one of its branches has been chosen.
+    done: bool
+    now: bool
+    last: bool = false
+}
+
+priv fn condition(mut e: Expression, k: Known) -> bool fails { Invalid } {
+    let v = whole_value(mut e, k)?
+    e.live && yes(v)?
+}
+
+priv fn innermost(open: [Branch]) -> Branch fails { Invalid } {
+    if open.is_empty() || open[open.len() - 1].last { fail Invalid { reason: "there is no if" } }
+    open[open.len() - 1]
+}
+
+// What is between curly brackets: a value to write or a change of branch.
+priv fn curly(mut e: Expression, k: Known, mut open: Vec<Branch>, mut out: std.bytes.Bytes) fails { Invalid } {
+    if take_word(mut e, "if") {
+        let now = condition(mut e, k)?
+        open.push(Branch { outside: e.live, done: now, now })
+    } else if take_word(mut e, "elsif") {
+        let b = innermost(open)?
+        e.live = b.outside && !b.done
+        let now = condition(mut e, k)?
+        open[open.len() - 1] = Branch { outside: b.outside, done: b.done || now, now }
+    } else if take_word(mut e, "else") {
+        at_end(mut e)?
+        let b = innermost(open)?
+        open[open.len() - 1] = Branch { outside: b.outside, done: b.done, now: b.outside && !b.done, last: true }
+    } else if take_word(mut e, "endif") {
+        at_end(mut e)?
+        if open.is_empty() { fail Invalid { reason: "there is no if" } }
+        open.truncate(open.len() - 1)
+    } else {
+        let v = whole_value(mut e, k)?
+        if e.live { show_value(v, mut out) }
+    }
+}
+
+// Where the bracket at `start` is closed.
+priv fn closing(all: [u8], start: u64) -> u64 {
+    let is_curly = all[start] == '{'
+    let quoted = false
+    let escaped = false
+    for i in (start + 1)..all.len() {
+        let c = all[i]
+        if escaped { escaped = false; continue }
+        if c == '\\' && quoted { escaped = true }
+        else if is_curly {
+            if c == '"' { quoted = !quoted }
+            else if c == '}' && !quoted { return i }
+        } else if c == '\n' { return NONE }
+        else if c == ']' { return i }
+    }
+    NONE
+}
+
+priv fn expand(what: str, text: str, k: Known, now: Moment) -> str fails { Invalid } {
+    let all = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.new()
+    let open: Vec<Branch> = []
+    let i: u64 = 0
+    let line: u64 = 1
+    while i < all.len() {
+        let live = open.is_empty() || open[open.len() - 1].now
+        let c = all[i]
+        if c != '{' && c != '[' {
+            if c == '}' && live { fail Invalid { reason: "$what, line $line: a } too many" } }
+            if c == '\n' { line += 1 }
+            if live { out.push_byte(c) }
+            i += 1
+            continue
+        }
+        let end = closing(all, i)
+        if end == NONE { fail Invalid { reason: "$what, line $line: a bracket is not closed" } }
+        let part = Vec.with_capacity<u8>(end - i)
+        for x in all.view_of()[(i + 1)..end] { part.push(x) }
+        let shown = as_text(part)
+        i = end + 1
+        if c == '[' {
+            if !live { continue }
+            let .Some(v) = look_up(k, now, shown.trim(), .None) else {
+                fail Invalid { reason: "$what, line $line: $shown: not known" }
+            }
+            show_value(v, mut out)
+            continue
+        }
+        let e = Expression { text: move part, live, now }
+        try { curly(mut e, k, mut open, mut out)? } catch {
+            Invalid { reason } => fail Invalid { reason: "$what, line $line: $shown: $reason" }
+        }
+    }
+    if !open.is_empty() { fail Invalid { reason: "$what, an if has no endif" } }
+    if !out.is_empty() && out.byte(out.len() - 1) != '\n' { out.push_byte('\n') }
+    as_text(out)
+}

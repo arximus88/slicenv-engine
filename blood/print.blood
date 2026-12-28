@@ -1,0 +1,512 @@
+// SPDX-License-Identifier: Apache-2.0
+// G-code for a printer. The layers are drawn, planned and written by all the
+// threads at once; between those steps one thread only links them: where the
+// seams go and where each layer ends.
+namespace slicenv
+
+// Where M73 may be put in, and the seconds before it.
+@derive(Copy)
+priv struct Mark { at: u64, time: f64 }
+
+priv struct Written {
+    text: std.bytes.Bytes = std.bytes.Bytes.new()
+    marks: Vec<Mark> = []
+    seconds: f64 = 0.0
+    // The fan at the first command for it, where that is, and at the end.
+    // -1 if a command of the printer's own may have set it.
+    fan: i64 = -1
+    fan_at: u64 = 0
+    fan_end: u64 = 0
+    last_fan: i64 = -1
+}
+
+priv fn feed(mut out: std.bytes.Bytes, e: i64) {
+    if e < 0 { out.push_byte('-') }
+    let v = e.unsigned_abs()
+    out.push_u64(v / 100000)
+    out.push_byte('.')
+    out.push_byte('0' + (v / 10000 % 10).to_u8())
+    pair(mut out, v / 100 % 100)
+    pair(mut out, v % 100)
+}
+
+@inline
+priv fn place(mut out: std.bytes.Bytes, v: i64) {
+    if v < 0 { out.push_byte('-') }
+    millimetres(mut out, v.unsigned_abs())
+}
+
+@derive(Copy)
+priv struct Share { speed: f64, length: f64 }
+
+priv fn layer_time(fixed: f64, shares: [Share], cap: f64) -> f64 {
+    let total = fixed
+    for s in shares { total += s.length / least(s.speed, cap) }
+    total
+}
+
+// A layer that would take too little time to cool gets slower lines, the
+// fastest first. Returns the highest speed and the seconds.
+priv fn cool(n: Pen, p: Printer) -> (f64, f64) {
+    let fixed = 0.0
+    let shares: Vec<Share> = []
+    for s in n.steps {
+        match s.kind {
+            .Draw => {
+                let known = false
+                for x in mut shares { if x.speed == s.speed { x.length += s.length; known = true; break } }
+                if !known { shares.push(Share { speed: s.speed, length: s.length }) }
+            },
+            .Travel | .Lift | .Feed | .Wipe => fixed += s.length / s.speed,
+            _ => {},
+        }
+    }
+    let cap = std.f64.INFINITY
+    let time = layer_time(fixed, shares, cap)
+    if !p.slow_down || time >= p.short { return (cap, time) }
+    let slow = p.slowest
+    let fast = 2000.0
+    for _ in 0..40u64 {
+        let middle = 0.5 * (slow + fast)
+        if layer_time(fixed, shares, middle) < p.short { fast = middle } else { slow = middle }
+    }
+    (slow, layer_time(fixed, shares, slow))
+}
+
+// The seconds of each step.
+priv fn time_steps(n: Pen, cap: f64, before: XY, p: Printer) -> Vec<f64> {
+    let spent = Vec.filled(n.steps.len(), 0.0f64)
+    let c = new_clock(p.pace)
+    c.at = [before.x.to_f64() / 1000.0, before.y.to_f64() / 1000.0, 0.0, 0.0]
+    for i in 0..n.steps.len() {
+        let s = n.steps[i]
+        let d: [f64; 4] = [0.0, 0.0, 0.0, s.e.to_f64() / 100000.0]
+        match s.kind {
+            .Push => { set_push(mut c, 0, s.speed); set_push(mut c, 1, s.speed) },
+            .Own => {
+                c.relative = false
+                c.relative_e = true
+                follow_text(mut c, as_text(n.text.view_of()[s.a..s.b]), i, mut spent)
+            },
+            .Draw | .Travel | .Wipe => {
+                let x = s.to.x.to_f64() / 1000.0
+                let y = s.to.y.to_f64() / 1000.0
+                if s.length > 0.0 {
+                    d[0] = x - c.at[0]
+                    d[1] = y - c.at[1]
+                    move_by(mut c, d, d, 0.0, if s.kind is .Draw { least(s.speed, cap) } else { s.speed }, i)
+                }
+                c.at[0] = x
+                c.at[1] = y
+            },
+            .Lift => {
+                let z = s.a.to_f64() / 1000.0
+                d[2] = if z < c.at[2] { -s.length } else { s.length }
+                move_by(mut c, d, d, 0.0, s.speed, i)
+                c.at[2] = z
+            },
+            .Feed => move_by(mut c, d, d, 0.0, s.speed, i),
+            _ => {},
+        }
+    }
+    stand_still(mut c, mut spent)
+    spent
+}
+
+priv fn write_layer(n: Pen, before: XY, p: Printer) -> Written {
+    let out = Written {}
+    let k = n.layer
+    let (cap, time) = cool(n, p)
+    let normal = fan_speed(p, k, time)
+    let bridge = if k < p.fan_from { normal } else { most(ramp(k, p.fan_bridge ?? 0.0, p.fan_from, p.fan_full), normal) }
+    let spent = time_steps(n, cap, before, p)
+    out.text.reserve(n.steps.len() * 32 + n.text.len())
+    let speed: u64 = 0
+    let first = true
+    let wiping = false
+    for i in 0..n.steps.len() {
+        let s = n.steps[i]
+        if !wiping { out.marks.push(Mark { at: out.text.len(), time: out.seconds }) }
+        out.seconds += spent[i]
+        match s.kind {
+            .Note | .Own => {
+                let text = n.text.view_of()[s.a..s.b]
+                out.text.push_bytes(text)
+                if std.bytes.starts_with(text, std.bytes.of_str("; WIPE_START")) { wiping = true }
+                if std.bytes.starts_with(text, std.bytes.of_str("; WIPE_END")) { wiping = false }
+                if s.kind is .Own {
+                    // It may have its own speed and its own fan.
+                    speed = 0
+                    let own = as_text(text)
+                    if has_command(own, "M106") || has_command(own, "M107") {
+                        out.last_fan = -1
+                        first = false
+                    }
+                }
+            },
+            .Blow => {
+                let v = whole((if s.a == 1 { bridge } else { normal }) * 2.55)
+                if v == out.last_fan { continue }
+                let from = out.text.len()
+                out.text.push_str("M106 S")
+                out.text.push_i64(v)
+                out.text.push_byte('\n')
+                if first {
+                    out.fan = v
+                    out.fan_at = from
+                    out.fan_end = out.text.len()
+                    first = false
+                }
+                out.last_fan = v
+            },
+            .Push => {
+                out.text.push_str("M204 S")
+                out.text.push_i64(whole(s.speed))
+                out.text.push_byte('\n')
+            },
+            _ => {
+                out.text.push_str("G1")
+                if s.kind is .Lift {
+                    out.text.push_str(" Z")
+                    millimetres(mut out.text, s.a)
+                } else if !(s.kind is .Feed) {
+                    out.text.push_str(" X")
+                    place(mut out.text, s.to.x)
+                    out.text.push_str(" Y")
+                    place(mut out.text, s.to.y)
+                }
+                if s.e != 0 || s.kind is .Draw {
+                    out.text.push_str(" E")
+                    feed(mut out.text, s.e)
+                }
+                let f = whole((if s.kind is .Draw { least(s.speed, cap) } else { s.speed }) * 60.0).to_u64()
+                if f != speed {
+                    speed = f
+                    out.text.push_str(" F")
+                    out.text.push_u64(f)
+                }
+                out.text.push_byte('\n')
+            },
+        }
+    }
+    out
+}
+
+// The start or the end of the G-code, which is nearly all the printer's own.
+priv fn write_own(text: str, at: XY, p: Printer, begins: bool) -> Written {
+    let out = Written {}
+    let c = new_clock(p.pace)
+    c.at = [at.x.to_f64() / 1000.0, at.y.to_f64() / 1000.0, 0.0, 0.0]
+    c.relative_e = !begins
+    let lines = text.lines()
+    let spent = Vec.filled(lines.len() + 1, 0.0f64)
+    for i in 0..lines.len() { follow_line(mut c, lines[i], i, mut spent) }
+    stand_still(mut c, mut spent)
+    // What the printer does by itself takes time as well.
+    let levelled = !begins
+    let loaded = !begins
+    let depth: u64 = 0
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let code = line.trim()
+        // Not where the printer may skip it, nor while it changes the filament.
+        let shuts = code.starts_with("M623") || code.starts_with("M621")
+        if shuts && depth > 0 { depth -= 1 }
+        if depth == 0 && !shuts { out.marks.push(Mark { at: out.text.len(), time: out.seconds }) }
+        if code.starts_with("M622 ") || code.starts_with("M620 S") { depth += 1 }
+        out.text.push_str(line)
+        out.text.push_byte('\n')
+        out.seconds += spent[i]
+        let words = first_words(line)
+        if words.is_empty() { continue }
+        if words[0] == "G29" && !levelled {
+            levelled = true
+            out.seconds += p.levelling
+        }
+        if words[0] == "M620" && !loaded {
+            loaded = true
+            out.seconds += p.loading
+        }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Told { percent: u64, minutes: u64 }
+
+priv fn progress(now: f64, total: f64) -> Told {
+    Told { percent: std.num.min((now / most(total, 1.0) * 100.0).to_u64(), 99), minutes: whole((total - now) / 60.0).to_u64() }
+}
+
+// Writes the parts, and between them how much is done and how many minutes
+// are left. A fan command that changes nothing is left out.
+priv fn write_out(file: std.sys.AtomicFile, parts: [Written], total: f64, tell: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let told = Told { percent: 1000, minutes: 0 }
+    let before = 0.0
+    let fan: i64 = -1
+    let out = std.bytes.Bytes.with_capacity(1048576)
+    for w in parts {
+        let from: u64 = 0
+        let skip = w.fan >= 0 && w.fan == fan
+        let last = progress(before + w.seconds, total)
+        if tell && !w.marks.is_empty() && (last.percent != told.percent || last.minutes != told.minutes) {
+            for m in w.marks {
+                let now = progress(before + m.time, total)
+                if now.percent == told.percent && now.minutes == told.minutes { continue }
+                told = now
+                if skip && from <= w.fan_at && m.at >= w.fan_end {
+                    out.push_bytes(w.text.view_of()[from..w.fan_at])
+                    from = w.fan_end
+                }
+                out.push_bytes(w.text.view_of()[from..m.at])
+                from = m.at
+                out.push_str("M73 P")
+                out.push_u64(now.percent)
+                out.push_str(" R")
+                out.push_u64(now.minutes)
+                out.push_byte('\n')
+            }
+        }
+        if skip && from <= w.fan_at {
+            out.push_bytes(w.text.view_of()[from..w.fan_at])
+            from = w.fan_end
+        }
+        out.push_bytes(w.text.view_of()[from..w.text.len()])
+        fan = w.last_fan
+        before += w.seconds
+        if out.len() > 917504 {
+            file.write_all(out)?
+            out.clear()
+        }
+    }
+    if tell { out.push_str("M73 P100 R0\n") }
+    file.write_all(out)?
+}
+
+// The box round the model on the plate, in micrometres.
+priv fn footprint(data: [u8], runs: [Run]) -> [i64; 4] needs { std.tasks.Tasks } {
+    let far = 1.0e9
+    let all: [f64; 4] = [far, far, -far, -far]
+    for b in std.tasks.par_map_dynamic(runs, 1, { r => flat_box(data, r) }) {
+        all = [least(all[0], b[0]), least(all[1], b[1]), most(all[2], b[2]), most(all[3], b[3])]
+    }
+    [whole(all[0] * 1000.0), whole(all[1] * 1000.0), whole(all[2] * 1000.0), whole(all[3] * 1000.0)]
+}
+
+priv fn flat_box(data: [u8], r: Run) -> [f64; 4] {
+    let b: [f64; 4] = [1.0e9, 1.0e9, -1.0e9, -1.0e9]
+    for i in r.begin..r.end {
+        for j in 0..3u64 {
+            let x = coord(data, 96 + 50 * i + 12 * j)
+            let y = coord(data, 100 + 50 * i + 12 * j)
+            b = [least(b[0], x), least(b[1], y), most(b[2], x), most(b[3], y)]
+        }
+    }
+    b
+}
+
+// Round the first layer and as much as a skirt keeps away from it. The
+// printer measures its bed there, so it must not go over the edge.
+priv fn ground_of(c: Contours, away: i64, plate: [i64; 4]) -> [i64; 4] fails { Invalid } {
+    let far = 1000000000000
+    let b: [i64; 4] = [far, far, -far, -far]
+    for q in c.points {
+        let r = printed(q)
+        b = [std.num.min(b[0], r.x), std.num.min(b[1], r.y), std.num.max(b[2], r.x), std.num.max(b[3], r.y)]
+    }
+    if b[0] > b[2] { fail Invalid { reason: "the first layer is empty" } }
+    [std.num.max(b[0] - away, plate[0]), std.num.max(b[1] - away, plate[1]), std.num.min(b[2] + away, plate[2]), std.num.min(b[3] + away, plate[3])]
+}
+
+priv struct Sketch { number: u64, drawing: Result<Drawing, Invalid> }
+
+// Draws the layers in `which` and keeps their order.
+priv fn draw_all(stack: Stack, which: [u64], p: Printer) -> Vec<Drawing> needs { std.tasks.Tasks } fails { Invalid } {
+    let turn = std.sync.Atomic.new(0u64)
+    let groups = std.tasks.run_workers(std.num.min(std.tasks.Tasks.width(), which.len()), { _ =>
+        let w = Bench {}
+        let out: Vec<Sketch> = []
+        let i = turn.fetch_add(1, .Relaxed)
+        while i < which.len() {
+            let drawing = try { draw_layer(stack, which[i], p, mut w)? }
+            out.push(Sketch { number: i, drawing: move drawing })
+            i = turn.fetch_add(1, .Relaxed)
+        }
+        out
+    })
+    let slots = Vec.with_capacity<Drawing>(which.len())
+    for _ in 0..which.len() { slots.push(Drawing {}) }
+    for group in move groups {
+        for one in move group {
+            let Sketch { number, drawing } = move one
+            slots[number] = try { (move drawing)? } catch {
+                Invalid { reason } => fail Invalid { reason: "layer ${which[number] + 1}: $reason" }
+            }
+        }
+    }
+    slots
+}
+
+priv fn start_text(start: str, p: Printer) -> str {
+    let b = std.bytes.Bytes.new()
+    // The start G-code may heat the bed, the nozzle or both by itself.
+    let bed = has_command(start, "M140") || has_command(start, "M190")
+    let nozzle = has_command(start, "M104") || has_command(start, "M109")
+    if !bed { b.push_str("M140 S${p.bed.0}\nM190 S${p.bed.0}\n") }
+    if !nozzle { b.push_str("M104 S${p.nozzle.0}\nM109 S${p.nozzle.0}\n") }
+    // For programs that show the file, or look for lines outside the plate.
+    b.push_str("; FEATURE: Custom\n")
+    b.push_str(start)
+    // It has not waited, and cold plastic must not be pushed.
+    if nozzle && !has_command(start, "M109") { b.push_str("M109 S${p.nozzle.0}\n") }
+    b.push_str("G90\nG21\nM83 ; use relative distances for extrusion\n")
+    b.push_str(p.advance)
+    b.push_str("M106 S0\n")
+    if p.side_fan.is_some() { b.push_str("M106 P2 S0\n") }
+    if p.exhaust.0 > 0.0 { b.push_str("M106 P3 S${(p.exhaust.0 * 2.55).to_u64()}\n") }
+    as_text(b)
+}
+
+priv fn end_text(end: str, p: Printer) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("M106 S0\n")
+    if p.side_fan.is_some() { b.push_str("M106 P2 S0\n") }
+    b.push_str("; FEATURE: Custom\n")
+    b.push_str(end)
+    // Whatever the end G-code does, the heaters must be off after it.
+    let nozzle = false
+    let bed = false
+    for line in end.lines() {
+        let command = line[0..(line.find(";") ?? line.len())].trim().clone()
+        if command.starts_with("M104") || command.starts_with("M109") { nozzle = command == "M104 S0" }
+        if command.starts_with("M140") || command.starts_with("M190") { bed = command == "M140 S0" }
+    }
+    if !nozzle { b.push_str("M104 S0\n") }
+    if !bed { b.push_str("M140 S0\n") }
+    if p.exhaust.1 > 0.0 { b.push_str("M106 P3 S${(p.exhaust.1 * 2.55).to_u64()}\n") }
+    as_text(b)
+}
+
+priv fn check_place(b: [i64; 4], height: u64, p: Printer) fails { Invalid } {
+    if b[0] < p.plate[0] || b[1] < p.plate[1] || b[2] > p.plate[2] || b[3] > p.plate[3] || height > p.tall {
+        fail Invalid { reason: "the model does not fit on the plate" }
+    }
+    if p.exclude is .Some(e) {
+        if b[0] < e[2] && b[2] > e[0] && b[1] < e[3] && b[3] > e[1] {
+            fail Invalid { reason: "the model is where the printer cannot print" }
+        }
+    }
+}
+
+// How many layers are planned before their text is written.
+priv const AHEAD: u64 = 512
+
+priv fn slice(input: str, output: str, settings: str) -> str
+    needs { std.sys.Fs, std.tasks.Tasks } fails { Invalid, std.sys.IoError, std.os.Errno } {
+    let p = read_printer(std.bytes.Bytes.into_str_lossy(std.bytes.Bytes.from_vec(std.sys.Fs.read(settings)?)))?
+    let source = std.path.OsPath.from_str(input)
+    let data = std.sys.Fs.mmap_ro_os(source)?
+    defer std.ReadMap.close(move data)?
+    let s = Settings { first: p.shell.first, step: p.shell.step, bare: true }
+    let mesh = read_mesh(data.view_of(), s)?
+    keep_apart(input, output)?
+    keep_apart(settings, output)?
+    let count = mesh.load.len()
+    if count == 0 { fail Invalid { reason: "the model is lower than a layer" } }
+    let tall = p.shell.first + (count - 1) * p.shell.step
+    check_place(footprint(data.view_of(), mesh.runs), tall, p)?
+    let stack = outlines(data.view_of(), mesh, s)?
+    let holes: u64 = 0
+    for i in stack.of { if stack.shapes[i].open > 0 { holes += 1 } }
+    if holes > 0 { fail Invalid { reason: "the mesh has holes on $holes layers" } }
+    let ground = ground_of(layer_shape(stack, 0), p.skirt, p.plate)?
+    let job = Known { printer: move p, first: ground, count, tall }
+
+    // Each different layer is drawn once.
+    let which: Vec<u64> = []
+    let sketch: Vec<u64> = []
+    for k in 0..count {
+        if repeats(stack, k, job.printer.shell) { sketch.push(sketch[k - 2]) } else {
+            sketch.push(which.len())
+            which.push(k)
+        }
+    }
+    let drawings = draw_all(stack, which, job.printer)?
+    let start = expand("the start G-code", job.printer.start, job, Moment { layer: 0, z: job.printer.shell.first, high: tall })?
+    let end = expand("the end G-code", job.printer.end, job, Moment { layer: count - 1, z: tall, high: tall })?
+
+    let parts: Vec<Written> = []
+    parts.push(write_own(start_text(start, job.printer), XY { x: 0, y: 0 }, job.printer, true))
+    let seams: Vec<XY> = []
+    let at = XY { x: 0, y: 0 }
+    let used: i64 = 0
+    let k: u64 = 0
+    while k < count {
+        let numbers: Vec<u64> = []
+        let starts: Vec<Vec<Start>> = []
+        let first = k
+        while k < std.num.min(first + AHEAD, count) {
+            starts.push(choose_starts(drawings[sketch[k]], job.printer.seam, k, mut seams))
+            numbers.push(k)
+            k += 1
+        }
+        let plans: Vec<Pen> = []
+        let planned = std.tasks.par_map_dynamic(numbers, 1, { i => try { plan_layer(drawings[sketch[i]], starts[i - first], i, job)? } })
+        for plan in move planned { plans.push(move plan?) }
+        let from: Vec<XY> = []
+        for n in mut plans {
+            from.push(at)
+            if n.entry != NONE { n.steps[n.entry].length = apart(at, n.steps[n.entry].to) }
+            at = n.at
+            used += n.used
+        }
+        let written = std.tasks.par_map_dynamic(numbers, 1, { i => write_layer(plans[i - first], from[i - first], job.printer) })
+        for w in move written { parts.push(move w) }
+    }
+    parts.push(write_own(end_text(end, job.printer), at, job.printer, false))
+    let total = 0.0
+    for w in parts { total += w.seconds }
+
+    let used_mm = used.to_f64() / 100000.0
+    let volume = used_mm * job.printer.filament / 1000.0
+    let head = std.bytes.Bytes.new()
+    head.push_str("; HEADER_BLOCK_START\n; generated by slicenv-engine in Blood\n; model printing time: ")
+    head.push_str("${duration(total - parts[0].seconds)}; total estimated time: ${duration(total)}\n; total layer number: $count\n; filament_diameter: ")
+    six(job.printer.diameter, mut head)
+    head.push_str("\n; max_z_height: ")
+    millimetres(mut head, tall)
+    head.push_str("\n; HEADER_BLOCK_END\n\n; EXECUTABLE_BLOCK_START\n")
+    head.push_str(job.printer.limits)
+    let tail = std.bytes.Bytes.new()
+    tail.push_str("; EXECUTABLE_BLOCK_END\n\n; filament used [mm] = ")
+    decimals(mut tail, used_mm, 2, false)
+    tail.push_str("\n; filament used [cm3] = ")
+    decimals(mut tail, volume, 2, false)
+    tail.push_str("\n; filament used [g] = ")
+    decimals(mut tail, volume * job.printer.density, 2, false)
+    tail.push_byte('\n')
+
+    let file = std.sys.AtomicFile.create(output, 0o644)?
+    try {
+        file.write_all(head)?
+        write_out(file, parts, total, job.printer.tell)?
+        file.write_all(tail)?
+    } catch {
+        e => {
+            std.sys.AtomicFile.abort(move file)
+            fail e
+        }
+    }
+    std.sys.AtomicFile.commit(move file)?
+
+    let report = std.bytes.Bytes.new()
+    report.push_str("{\"layers\":$count,\"seconds\":${whole(total)},\"filament_mm\":")
+    decimals(mut report, used_mm, 2, false)
+    report.push_str(",\"ignored\":[")
+    for i in 0..job.printer.ignored.len() {
+        if i > 0 { report.push_byte(',') }
+        report.push_str("\"${job.printer.ignored[i]}\"")
+    }
+    report.push_str("],\"triangles\":${mesh.triangles}}\n")
+    as_text(report)
+}

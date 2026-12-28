@@ -1,0 +1,283 @@
+// SPDX-License-Identifier: Apache-2.0
+// The lines that fill a place. Where the end of one is next to that of
+// another on the outline, they are joined along it, so most of a place is
+// one path.
+namespace slicenv
+
+// Paths one after another, in whole micrometres, as they are printed.
+priv struct Paths {
+    points: Vec<XY> = []
+    ends: Vec<u64> = []
+}
+
+@inline
+priv fn path_start(p: Paths, i: u64) -> u64 { if i == 0 { 0 } else { p.ends[i - 1] } }
+
+@inline
+priv fn printed(p: Point) -> XY { XY { x: whole(p.x * 1000.0), y: whole(p.y * 1000.0) } }
+
+@inline
+priv fn apart(a: XY, b: XY) -> f64 {
+    let x = (a.x - b.x).to_f64()
+    let y = (a.y - b.y).to_f64()
+    (x * x + y * y).sqrt() * 0.001
+}
+
+@inline
+priv fn add_printed(mut p: Paths, q: Point) {
+    let r = printed(q)
+    let n = p.points.len()
+    let from = if p.ends.is_empty() { 0 } else { p.ends[p.ends.len() - 1] }
+    if n == from || p.points[n - 1] != r { p.points.push(r) }
+}
+
+// Ends the path, or drops it if it is shorter than `least` millimetres.
+priv fn end_path(mut p: Paths, least: f64) {
+    let from = if p.ends.is_empty() { 0 } else { p.ends[p.ends.len() - 1] }
+    let length = 0.0
+    for i in (from + 1)..p.points.len() { length += apart(p.points[i - 1], p.points[i]) }
+    if length <= 0.0 || length < least { p.points.truncate(from) } else { p.ends.push(p.points.len()) }
+}
+
+// Where a line meets the outline.
+@derive(Copy)
+priv struct Hit {
+    line: i64
+    // How far along the line, and along the edge of the outline.
+    u: f64
+    t: f64
+    at: Point
+    ring: u32
+    edge: u32
+}
+
+// The corners of the outline on the way from `a` to `b`, backwards too.
+priv fn follow_outline(c: Contours, a: Hit, b: Hit, forward: bool, mut out: Paths) {
+    let ring = c.rings[a.ring.to_u64()]
+    let from = if forward { a } else { b }
+    let to = if forward { b } else { a }
+    if from.edge == to.edge && from.t <= to.t { return }
+    let n = ring.end - ring.begin
+    let steps = (to.edge.to_u64() + n - from.edge.to_u64()) % n
+    if steps == 0 { steps = n }
+    for i in 0..steps {
+        let k = if forward { i + 1 } else { steps - i }
+        add_printed(mut out, c.points[ring.begin + (from.edge.to_u64() + k) % n])
+    }
+}
+
+// Lines `step` apart in the direction (cos, sin). Those of different layers
+// are in the same places. `c` is where their middles may be.
+priv fn draw_lines(c: Contours, step: f64, cos: f64, sin: f64, joined: bool, least: f64, mut out: Paths) {
+    let hits: Vec<Hit> = []
+    // Of each hit the next and the last one on the same loop.
+    let next_hit: Vec<u64> = []
+    for r in 0..c.rings.len() {
+        let ring = c.rings[r]
+        let first = hits.len()
+        for e in ring.begin..ring.end {
+            let a = c.points[e]
+            let b = c.points[if e + 1 == ring.end { ring.begin } else { e + 1 }]
+            let av = a.y * cos - a.x * sin
+            let bv = b.y * cos - b.x * sin
+            let up = av < bv
+            let from = line_from(if up { av } else { bv }, step)
+            let to = line_from(if up { bv } else { av }, step)
+            let n = to - from
+            for i in 0..n {
+                let line = if up { from + i } else { to - 1 - i }
+                let t = (line_at(line, step) - av) / (bv - av)
+                let at = Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+                hits.push(Hit { line, u: at.x * cos + at.y * sin, t, at, ring: r.to_u32(), edge: (e - ring.begin).to_u32() })
+            }
+        }
+        for i in first..hits.len() { next_hit.push(if i + 1 == hits.len() { first } else { i + 1 }) }
+    }
+    let n = hits.len()
+    if n == 0 { return }
+    let last_hit = Vec.filled(n, 0u64)
+    let sorted = Vec.with_capacity<u64>(n)
+    for i in 0..n {
+        last_hit[next_hit[i]] = i
+        sorted.push(i)
+    }
+    sorted.sort_unstable_by { a, b => hits[a].line.cmp(hits[b].line).then(hits[a].u.cmp(hits[b].u)) }
+    let place = Vec.filled(n, 0u64)
+    for i in 0..n { place[sorted[i]] = i }
+    let used = Vec.filled(n, false)
+    let back = false
+    for first in 0..(n / 2) {
+        if used[sorted[2 * first]] { continue }
+        // Single lines go there and back in turn.
+        let from = sorted[2 * first + (if back { 1u64 } else { 0u64 })]
+        while from != NONE {
+            let to = sorted[place[from] ^ 1]
+            used[from] = true
+            used[to] = true
+            add_printed(mut out, hits[from].at)
+            add_printed(mut out, hits[to].at)
+            if !joined { back = !back; break }
+            // The outline between two hits next to each other never leaves
+            // the band between their lines, so it fills the end of it.
+            let a = next_hit[to]
+            let b = last_hit[to]
+            from = NONE
+            if !used[a] && (hits[a].line - hits[to].line).abs() == 1 { from = a }
+            else if !used[b] && (hits[b].line - hits[to].line).abs() == 1 { from = b }
+            if from != NONE { follow_outline(c, hits[to], hits[from], from == a, mut out) }
+        }
+        end_path(mut out, least)
+    }
+    if !joined { return }
+    // Where the outline leaves a line and comes back to it, there is a cap
+    // beyond the last line, or the tip of a hole before the next one. If the
+    // gap there is over half a line, the outline is drawn.
+    for i in 0..n {
+        let to = next_hit[i]
+        if to == i || hits[i].line != hits[to].line { continue }
+        let begin = out.points.len()
+        add_printed(mut out, hits[i].at)
+        let ring = c.rings[hits[i].ring.to_u64()]
+        let size = ring.end - ring.begin
+        let steps = (hits[to].edge.to_u64() + size - hits[i].edge.to_u64()) % size
+        if steps == 0 && hits[i].t > hits[to].t { steps = size }
+        let deep = 0.0
+        for k in 1..=steps {
+            let p = c.points[ring.begin + (hits[i].edge.to_u64() + k) % size]
+            deep = most(deep, (p.y * cos - p.x * sin - line_at(hits[i].line, step)).abs())
+            add_printed(mut out, p)
+        }
+        let gap = if place[i] ^ 1 == place[to] { deep } else { step - deep }
+        if steps == 0 || gap <= 0.5 * step { out.points.truncate(begin); continue }
+        add_printed(mut out, hits[to].at)
+        end_path(mut out, least)
+    }
+}
+
+// The angle, as (cos, sin), at which the most of a bridge has both ends on
+// `below`, and of those the one with the shortest lines. None if hardly any
+// line has: then it does not matter.
+priv fn bridge_angle(part: Contours, below: Contours, line: f64, mut w: Bench) -> Option<(f64, f64)> fails { Invalid } {
+    let over = without(part, below, mut w)?
+    let near = outset(over, 4.0 * line, mut w)?
+    let ground = common(near, below, mut w)?
+    if over.rings.is_empty() || ground.rings.is_empty() { return .None }
+    // Every 10 degrees, and along the longest edges and across them.
+    let angles: Vec<f64> = []
+    for i in 0..18u64 { angles.push(i.to_f64() * std.f64.PI / 18.0) }
+    let edges: Vec<Point> = []
+    for ring in over.rings {
+        let a = over.points[ring.end - 1]
+        for b in over.points.view_of()[ring.begin..ring.end] {
+            edges.push(sub(b, a))
+            a = b
+        }
+    }
+    edges.sort_unstable_by { a, b => dot(b, b).cmp(dot(a, a)) }
+    for i in 0..std.num.min(edges.len(), 12) {
+        if dot(edges[i], edges[i]) <= 4.0 * line * line { break }
+        let a = std.f64.atan2(edges[i].y, edges[i].x)
+        for quarter in 0..2u64 {
+            let b = std.f64.rem_euclid(a + quarter.to_f64() * std.f64.HALF_PI, std.f64.PI)
+            let known = false
+            for c in angles { if (b - c).abs() < 0.0017 { known = true } }
+            if !known { angles.push(b) }
+        }
+    }
+    let held = Vec.with_capacity<f64>(angles.len())
+    let longest = Vec.with_capacity<f64>(angles.len())
+    let top = 0.0
+    for a in angles {
+        let (sin, cos) = std.f64.sin_cos(a)
+        let (h, l) = how_held(over, ground, cos, sin, line)
+        held.push(h)
+        longest.push(l)
+        top = most(top, h)
+    }
+    if top < 0.1 { return .None }
+    let best = NONE
+    for i in 0..angles.len() {
+        if held[i] >= top - 0.03 && (best == NONE || longest[i] < longest[best] * 0.999) { best = i }
+    }
+    let (sin, cos) = std.f64.sin_cos(angles[best])
+    .Some((cos, sin))
+}
+
+// How much of the lines over `bare` ends on `ground` on both sides, from 0
+// to 1, and how long the longest of those lines is.
+priv fn how_held(over: Contours, ground: Contours, cos: f64, sin: f64, line: f64) -> (f64, f64) {
+    let a = scan(over, line, cos, sin)
+    let g = scan(ground, line, cos, sin)
+    let all = 0.0
+    let held = 0.0
+    let longest = 0.0
+    let under: Vec<f64> = []
+    let far: [f64; 4] = [0.5, 1.0, 2.0, 3.0]
+    if a.starts.is_empty() { return (0.0, std.f64.INFINITY) }
+    for k in 0..(a.starts.len() - 1) {
+        line_of(g, a.first + k.to_i64(), mut under)
+        let i = a.starts[k]
+        while i + 1 < a.starts[k + 1] {
+            let from = a.at[i]
+            let to = a.at[i + 1]
+            i += 2
+            all += to - from
+            // The walls between the infill and the edge below may hang over
+            // as well.
+            let left = false
+            let right = false
+            for f in far {
+                if within_spans(under, from - f * line) { left = true }
+                if within_spans(under, to + f * line) { right = true }
+            }
+            if left && right {
+                held += to - from
+                longest = most(longest, to - from)
+            }
+        }
+    }
+    (if all > 0.0 { held / all } else { 0.0 }, if held > 0.0 { longest } else { std.f64.INFINITY })
+}
+
+priv fn within_spans(spans: [f64], x: f64) -> bool {
+    let n: u64 = 0
+    for s in spans { if s < x { n += 1 } }
+    n & 1 == 1
+}
+
+// Which lines have to be there before each one, so that single lines next
+// to each other always lie on the same side of the last one and shine the
+// same. All of `p` go in one direction.
+priv fn before_each(p: Paths, cos: f64, sin: f64) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    let mids: Vec<Point> = []
+    let order: Vec<u64> = []
+    let reach: Vec<Point> = []
+    for i in 0..p.ends.len() {
+        let a = p.points[path_start(p, i)]
+        let b = p.points[p.ends[i] - 1]
+        let u = a.x.to_f64() * cos + a.y.to_f64() * sin
+        let v = b.x.to_f64() * cos + b.y.to_f64() * sin
+        mids.push(Point { x: 0.0005 * ((a.y + b.y).to_f64() * cos - (a.x + b.x).to_f64() * sin), y: 0.0 })
+        reach.push(Point { x: 0.001 * least(u, v), y: 0.001 * most(u, v) })
+        order.push(i)
+        out.push([])
+    }
+    order.sort_unstable_by { a, b => mids[a].x.cmp(mids[b].x).then(a.cmp(b)) }
+    // The next line is the first one that is more than rounding away.
+    let step = std.f64.INFINITY
+    for i in 1..order.len() {
+        let d = mids[order[i]].x - mids[order[i - 1]].x
+        if d > 0.1 { step = least(step, d) }
+    }
+    let first: u64 = 0
+    for i in 0..order.len() {
+        let me = order[i]
+        while mids[me].x - mids[order[first]].x > 1.5 * step { first += 1 }
+        for j in first..i {
+            let other = order[j]
+            if mids[me].x - mids[other].x > 0.1 && reach[other].x < reach[me].y && reach[me].x < reach[other].y { out[me].push(other) }
+        }
+    }
+    out
+}

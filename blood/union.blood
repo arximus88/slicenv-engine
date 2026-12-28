@@ -212,13 +212,14 @@ priv fn on_grid(p: Point) -> Point {
 // The input accepts either global winding. An offset can also contain
 // reverse loops left by vanished edges, so keep its original sign only.
 @derive(Copy)
-priv enum Fill { Nonzero, Positive }
+priv enum Fill { Nonzero, Positive, AtLeast { layers: i64 } }
 
 @inline
 priv fn filled(value: i64, rule: Fill) -> bool {
     match rule {
         .Nonzero => value != 0,
         .Positive => value > 0,
+        .AtLeast(n) => value >= n,
     }
 }
 

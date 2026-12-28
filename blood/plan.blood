@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: Apache-2.0
+// What a layer of a print is made of: its walls and what fills it. No layer
+// waits for another one here.
+namespace slicenv
+
+// The lines of each feature, in the order of `Feature`.
+priv struct Drawing {
+    groups: Vec<Paths> = []
+    // How well a seam is hidden at each point of the outer walls, in mm that
+    // it may be further away for that.
+    hidden: Vec<f64> = []
+    // Which lines of the top and of the bottom have to be there before each.
+    before_top: Vec<Vec<u64>> = []
+    before_bottom: Vec<Vec<u64>> = []
+}
+
+priv const OUTER: u64 = 0
+priv const INNER: u64 = 1
+priv const BOTTOM: u64 = 2
+priv const BRIDGE: u64 = 3
+priv const SOLID: u64 = 4
+priv const TOP: u64 = 5
+priv const SPARSE: u64 = 6
+
+priv fn feature_name(f: u64) -> str {
+    match f {
+        0 => "Outer wall",
+        1 => "Inner wall",
+        2 => "Bottom surface",
+        3 => "Bridge",
+        4 => "Internal solid infill",
+        5 => "Top surface",
+        _ => "Sparse infill",
+    }
+}
+
+@inline
+priv fn paces_of(p: Printer, k: u64) -> [Pace; 7] { if k == 0 { p.first_paces } else { p.paces } }
+
+@inline
+priv fn height_of(s: Shell, k: u64) -> u64 { if k == 0 { s.first } else { s.step } }
+
+// A closed path without its first point again.
+priv fn add_loop(c: Contours, ring: Ring, mut out: Paths) {
+    let n = ring.end - ring.begin
+    let reverse = (ring.area2 < 0.0) != ring.hole
+    let from = out.points.len()
+    for i in 0..n { add_printed(mut out, c.points[ring.begin + (if reverse { n - 1 - i } else { i })]) }
+    while out.points.len() > from + 1 && out.points[from] == out.points[out.points.len() - 1] { out.points.truncate(out.points.len() - 1) }
+    if out.points.len() < from + 3 { out.points.truncate(from); return }
+    end_path(mut out, 0.02)
+}
+
+priv fn add_loops(c: Contours, mut out: Paths) -> bool {
+    let before = out.ends.len()
+    for ring in c.rings { add_loop(c, ring, mut out) }
+    out.ends.len() != before
+}
+
+// How deep the infill goes into the walls, in lines.
+priv const OVERLAP: f64 = 0.15
+
+priv fn layer_shape(stack: Stack, k: u64) -> view Contours from { stack } { stack.shapes[stack.of[k] - stack.base].contours }
+
+// Whether a part gets only one wall, because nothing is above it.
+priv fn alone(contours: Contours, i: u64, stack: Stack, k: u64, p: Printer, mut w: Bench) -> bool fails { Invalid } {
+    if p.shell.walls < 2 { return false }
+    if k == 0 { return p.shell.lone_first }
+    if !p.shell.lone_top { return false }
+    if k + 1 == stack.of.len() { return true }
+    if stack.of[k + 1] == stack.of[k] { return false }
+    let one = island(contours, i)
+    let covered = common(one, layer_shape(stack, k + 1), mut w)?
+    inset(covered, 0.0005 * p.paces[OUTER].width.to_f64(), mut w).rings.is_empty()
+}
+
+priv fn draw_layer(stack: Stack, k: u64, p: Printer, mut w: Bench) -> Drawing fails { Invalid } {
+    let own = layer_shape(stack, k)
+    let out = if k == 0 && p.shell.foot > 0.0 {
+        let less = inset(own, p.shell.foot, mut w)
+        draw_parts(less, stack, k, p, mut w)?
+    } else { draw_parts(own, stack, k, p, mut w)? }
+    if p.seam is .Aligned { hide_seams(mut out) }
+    out
+}
+
+priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: Bench) -> Drawing fails { Invalid } {
+    let out = Drawing {}
+    for _ in 0..7u64 { out.groups.push(Paths {}) }
+    let paces = paces_of(p, k)
+    let h = height_of(p.shell, k)
+    let outer = paces[OUTER].width.to_f64() / 1000.0
+    let inner = paces[INNER].width.to_f64() / 1000.0
+    let line = spacing(paces[INNER].width, h)
+    let room = Contours {}
+    for i in 0..contours.rings.len() {
+        if contours.rings[i].hole { continue }
+        let count = if alone(contours, i, stack, k, p, mut w)? { 1 } else { p.shell.walls }
+        let drawn = match offset_island(contours, i, 0.5 * outer, mut w) {
+            .Nothing => false,
+            .Plain => add_loops(w.offset.curves, mut out.groups[OUTER]),
+            .Clipped { curves } => add_loops(curves, mut out.groups[OUTER]),
+        }
+        if !drawn {
+            // Of a detail thinner than a line, the outline itself is drawn.
+            let j = i
+            while j != NONE {
+                add_loop(contours, contours.rings[j], mut out.groups[OUTER])
+                j = contours.rings[j].link
+            }
+            continue
+        }
+        for n in 1..count {
+            let found = match offset_island(contours, i, outer + 0.5 * inner + line * (n - 1).to_f64(), mut w) {
+                .Nothing => false,
+                .Plain => add_loops(w.offset.curves, mut out.groups[INNER]),
+                .Clipped { curves } => add_loops(curves, mut out.groups[INNER]),
+            }
+            if !found { break }
+        }
+        let walls = if count < 2 { 0.5 * (outer + spacing(paces[OUTER].width, h)) }
+            else { outer + 0.5 * inner + line * (count.to_f64() - 1.5) }
+        match offset_island(contours, i, most(walls - OVERLAP * line, 0.5 * walls), mut w) {
+            .Nothing => {},
+            .Plain => append_curves(mut room, w.offset.curves),
+            .Clipped { curves } => append_curves(mut room, curves),
+        }
+    }
+    if room.rings.is_empty() { return out }
+    relink(mut room)
+    let near: Vec<Segment> = []
+    let count = neighbours(stack, k, p.shell, mut near)
+    let empty = Contours {}
+    let small = if p.shell.infill > 0 { SMALL } else { 0.0 }
+    let places = if k + 1 < stack.of.len() {
+        if k > 0 { sort_places(room, near, count, layer_shape(stack, k + 1), layer_shape(stack, k - 1), line, small, mut w)? }
+        else { sort_places(room, near, count, layer_shape(stack, k + 1), empty, line, small, mut w)? }
+    } else if k > 0 { sort_places(room, near, count, empty, layer_shape(stack, k - 1), line, small, mut w)? }
+    else { sort_places(room, near, count, empty, empty, line, small, mut w)? }
+    if p.shell.infill == 100 {
+        places.solid = together(places.solid, places.sparse, mut w)?
+        places.sparse = Contours {}
+    }
+    let cos = HALF_ROOT
+    let sin = if k & 1 == 1 { -HALF_ROOT } else { HALF_ROOT }
+    if k > 0 {
+        let gap = spacing(paces[BRIDGE].width, h)
+        for i in 0..places.bottom.rings.len() {
+            if places.bottom.rings[i].hole { continue }
+            let part = island(places.bottom, i)
+            let (c, s) = match p.bridge_angle {
+                .Some(a) => (std.f64.cos(a), std.f64.sin(a)),
+                .None => bridge_angle(part, layer_shape(stack, k - 1), gap, mut w)? ?? (cos, sin),
+            }
+            let middles = inset(part, 0.5 * gap, mut w)
+            draw_lines(middles, gap, c, s, true, 0.5 * gap, mut out.groups[BRIDGE])
+        }
+    } else { fill_place(places.bottom, BOTTOM, p.shell.single_bottom, k, p, cos, sin, mut w, mut out) }
+    fill_place(places.solid, SOLID, false, k, p, cos, sin, mut w, mut out)
+    fill_place(places.top, TOP, p.shell.single_top, k, p, cos, sin, mut w, mut out)
+    if p.shell.single_top { out.before_top = before_each(out.groups[TOP], cos, sin) }
+    if p.shell.single_bottom { out.before_bottom = before_each(out.groups[BOTTOM], cos, sin) }
+    if p.shell.infill > 0 && !places.sparse.rings.is_empty() {
+        let width = spacing(paces[SPARSE].width, h)
+        let middles = inset(places.sparse, 0.5 * width, mut w)
+        draw_lines(middles, width * 100.0 / p.shell.infill.to_f64(), cos, sin, true, width, mut out.groups[SPARSE])
+    }
+    out
+}
+
+priv fn fill_place(c: Contours, f: u64, alone: bool, k: u64, p: Printer, cos: f64, sin: f64, mut w: Bench, mut out: Drawing) {
+    if c.rings.is_empty() { return }
+    let line = spacing(paces_of(p, k)[f].width, height_of(p.shell, k))
+    // The ends of single lines go a little further into the wall instead of
+    // along it.
+    let middles = inset(c, if alone { 0.25 * line } else { 0.5 * line }, mut w)
+    draw_lines(middles, line, cos, sin, !alone, 0.5 * line, mut out.groups[f])
+}
+
+// The edges of all the different layers that have to cover a place, and how
+// many they are. NONE if one of them is missing.
+priv fn neighbours(stack: Stack, k: u64, s: Shell, mut out: Vec<Segment>) -> u64 {
+    if k < s.bottom || k + s.top >= stack.of.len() { return NONE }
+    let count: u64 = 0
+    // Equal shapes are always next to each other.
+    for n in stack.of[k - s.bottom]..=stack.of[k + s.top] {
+        if n == stack.of[k] { continue }
+        add_edges(stack.shapes[n - stack.base].contours, false, mut out)
+        count += 1
+    }
+    count
+}
+
+priv fn shape_at(stack: Stack, i: u64, below: u64) -> u64 {
+    if i < below || i - below >= stack.of.len() { NONE } else { stack.of[i - below] }
+}
+
+// Whether everything that the lines of layer `k` depend on is as two layers
+// below, where they go in the same direction.
+priv fn repeats(stack: Stack, k: u64, s: Shell) -> bool {
+    if k < 3 { return false }
+    let below = std.num.max(s.bottom, 1)
+    let above = std.num.max(s.top, 1)
+    for i in 0..(below + above + 1) { if shape_at(stack, k + i, below) != shape_at(stack, k - 2 + i, below) { return false } }
+    true
+}
+
+// The point `d` millimetres from corner `i` along a loop.
+priv fn walk(p: [XY], i: u64, forward: bool, d: f64) -> XY {
+    let n = p.len()
+    let at = p[i]
+    let k = i
+    let left = d
+    for _ in 0..n {
+        k = if forward { next(k, n) } else { (k + n - 1) % n }
+        let long = apart(at, p[k])
+        if long >= left { return towards(at, p[k], left) }
+        left -= long
+        at = p[k]
+    }
+    at
+}
+
+// The point `d` millimetres from `a` on the way to `b`.
+priv fn towards(a: XY, b: XY, d: f64) -> XY {
+    let t = d / most(apart(a, b), 0.001)
+    XY { x: a.x + whole((b.x - a.x).to_f64() * t), y: a.y + whole((b.y - a.y).to_f64() * t) }
+}
+
+// A seam is seen the least in a sharp corner, best in one that goes in.
+priv fn hide_seams(mut d: Drawing) {
+    let loops = d.groups[OUTER]
+    for n in 0..loops.ends.len() {
+        let p = loops.points.view_of()[path_start(loops, n)..loops.ends[n]]
+        for i in 0..p.len() {
+            // The way 0.5 mm before and after it, so that rounding is no corner.
+            let a = walk(p, i, false, 0.5)
+            let b = walk(p, i, true, 0.5)
+            let ux = (p[i].x - a.x).to_f64()
+            let uy = (p[i].y - a.y).to_f64()
+            let vx = (b.x - p[i].x).to_f64()
+            let vy = (b.y - p[i].y).to_f64()
+            let turn = std.f64.atan2(ux * vy - uy * vx, ux * vx + uy * vy) / std.f64.HALF_PI
+            // The part is on the left, so a turn to the right goes in.
+            d.hidden.push(if turn < -0.2 { 1.5 * least(-turn, 1.5) } else if turn > 0.2 { least(turn, 1.5) } else { 0.0 })
+        }
+    }
+}
+
+// How far a seam may move from one layer to the next.
+priv const STRAY: f64 = 3.0
+
+priv fn rearmost(p: [XY]) -> u64 {
+    let s: u64 = 0
+    for i in 0..p.len() { if p[i].y > p[s].y || (p[i].y == p[s].y && p[i].x > p[s].x) { s = i } }
+    s
+}
+
+// The corner of a loop for its seam. If there was a seam near it on the last
+// layer, one close to that.
+priv fn seam_corner(p: [XY], hidden: [f64], last: [XY]) -> u64 {
+    let low = p[0]
+    let high = p[0]
+    for q in p {
+        low = XY { x: std.num.min(low.x, q.x), y: std.num.min(low.y, q.y) }
+        high = XY { x: std.num.max(high.x, q.x), y: std.num.max(high.y, q.y) }
+    }
+    // Seams of other parts of the plate are not looked at for every point.
+    let far = 3000
+    let close: Vec<XY> = []
+    for q in last {
+        if q.x >= low.x - far && q.x <= high.x + far && q.y >= low.y - far && q.y <= high.y + far { close.push(q) }
+    }
+    let best = NONE
+    let cost = std.f64.INFINITY
+    let fresh: u64 = 0
+    let fresh_cost = std.f64.INFINITY
+    for i in 0..p.len() {
+        let d = std.f64.INFINITY
+        for q in close { d = least(d, apart(q, p[i])) }
+        if d <= STRAY && d - hidden[i] < cost {
+            cost = d - hidden[i]
+            best = i
+        }
+        // Of corners that are as good the one at the back.
+        let front = if high.y > low.y { (high.y - p[i].y).to_f64() / (high.y - low.y).to_f64() } else { 0.0 }
+        let c = 0.5 * front - hidden[i] - 0.000001 * p[i].x.to_f64() / 1000.0
+        if c < fresh_cost {
+            fresh_cost = c
+            fresh = i
+        }
+    }
+    if best == NONE { fresh } else { best }
+}
+
+// Where the outer walls start and end: after which corner, and the point.
+@derive(Copy)
+priv struct Start { corner: u64, at: XY }
+
+priv fn choose_starts(d: Drawing, seam: Seam, k: u64, mut last: Vec<XY>) -> Vec<Start> {
+    let out: Vec<Start> = []
+    let loops = d.groups[OUTER]
+    if seam is .Nearest { return out }
+    let now: Vec<XY> = []
+    // A different place on each layer, but always the same for one model.
+    let dice = k.wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    for n in 0..loops.ends.len() {
+        let begin = path_start(loops, n)
+        let p = loops.points.view_of()[begin..loops.ends[n]]
+        let i = match seam {
+            .Aligned => seam_corner(p, d.hidden.view_of()[begin..loops.ends[n]], last),
+            _ => rearmost(p),
+        }
+        let start = Start { corner: i, at: p[i] }
+        if seam is .Random {
+            dice = (dice ^ (dice >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9)
+            dice = (dice ^ (dice >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb)
+            let left = 0.0
+            for j in 0..p.len() { left += apart(p[j], p[next(j, p.len())]) }
+            left = left * (dice >> 33).to_f64() / 2147483648.0
+            for j in 0..p.len() {
+                let q = p[next(j, p.len())]
+                let long = apart(p[j], q)
+                if left < long {
+                    start = Start { corner: j, at: towards(p[j], q, left) }
+                    break
+                }
+                left -= long
+            }
+        }
+        now.push(start.at)
+        out.push(start)
+    }
+    last = move now
+    out
+}

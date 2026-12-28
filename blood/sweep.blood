@@ -210,9 +210,15 @@ priv fn append_curves(mut to: Contours, from: Contours) {
     }
 }
 
-// Copied rings do not know their holes.
+// Copied rings do not know their holes, and those of a plain offset not even
+// how far they reach.
 priv fn relink(mut c: Contours) {
-    for ring in mut c.rings { ring.hole = false }
+    for n in 0..c.rings.len() {
+        let ring = c.rings[n]
+        let box = Bounds { lo: c.points[ring.begin], hi: c.points[ring.begin] }
+        for p in c.points.view_of()[ring.begin..ring.end] { box = extend(box, p) }
+        c.rings[n] = Ring { begin: ring.begin, end: ring.end, lo: box.lo, hi: box.hi, area2: ring.area2 }
+    }
     classify(mut c)
 }
 
@@ -364,9 +370,9 @@ priv fn cut_batch(data: [u8], g: Grid, s: Settings, batch: Batch, mut w: Bench) 
             continue
         }
         let walls = Rendered { bytes: std.bytes.Bytes.with_capacity(4096) }
-        draw_walls(mut walls, contours, s, height, mut w)?
+        if !s.bare { draw_walls(mut walls, contours, s, height, mut w)? }
         let shape = Shape { contours: move contours, open, walls: move walls, height }
-        if filled_in(s) {
+        if filled_in(s) && !s.bare {
             shape.even = hatch(shape.contours, width, false)
             shape.odd = hatch(shape.contours, width, true)
         }
@@ -571,14 +577,9 @@ priv fn write_batch(file: std.sys.AtomicFile, batch: Rendered, mut report: Repor
     report.open_layers += batch.open_layers
 }
 
-priv fn generate(data: [u8], mesh: Mesh, s: Settings, file: std.sys.AtomicFile) -> Report
-    needs { std.sys.Fs, std.tasks.Tasks } fails { Invalid, std.sys.IoError } {
-    let report = Report { layers: mesh.load.len(), triangles: mesh.triangles }
-    let header = std.bytes.Bytes.new()
-    emit_header(mut header, report.layers)
-    file.write_all(header)?
-    let blocks = divide(mesh.load)
-    let block_of = Vec.with_capacity<u32>(report.layers)
+// Which triangles each block has, or nothing if looking at all is as fast.
+priv fn sort_triangles(mesh: Mesh, blocks: [Run]) -> Vec<Bins> needs { std.tasks.Tasks } {
+    let block_of = Vec.with_capacity<u32>(mesh.load.len())
     for b in 0..blocks.len() {
         for _ in blocks[b].begin..blocks[b].end { block_of.push(b.to_u32()) }
     }
@@ -588,12 +589,36 @@ priv fn generate(data: [u8], mesh: Mesh, s: Settings, file: std.sys.AtomicFile) 
     // Tall ones are in most blocks, and reading them all is as fast.
     let total: u64 = 0
     for x in mesh.load { total += x }
-    let bins: Vec<Bins> = []
-    if total < mesh.triangles * blocks.len() / 4 || mesh.triangles > 262144 {
-        bins = std.tasks.par_map_dynamic(numbers, 1, { i =>
-            sort_run(mesh.ranges[i], mesh.runs[i].begin, block_of, blocks.len())
-        })
+    if total >= mesh.triangles * blocks.len() / 4 && mesh.triangles <= 262144 { return [] }
+    std.tasks.par_map_dynamic(numbers, 1, { i => sort_run(mesh.ranges[i], mesh.runs[i].begin, block_of, blocks.len()) })
+}
+
+// The outlines of all the layers.
+priv fn outlines(data: [u8], mesh: Mesh, s: Settings) -> Stack needs { std.tasks.Tasks } fails { Invalid } {
+    let blocks = divide(mesh.load)
+    let bins = sort_triangles(mesh, blocks)
+    let numbers: Vec<u64> = []
+    for b in 0..blocks.len() { numbers.push(b) }
+    let stack = Stack {}
+    let groups = share_out(.Cut, numbers.len(), data, mesh, s, bins, blocks, numbers, stack, [])?
+    for group in move groups {
+        match move group {
+            .Found { shapes } => pile(mut stack, move shapes),
+            .Drawn { .. } => {},
+        }
     }
+    stack
+}
+
+priv fn generate(data: [u8], mesh: Mesh, s: Settings, file: std.sys.AtomicFile) -> Report
+    needs { std.sys.Fs, std.tasks.Tasks } fails { Invalid, std.sys.IoError } {
+    let report = Report { layers: mesh.load.len(), triangles: mesh.triangles }
+    let header = std.bytes.Bytes.new()
+    emit_header(mut header, report.layers)
+    file.write_all(header)?
+    let blocks = divide(mesh.load)
+    let numbers: Vec<u64> = []
+    let bins = sort_triangles(mesh, blocks)
     let solid = filled_in(s)
     let stack = Stack {}
     let done: u64 = 0

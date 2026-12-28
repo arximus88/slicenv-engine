@@ -1,0 +1,571 @@
+// SPDX-License-Identifier: Apache-2.0
+// Places of a layer as whole areas: what they have in common, what one has
+// and the other has not, and what goes inside the walls. All of it is one
+// arrangement of edges and a rule for its winding numbers.
+namespace slicenv
+
+// The edges with material on their left, or on their right if `against`.
+priv fn add_edges(c: Contours, against: bool, mut out: Vec<Segment>) {
+    for ring in c.rings {
+        let flip = ((ring.area2 > 0.0) == ring.hole) != against
+        let a = snapped(c.points[ring.end - 1])
+        for p in c.points.view_of()[ring.begin..ring.end] {
+            let b = snapped(p)
+            if a != b { out.push(if flip { Segment { a: b, b: a } } else { Segment { a, b } }) }
+            a = b
+        }
+    }
+}
+
+// Half a micrometre: places need no better, and what differs only by
+// rounding becomes the same.
+@inline
+priv fn snapped(p: Point) -> Point {
+    Point { x: (whole(p.x * 2000.0) * 500).to_f64() * 1.0e-6, y: (whole(p.y * 2000.0) * 500).to_f64() * 1.0e-6 }
+}
+
+// Edges that meet only at their ends. An edge counts as many times as its
+// weight says, less than none if it goes the other way.
+priv struct Mesh2 {
+    edges: Vec<Segment> = []
+    weights: Vec<i64> = []
+    fresh: Vec<bool> = []
+}
+
+// A point on the grid as one number, in the order of x and then of y.
+@inline
+priv fn key_of(p: Point) -> u64 {
+    let x = (whole(p.x * 2000.0) + 2147483648).to_u64()
+    let y = (whole(p.y * 2000.0) + 2147483648).to_u64()
+    (x << 32) | (y & 0xffff_ffff)
+}
+
+@inline
+priv fn mix(a: u64, b: u64) -> u64 {
+    let h = (a ^ (a >> 29)).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ b.wrapping_mul(0xbf58_476d_1ce4_e5b9)
+    h ^ (h >> 32)
+}
+
+priv fn table_for(n: u64) -> Vec<u32> {
+    let size: u64 = 16
+    while size < 2 * n { size *= 2 }
+    Vec.filled(size, LAST)
+}
+
+// Every edge once, and none that go there and back. Neighbours stay
+// neighbours, which the search for crossings depends on.
+priv fn merge(mut m: Mesh2) {
+    let n = m.edges.len()
+    let table = table_for(n)
+    let mask = table.len() - 1
+    let gone = false
+    for i in 0..n {
+        let e = m.edges[i]
+        let a = key_of(e.a)
+        let b = key_of(e.b)
+        let at = mix(std.num.min(a, b), std.num.max(a, b)) & mask
+        while table[at] != LAST {
+            let j = table[at].to_u64()
+            let f = m.edges[j]
+            if f.a == e.a && f.b == e.b || f.a == e.b && f.b == e.a {
+                m.weights[j] += if f.a == e.a { m.weights[i] } else { -m.weights[i] }
+                m.weights[i] = 0
+                if m.fresh[i] { m.fresh[j] = true }
+                gone = true
+                break
+            }
+            at = (at + 1) & mask
+        }
+        if table[at] == LAST { table[at] = i.to_u32() }
+    }
+    if !gone { return }
+    let k: u64 = 0
+    for i in 0..n {
+        if m.weights[i] == 0 { continue }
+        m.edges[k] = m.edges[i]
+        m.weights[k] = m.weights[i]
+        m.fresh[k] = m.fresh[i]
+        k += 1
+    }
+    m.edges.truncate(k)
+    m.weights.truncate(k)
+    m.fresh.truncate(k)
+}
+
+// Splits edges until they meet only at their ends, all of which are on the
+// grid. After that nothing about them is a matter of rounding.
+priv fn node(mut m: Mesh2, mut g: Graph) {
+    let margin = 0.0005
+    // Half a step of the grid, the least that keeps the work finite: an edge
+    // across one cell must not bend to its corners.
+    let near = 0.00025 * 0.00025
+    for _ in 0..20u64 {
+        merge(mut m)
+        g.sieve.boxes.clear()
+        for e in m.edges {
+            g.sieve.boxes.push(flat(
+                Point { x: least(e.a.x, e.b.x) - margin, y: least(e.a.y, e.b.y) - margin },
+                Point { x: most(e.a.x, e.b.x) + margin, y: most(e.a.y, e.b.y) + margin }))
+        }
+        let _ = sift(mut g.sieve, std.u64.MAX)
+        let cuts: Vec<Cut> = []
+        for pair in g.sieve.pairs {
+            let i = pair.a.to_u64()
+            let j = pair.b.to_u64()
+            // What was not split since has already been looked at.
+            if !m.fresh[i] && !m.fresh[j] { continue }
+            let a = m.edges[i]
+            let b = m.edges[j]
+            let u = sub(a.b, a.a)
+            let v = sub(b.b, b.a)
+            let uu = near * dot(u, u)
+            let vv = near * dot(v, v)
+            let p = cross(u, sub(b.a, a.a))
+            let q = cross(u, sub(b.b, a.a))
+            if ((p > 0.0 && q > 0.0) || (p < 0.0 && q < 0.0)) && p * p > uu && q * q > uu { continue }
+            let r = cross(v, sub(a.a, b.a))
+            let t = cross(v, sub(a.b, b.a))
+            if ((r > 0.0 && t > 0.0) || (r < 0.0 && t < 0.0)) && r * r > vv && t * t > vv { continue }
+            let before = cuts.len()
+            if p * p <= uu { pass_by(mut cuts, a, i, b.a) }
+            if q * q <= uu { pass_by(mut cuts, a, i, b.b) }
+            if r * r <= vv { pass_by(mut cuts, b, j, a.a) }
+            if t * t <= vv { pass_by(mut cuts, b, j, a.b) }
+            if cuts.len() > before { continue }
+            if !((p > 0.0 && q < 0.0) || (p < 0.0 && q > 0.0)) || !((r > 0.0 && t < 0.0) || (r < 0.0 && t > 0.0)) { continue }
+            let k = r / (r - t)
+            let at = snapped(Point { x: a.a.x + u.x * k, y: a.a.y + u.y * k })
+            pass_by(mut cuts, a, i, at)
+            pass_by(mut cuts, b, j, at)
+        }
+        if cuts.is_empty() { return }
+        let sorted = by_edge(cuts, m.edges.len())
+        let out = Mesh2 {}
+        let size = m.edges.len() + cuts.len()
+        out.edges.reserve(size)
+        out.weights.reserve(size)
+        out.fresh.reserve(size)
+        let k: u64 = 0
+        for i in 0..m.edges.len() {
+            let a = m.edges[i].a
+            let split = k < sorted.len() && sorted[k].edge == i
+            while k < sorted.len() && sorted[k].edge == i {
+                let b = sorted[k].point
+                if a != b {
+                    out.edges.push(Segment { a, b })
+                    out.weights.push(m.weights[i])
+                    out.fresh.push(true)
+                }
+                a = b
+                k += 1
+            }
+            if a != m.edges[i].b {
+                out.edges.push(Segment { a, b: m.edges[i].b })
+                out.weights.push(m.weights[i])
+                out.fresh.push(split)
+            }
+        }
+        m = move out
+    }
+    merge(mut m)
+}
+
+// Splits an edge at a point that it passes, or would after rounding.
+@inline
+priv fn pass_by(mut cuts: Vec<Cut>, e: Segment, i: u64, p: Point) {
+    if p == e.a || p == e.b { return }
+    let u = sub(e.b, e.a)
+    let t = dot(u, sub(p, e.a))
+    if t > 0.0 && t < dot(u, u) { cuts.push(Cut { edge: i, along: t, point: p }) }
+}
+
+// The edges round each point in the order of their directions, from the left
+// on against the clock. Half `2i` leaves the start of edge i, `2i + 1` its end.
+priv struct Wheel {
+    halves: Vec<u32>
+    // Where those of each point begin, and which point each half has.
+    starts: Vec<u32>
+    point: Vec<u32>
+}
+
+@inline
+priv fn half_way(e: Segment, h: u32) -> Point { if h & 1 == 0 { sub(e.b, e.a) } else { sub(e.a, e.b) } }
+
+// Whether direction u comes before v.
+@inline
+priv fn turns_first(u: Point, v: Point) -> bool {
+    let low_u = u.y < 0.0 || (u.y == 0.0 && u.x < 0.0)
+    let low_v = v.y < 0.0 || (v.y == 0.0 && v.x < 0.0)
+    if low_u != low_v { low_u } else { cross(u, v) > 0.0 }
+}
+
+priv fn wheel_of(m: Mesh2) -> Wheel {
+    let n = 2 * m.edges.len()
+    let table = table_for(n)
+    let mask = table.len() - 1
+    let point = Vec.with_capacity<u32>(n)
+    let first = Vec.with_capacity<u64>(n)
+    let starts: Vec<u32> = [0]
+    for h in 0..n {
+        let e = m.edges[h >> 1]
+        let key = key_of(if h & 1 == 0 { e.a } else { e.b })
+        let at = mix(key, 0) & mask
+        while table[at] != LAST && first[table[at].to_u64()] != key { at = (at + 1) & mask }
+        if table[at] == LAST {
+            table[at] = first.len().to_u32()
+            first.push(key)
+            starts.push(0)
+        }
+        point.push(table[at])
+        starts[table[at].to_u64() + 1] += 1
+    }
+    for i in 1..starts.len() { starts[i] += starts[i - 1] }
+    let halves = Vec.filled(n, 0u32)
+    let filled_to = starts.clone()
+    for h in 0..n {
+        let s = point[h].to_u64()
+        let from = starts[s].to_u64()
+        let j = filled_to[s].to_u64()
+        filled_to[s] += 1
+        let way = half_way(m.edges[h >> 1], h.to_u32())
+        while j > from {
+            let g = halves[j - 1]
+            if !turns_first(way, half_way(m.edges[(g >> 1).to_u64()], g)) { break }
+            halves[j] = g
+            j -= 1
+        }
+        halves[j] = h.to_u32()
+    }
+    Wheel { halves: move halves, starts: move starts, point: move point }
+}
+
+// Edges that hang together. At its leftmost point a piece has nothing of its
+// own on the left: the number there is that of what the piece lies in.
+@derive(Copy)
+priv struct Piece { at: Point, key: u64, seen: i64, shift: i64 = 0 }
+
+// The winding number on the left of every edge. Round a point it changes by
+// the weight of each edge, so within a piece all follow from any one.
+priv fn wind(m: Mesh2) -> Vec<i64> {
+    let w = wheel_of(m)
+    let left = Vec.filled(m.edges.len(), 0i64)
+    let of = Vec.filled(m.edges.len(), LAST)
+    let done = Vec.filled(w.starts.len(), false)
+    let todo: Vec<u32> = []
+    let pieces: Vec<Piece> = []
+    for i in 0..m.edges.len() {
+        if of[i] != LAST { continue }
+        let number = pieces.len().to_u32()
+        let piece = Piece { at: m.edges[i].a, key: std.u64.MAX, seen: 0 }
+        // Begin with 0 on the right of this edge. What it should be shows
+        // when the whole piece is known.
+        left[i] = m.weights[i]
+        of[i] = number
+        todo.push((2 * i).to_u32())
+        todo.push((2 * i + 1).to_u32())
+        while !todo.is_empty() {
+            let h = todo[todo.len() - 1]
+            todo.truncate(todo.len() - 1)
+            let s = w.point[h.to_u64()].to_u64()
+            if done[s] { continue }
+            done[s] = true
+            let begin = w.starts[s].to_u64()
+            let size = w.starts[s + 1].to_u64() - begin
+            let first: u64 = 0
+            while w.halves[begin + first] != h { first += 1 }
+            let e = (h >> 1).to_u64()
+            let now = if h & 1 == 0 { left[e] - m.weights[e] } else { left[e] }
+            for k in 0..size {
+                let place = if first + k < size { first + k } else { first + k - size }
+                let g = w.halves[begin + place]
+                let j = (g >> 1).to_u64()
+                if place == 0 {
+                    let p = if g & 1 == 0 { m.edges[j].a } else { m.edges[j].b }
+                    let key = key_of(p)
+                    if key < piece.key {
+                        piece.key = key
+                        piece.at = p
+                        piece.seen = now
+                    }
+                }
+                // On the right of this half is `now`, on its left what comes next.
+                let l = if g & 1 == 0 { now + m.weights[j] } else { now }
+                now = if g & 1 == 0 { l } else { l - m.weights[j] }
+                if of[j] != LAST { continue }
+                of[j] = number
+                left[j] = l
+                todo.push(g ^ 1)
+            }
+        }
+        pieces.push(piece)
+    }
+    if pieces.len() > 1 { place_pieces(m, mut pieces) }
+    for i in 0..left.len() {
+        let p = pieces[of[i].to_u64()]
+        left[i] += p.shift - p.seen
+    }
+    left
+}
+
+// Counts for each piece what is on the left of its leftmost point.
+priv fn place_pieces(m: Mesh2, mut pieces: Vec<Piece>) {
+    let order = Vec.with_capacity<u64>(pieces.len())
+    for i in 0..pieces.len() { order.push(i) }
+    order.sort_unstable_by { a, b => pieces[a].at.y.cmp(pieces[b].at.y) }
+    let heights = Vec.with_capacity<f64>(order.len())
+    for i in order { heights.push(pieces[i].at.y) }
+    for i in 0..m.edges.len() {
+        let e = m.edges[i]
+        let low = least(e.a.y, e.b.y)
+        let high = most(e.a.y, e.b.y)
+        // The first piece at `low` or above.
+        let k: u64 = 0
+        let end = heights.len()
+        while k < end {
+            let middle = (k + end) / 2
+            if heights[middle] < low { k = middle + 1 } else { end = middle }
+        }
+        while k < heights.len() && heights[k] < high {
+            let p = pieces[order[k]].at
+            let x = e.a.x + (e.b.x - e.a.x) * ((p.y - e.a.y) / (e.b.y - e.a.y))
+            // The left side of an edge that goes up is the far one from here.
+            if x < p.x { pieces[order[k]].shift += if e.b.y > e.a.y { -m.weights[i] } else { m.weights[i] } }
+            k += 1
+        }
+    }
+}
+
+priv fn resolve(move edges: Vec<Segment>, rule: Fill, mut w: Bench) -> Contours fails { Invalid } {
+    let n = edges.len()
+    let m = Mesh2 { edges: move edges, weights: Vec.filled(n, 1i64), fresh: Vec.filled(n, true) }
+    node(mut m, mut w.graph)
+    let left = wind(m)
+    let kept: Vec<Segment> = []
+    for i in 0..m.edges.len() {
+        let solid = filled(left[i], rule)
+        if solid == filled(left[i] - m.weights[i], rule) { continue }
+        let e = m.edges[i]
+        kept.push(if solid { e } else { Segment { a: e.b, b: e.a } })
+    }
+    let out = Contours { tolerance: 0.001 }
+    if stitch(kept, mut w.graph, mut w.path, mut out) != 0 {
+        fail Invalid { reason: "the places of a layer could not be told apart" }
+    }
+    real_rings(move out)
+}
+
+// A sliver between two outlines that are nearly the same can come back as
+// the same ring twice, once the other way round. Containment does not tell
+// which of them is the hole, but there is nothing between them anyway.
+priv fn real_rings(move c: Contours) -> Contours {
+    let gone: Vec<u64> = []
+    for i in 0..c.rings.len() {
+        let hole = c.rings[i]
+        if hole.area2 > 0.0 || hole.hole { continue }
+        gone.push(i)
+        for j in 0..c.rings.len() {
+            let r = c.rings[j]
+            if r.area2 <= 0.0 || gone.contains(j) { continue }
+            let off = most(most((r.lo.x - hole.lo.x).abs(), (r.lo.y - hole.lo.y).abs()), most((r.hi.x - hole.hi.x).abs(), (r.hi.y - hole.hi.y).abs()))
+            let around = r.hi.x - r.lo.x + r.hi.y - r.lo.y
+            if off < 0.003 && (r.area2 + hole.area2).abs() < 0.01 * around { gone.push(j); break }
+        }
+    }
+    if gone.is_empty() { return move c }
+    let out = Contours {}
+    for i in 0..c.rings.len() {
+        if gone.contains(i) { continue }
+        let ring = c.rings[i]
+        let begin = out.points.len()
+        for p in c.points.view_of()[ring.begin..ring.end] { out.points.push(p) }
+        out.rings.push(Ring { begin, end: out.points.len(), lo: ring.lo, hi: ring.hi, area2: ring.area2 })
+    }
+    relink(mut out)
+    out
+}
+
+priv fn without(a: Contours, b: Contours, mut w: Bench) -> Contours fails { Invalid } {
+    let edges = Vec.with_capacity<Segment>(a.points.len() + b.points.len())
+    if a.rings.is_empty() { return Contours {} }
+    add_edges(a, false, mut edges)
+    add_edges(b, true, mut edges)
+    resolve(move edges, .Positive, mut w)?
+}
+
+priv fn common(a: Contours, b: Contours, mut w: Bench) -> Contours fails { Invalid } {
+    if a.rings.is_empty() || b.rings.is_empty() { return Contours {} }
+    let edges = Vec.with_capacity<Segment>(a.points.len() + b.points.len())
+    add_edges(a, false, mut edges)
+    add_edges(b, false, mut edges)
+    resolve(move edges, .AtLeast(2), mut w)?
+}
+
+priv fn together(a: Contours, b: Contours, mut w: Bench) -> Contours fails { Invalid } {
+    let edges = Vec.with_capacity<Segment>(a.points.len() + b.points.len())
+    add_edges(a, false, mut edges)
+    add_edges(b, false, mut edges)
+    resolve(move edges, .Positive, mut w)?
+}
+
+priv fn inset(c: Contours, by: f64, mut w: Bench) -> Contours {
+    let out = Contours {}
+    for i in 0..c.rings.len() {
+        if c.rings[i].hole { continue }
+        match offset_island(c, i, by, mut w) {
+            .Nothing => {},
+            .Plain => append_curves(mut out, w.offset.curves),
+            .Clipped { curves } => append_curves(mut out, curves),
+        }
+    }
+    relink(mut out)
+    out
+}
+
+priv fn outset(c: Contours, by: f64, mut w: Bench) -> Contours fails { Invalid } {
+    let edges: Vec<Segment> = []
+    for i in 0..c.rings.len() {
+        if c.rings[i].hole { continue }
+        let _ = prepare(c, i, -by, mut w.offset)
+        // `prepare` keeps material on the left, also of what turned over.
+        let curves = w.offset.curves
+        for ring in curves.rings {
+            let a = snapped(curves.points[ring.end - 1])
+            for p in curves.points.view_of()[ring.begin..ring.end] {
+                let b = snapped(p)
+                if a != b { edges.push(Segment { a, b }) }
+                a = b
+            }
+        }
+    }
+    resolve(move edges, .Positive, mut w)?
+}
+
+// Without what is narrower than twice `half`.
+priv fn opened(c: Contours, half: f64, mut w: Bench) -> Contours fails { Invalid } {
+    let less = inset(c, half, mut w)
+    outset(less, half, mut w)?
+}
+
+priv fn island(c: Contours, i: u64) -> Contours {
+    let out = Contours {}
+    let j = i
+    while j != NONE {
+        let ring = c.rings[j]
+        let begin = out.points.len()
+        for p in c.points.view_of()[ring.begin..ring.end] { out.points.push(p) }
+        out.rings.push(Ring { begin, end: out.points.len(), lo: ring.lo, hi: ring.hi, area2: ring.area2 })
+        j = ring.link
+    }
+    relink(mut out)
+    out
+}
+
+// The islands of at least so many square millimetres.
+priv fn large(move c: Contours, area: f64) -> Contours {
+    let small = false
+    let out = Contours {}
+    for i in 0..c.rings.len() {
+        if c.rings[i].hole { continue }
+        let sum = c.rings[i].area2.abs()
+        let j = c.rings[i].link
+        while j != NONE {
+            sum -= c.rings[j].area2.abs()
+            j = c.rings[j].link
+        }
+        if 0.5 * sum < area { small = true } else { append_curves(mut out, island(c, i)) }
+    }
+    if !small { return move c }
+    relink(mut out)
+    out
+}
+
+// The places of one layer inside its walls.
+priv struct Places {
+    // Nothing is above.
+    top: Contours = Contours {}
+    // Nothing is below.
+    bottom: Contours = Contours {}
+    // Close to such a place, a few layers under or over it.
+    solid: Contours = Contours {}
+    sparse: Contours = Contours {}
+}
+
+// Sparse places smaller than this are filled solid, as in OrcaSlicer.
+priv const SMALL: f64 = 15.0
+// How many lines a bridge reaches over what it lies on.
+priv const ANCHOR: f64 = 3.0
+
+// Sorts out the places of `inner`, the layer without its walls. `near` has
+// the edges of the `count` layers that have to cover a place for it to be
+// sparse, `above` and `below` are the next ones. `line` is the width of a
+// line: what is thinner does not count. A place with nothing below reaches
+// a little over what is there, so that its lines have something to lie on.
+priv fn sort_places(inner: Contours, near: [Segment], count: u64, above: Contours, below: Contours, line: f64, small: f64, mut w: Bench)
+    -> Places fails { Invalid } {
+    let half = 0.5 * line
+    let out = Places {}
+    if count == NONE {
+        // One of them is missing altogether.
+    } else if count == 0 {
+        let less = opened(inner, half, mut w)?
+        out.sparse = large(move less, small)
+    } else {
+        let edges = Vec.with_capacity<Segment>(near.len() + inner.points.len())
+        for e in near { edges.push(e) }
+        add_edges(inner, false, mut edges)
+        let covered = resolve(move edges, .AtLeast(count.to_i64() + 1), mut w)?
+        // Thin places with something missing are not worth a solid line.
+        let open = without(inner, covered, mut w)?
+        let wide = opened(open, half, mut w)?
+        let rest = without(inner, wide, mut w)?
+        let less = opened(rest, half, mut w)?
+        out.sparse = large(move less, small)
+    }
+    let solid = without(inner, out.sparse, mut w)?
+    if solid.rings.is_empty() { return out }
+    let bare = without(solid, above, mut w)?
+    out.top = opened(bare, half, mut w)?
+    let rest = without(solid, out.top, mut w)?
+    let hanging = without(rest, below, mut w)?
+    out.bottom = opened(hanging, half, mut w)?
+    if !out.bottom.rings.is_empty() && !below.rings.is_empty() {
+        let wide = outset(out.bottom, ANCHOR * line, mut w)?
+        let near_it = common(inner, wide, mut w)?
+        let free = without(near_it, out.top, mut w)?
+        let reached = Contours {}
+        for i in 0..free.rings.len() {
+            if free.rings[i].hole { continue }
+            // Across a narrow strip of something else there is no bridge.
+            let one = island(free, i)
+            if !common(one, out.bottom, mut w)?.rings.is_empty() { append_curves(mut reached, one) }
+        }
+        relink(mut reached)
+        out.bottom = move reached
+        let less = without(out.sparse, out.bottom, mut w)?
+        let open = opened(less, half, mut w)?
+        out.sparse = large(move open, small)
+        solid = without(inner, out.sparse, mut w)?
+    }
+    let taken = together(out.top, out.bottom, mut w)?
+    let left = without(solid, taken, mut w)?
+    let wide = opened(left, half, mut w)?
+    // Strips between them that are thinner than a line go to a neighbour,
+    // or nothing would fill them.
+    let strips = without(left, wide, mut w)?
+    if strips.rings.is_empty() {
+        out.solid = move wide
+        return out
+    }
+    if !out.bottom.rings.is_empty() {
+        let more = together(out.bottom, strips, mut w)?
+        out.bottom = opened(more, half, mut w)?
+        strips = without(strips, out.bottom, mut w)?
+    }
+    if !out.top.rings.is_empty() {
+        let more = together(out.top, strips, mut w)?
+        out.top = opened(more, half, mut w)?
+    }
+    taken = together(out.top, out.bottom, mut w)?
+    out.solid = without(solid, taken, mut w)?
+    out
+}
