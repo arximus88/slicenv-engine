@@ -115,6 +115,19 @@ def test_slice_top_has_one_wall_and_single_lines():
     assert {p[0] < 125 for l in step["Inner wall"] for p in l} == {True} and step["Top surface"]
 
 
+def test_slice_odd_corners():
+    # A sharp one at the very edge of the model, where rounding goes a micrometre too far.
+    for points in ([(119.5, 100), (123.5, 101), (123, 100)], [(96, 102), (107, 106), (105, 102)]):
+        r, _ = sliced(stl(prism(points[::-1], 0.6)))
+        assert r.returncode == 0, r.stderr
+    # Parts that are not quite the same for the walls and for what is inside them.
+    seen = dict(top_surface_pattern="monotonicline", only_one_wall_top="1", sparse_infill_density="100", elefant_foot_compensation="0")
+    for two in ([[(108.42, 111.57), (118.27, 104.7), (106.14, 108.29)], [(111.5, 109.5), (111.5, 110.5), (111, 111), (115, 110.5), (115.5, 109.5)]],
+                [[(110.64, 117.14), (111, 117.5), (111, 117.08), (111.5, 117), (113, 112), (110, 115.67)], [(111, 117.5), (113, 118), (113, 117.5)]]):
+        r, _ = sliced(stl([q for points in two for q in prism(points[::-1], 0.6)]), **seen)
+        assert r.returncode == 0, r.stderr
+
+
 def test_slice_draws_what_the_preview_draws():
     data = stl(box(100, 100, 0, 120, 120, 6))
     _, text = sliced(data)
