@@ -2,7 +2,7 @@
 // Slicenv's experimental Blood preview. Protocol 1, for viewing only.
 namespace slicenv
 
-priv const VERSION: str = "slicenv-engine 0.3.0 protocol 1"
+priv const VERSION: str = "slicenv-engine 0.3.1 protocol 1"
 priv const USAGE: str = "usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N] [--inner-width UM] [--infill PERCENT] [--top N] [--bottom N]\n       slicenv-engine --version"
 
 @derive(Copy, std.Json)
