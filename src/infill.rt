@@ -337,6 +337,232 @@ fn crossed(part: &Part, step: f64, shortest: f64, joined: bool, out: &mut Vec<Pa
     Some(())
 }
 
+/// How long the lines of a gyroid with a period of 1 are on an area of 1, on average over its height.
+const GYROID: f64 = 2.4584;
+
+/// The curves in which the plane at height `z` cuts a gyroid: sin x cos y + sin y cos z + sin z cos x = 0. They are
+/// as dense as lines `step` apart, and nowhere closer than `line`. With `joined`, the end of a curve goes on along
+/// the outline to one next to it. Paths under `shortest` are left out.
+pub fn gyroid(parts: &[Part], z: f64, step: f64, line: f64, shortest: f64, joined: bool) -> Option<Vec<Path>> {
+    let waves = Waves::new(z, GYROID * step, line);
+    let mut out = Vec::new();
+    for part in parts {
+        for left in &contours::inset(part, line / 2.0)? {
+            waves.paths(left, shortest, joined, &mut out)?;
+        }
+    }
+    Some(out)
+}
+
+/// Curves side by side that all go the same way, along y or along x. Each has a corner on every row, and between
+/// two rows it is straight.
+struct Waves {
+    /// Whether they go along x. Then x and y change places in everything here.
+    flat: bool,
+    period: f64,
+    /// The rows of a period, and where the two curves of a period are on each of them.
+    rows: i64,
+    curves: [Vec<i64>; 2],
+}
+
+/// How far each curve is moved, by its number.
+type Moved = Vec<(i64, i64)>;
+
+impl Waves {
+    fn new(z: f64, period: f64, line: f64) -> Waves {
+        use std::f64::consts::{FRAC_PI_2, PI, TAU};
+        let z = (z / period).fract() * TAU;
+        // For x in terms of y this is a wave without gaps in one half of the heights, and in the other one it is for
+        // y in terms of x.
+        let flat = z.sin().abs() < z.cos().abs();
+        // Between rows the curve leaves the straight line by some 10 micrometres at most.
+        let rows = ((period / 8.0).sqrt() / 4.0).ceil().max(3.0).min(100.0) * 4.0;
+        // At some heights the two curves would touch.
+        let most = (FRAC_PI_2 - PI * line / period).max(0.0);
+        let mut curves = [Vec::new(), Vec::new()];
+        for i in 0..rows as usize {
+            let (s, c) = (i as f64 / rows * TAU).sin_cos();
+            // p sin v + q cos v = r
+            let (p, q, r) = if flat { (z.cos(), s, -z.sin() * c) } else { (c, z.sin(), -s * z.cos()) };
+            let far = (r / (p * p + q * q).sqrt()).max(-1.0).min(1.0).asin().max(-most).min(most);
+            // Without a jump where q changes its sign, which it only does along x.
+            let turn = if flat && p < 0.0 { q.atan2(p).rem_euclid(TAU) } else { q.atan2(p) };
+            for (curve, v) in curves.iter_mut().zip([far - turn, PI - far - turn]) {
+                curve.push((v / TAU * period).round() as i64);
+            }
+        }
+        Waves { flat, period, rows: rows as i64, curves }
+    }
+
+    fn swap(&self, p: Point) -> Point {
+        if self.flat { (p.1, p.0) } else { p }
+    }
+
+    /// The y of a row.
+    fn row(&self, i: i64) -> i64 {
+        (i as f64 * self.period / self.rows as f64).round() as i64
+    }
+
+    /// The last row that is not after `y`.
+    fn under(&self, y: i64) -> i64 {
+        let mut i = (y as f64 * self.rows as f64 / self.period).floor() as i64;
+        while self.row(i) > y {
+            i -= 1;
+        }
+        while self.row(i + 1) <= y {
+            i += 1;
+        }
+        i
+    }
+
+    fn on(&self, curve: usize, row: i64) -> i64 {
+        self.curves[curve][row.rem_euclid(self.rows) as usize]
+    }
+
+    /// How far `p` is to the right of the first curve of a kind.
+    fn right(&self, curve: usize, p: Point) -> f64 {
+        let i = self.under(p.1);
+        let (y, a, b) = (self.row(i), self.on(curve, i), self.on(curve, i + 1));
+        p.0 as f64 - a as f64 - (b - a) as f64 * (p.1 - y) as f64 / (self.row(i + 1) - y) as f64
+    }
+
+    /// Where the curves meet the outline of `part`, the two ends of each piece next to each other.
+    fn cut(&self, part: &Part) -> Option<(Vec<Hit>, Moved)> {
+        let mut hits: Vec<Hit> = Vec::new();
+        let mut moved: Moved = Vec::new();
+        for curve in 0..2 {
+            // The outline in pieces that each stay between two rows: the edge, and for both ends how far along it
+            // they are, where, and how far to the right.
+            type End = (f64, (f64, f64), f64);
+            let mut pieces: Vec<(usize, usize, End, End)> = Vec::new();
+            let mut corners: Vec<i64> = Vec::new();
+            for ring in 0..part.len() {
+                let p = &part[ring];
+                for edge in 0..p.len() {
+                    let (a, b) = (self.swap(p[edge]), self.swap(p[after(edge, p.len())]));
+                    let mut last: End = (0.0, (a.0 as f64, a.1 as f64), self.right(curve, a));
+                    let (low, high) = (self.under(a.1.min(b.1)) + 1, self.under(a.1.max(b.1) - 1));
+                    for k in 0..(high - low + 1).max(0) {
+                        let i = if a.1 < b.1 { low + k } else { high - k };
+                        let t = (self.row(i) - a.1) as f64 / (b.1 - a.1) as f64;
+                        let x = a.0 as f64 + (b.0 - a.0) as f64 * t;
+                        let next: End = (t, (x, self.row(i) as f64), x - self.on(curve, i) as f64);
+                        corners.push(last.2.round() as i64);
+                        pieces.push((ring, edge, last, next));
+                        last = next;
+                    }
+                    corners.push(last.2.round() as i64);
+                    pieces.push((ring, edge, last, (1.0, (b.0 as f64, b.1 as f64), self.right(curve, b))));
+                }
+            }
+            corners.sort_unstable();
+            if corners.is_empty() {
+                continue;
+            }
+            let low = (corners[0] as f64 / self.period).floor() as i64;
+            let high = (corners[corners.len() - 1] as f64 / self.period).ceil() as i64;
+            let at: Vec<i64> = (low..high + 1).map(|k| clear(&corners, (k as f64 * self.period).round() as i64, 60)).collect();
+            for (i, &u) in at.iter().enumerate() {
+                moved.push((2 * (low + i as i64) + curve as i64, u));
+            }
+            for (ring, edge, from, to) in pieces {
+                let (a, b) = if from.2 <= to.2 { (from, to) } else { (to, from) };
+                // An end belongs to the piece that goes on from it, so each curve meets a loop an even number of times.
+                let mut i = at.partition_point(|&u| (u as f64) < a.2);
+                while i < at.len() && (at[i] as f64) < b.2 {
+                    let part = (at[i] as f64 - a.2) / (b.2 - a.2);
+                    let (x, y) = (a.1.0 + (b.1.0 - a.1.0) * part, a.1.1 + (b.1.1 - a.1.1) * part);
+                    let v = y.round() as i64;
+                    hits.push(Hit { line: 2 * (low + i as i64) + curve as i64, v, at: self.swap((x.round() as i64, v)), ring, edge, t: a.0 + (b.0 - a.0) * part });
+                    i += 1;
+                }
+            }
+        }
+        moved.sort_unstable();
+        hits.sort_unstable_by(|a, b| (a.line, a.v).cmp(&(b.line, b.v)));
+        if hits.len() % 2 == 1 || (0..hits.len() / 2).any(|i| hits[2 * i].line != hits[2 * i + 1].line) {
+            return None;
+        }
+        Some((hits, moved))
+    }
+
+    fn paths(&self, part: &Part, shortest: f64, joined: bool, out: &mut Vec<Path>) -> Option<()> {
+        let (hits, moved) = self.cut(part)?;
+        let mut used = vec![false; hits.len()];
+        let (next, last) = neighbours(&hits);
+        for first in 0..hits.len() / 2 {
+            if used[2 * first] {
+                continue;
+            }
+            let mut from = 2 * first;
+            let mut path: Path = Vec::new();
+            loop {
+                let to = from ^ 1;
+                used[from] = true;
+                used[to] = true;
+                path.push(hits[from].at);
+                path.append(&mut self.between(&moved, &hits[from], &hits[to]));
+                path.push(hits[to].at);
+                // The shorter way along the outline to an end next to this one, if it is not far.
+                let mut best: Option<(f64, usize, Path)> = None;
+                for (other, forward) in [(next[to], true), (last[to], false)] {
+                    if !joined || used[other] {
+                        continue;
+                    }
+                    let mut way = vec![hits[to].at];
+                    if forward {
+                        way.append(&mut along(part, &hits[to], &hits[other]));
+                    } else {
+                        way.extend(along(part, &hits[other], &hits[to]).into_iter().rev());
+                    }
+                    way.push(hits[other].at);
+                    let long = length(&way);
+                    if long <= self.period && best.as_ref().map(|b| long < b.0).unwrap_or(true) {
+                        best = Some((long, other, way));
+                    }
+                }
+                match best {
+                    Some((_, other, mut way)) => {
+                        path.append(&mut way);
+                        from = other;
+                    }
+                    None => break,
+                }
+            }
+            path.dedup();
+            if path.len() > 1 && length(&path) >= shortest {
+                out.push(path);
+            }
+        }
+        Some(())
+    }
+
+    /// The corners of a curve on the way from `a` to `b`.
+    fn between(&self, moved: &Moved, a: &Hit, b: &Hit) -> Path {
+        let far = moved.binary_search_by_key(&a.line, |m| m.0).map(|i| moved[i].1).unwrap_or(0);
+        let curve = a.line.rem_euclid(2) as usize;
+        let (from, to) = (self.under(a.v.min(b.v)) + 1, self.under(a.v.max(b.v) - 1));
+        let mut out: Path = (from..to + 1).map(|i| self.swap((self.on(curve, i) + far, self.row(i)))).collect();
+        if a.v > b.v {
+            out.reverse();
+        }
+        out
+    }
+}
+
+/// The number next to `u` that is over 3 away from all `corners`, which are sorted. `u` itself if there is none in
+/// `tries`.
+fn clear(corners: &[i64], u: i64, tries: i64) -> i64 {
+    for move_by in 0..tries {
+        let v = if move_by % 2 == 0 { u + move_by / 2 } else { u - (move_by + 1) / 2 };
+        let near = corners.partition_point(|&c| c < v - 3);
+        if near == corners.len() || corners[near] > v + 3 {
+            return v;
+        }
+    }
+    u
+}
+
 /// The ends of the lines, those of each line next to each other.
 fn cut(part: &Part, step: f64, across: Normal) -> Option<Vec<Hit>> {
     let apart = step * std::f64::consts::SQRT_2;
@@ -358,16 +584,7 @@ fn cut(part: &Part, step: f64, across: Normal) -> Option<Vec<Hit>> {
     let mut at: Vec<i64> = Vec::new();
     for line in low..high + 1 {
         let u = (line as f64 * apart).round() as i64;
-        let mut best = u;
-        for move_by in 0..((apart / 2.0) as i64).min(60) {
-            let v = if move_by % 2 == 0 { u + move_by / 2 } else { u - (move_by + 1) / 2 };
-            let near = corners.partition_point(|&c| c < v - 3);
-            if near == corners.len() || corners[near] > v + 3 {
-                best = v;
-                break;
-            }
-        }
-        at.push(best);
+        at.push(clear(&corners, u, ((apart / 2.0) as i64).min(60)));
     }
     let mut hits: Vec<Hit> = Vec::new();
     for ring in 0..part.len() {

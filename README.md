@@ -35,7 +35,7 @@ A place is solid if one of the next `--top` layers does not cover it, or one of 
 
 A bridge reaches 3 lines over what it lies on. Its lines go in the direction in which the most of them lie on something at both ends, and of such directions in the one with the shortest lines.
 
-With `grid` for `sparse_infill_pattern`, `slice` draws half of the sparse lines each way on every layer. Their ends are joined along the walls, no piece of them twice. Every other pattern gives the lines above.
+With `grid` for `sparse_infill_pattern`, `slice` draws half of the sparse lines each way on every layer. Their ends are joined along the walls, no piece of them twice. With `gyroid` it follows that surface: curves that change from layer to layer, and most of a layer is one path. Every other pattern gives the lines above.
 
 With `monotonicline` for `top_surface_pattern` or `bottom_surface_pattern`, `slice` draws single lines there, one after another in the same direction. With `only_one_wall_top`, a part of a layer with nothing at all above it has one wall; a step with more on top of it keeps them all.
 
@@ -45,7 +45,7 @@ Places too narrow for a line, down to 0.12 mm, get one along their middle that i
 
 `slice` is an experiment. It writes a whole file for one filament: machine limits, temperatures, speed and acceleration of each feature, retraction with a wipe and a lift, the fan, and slower lines on layers that would not have time to cool.
 
-`FILE` has the settings under OrcaSlicer's names, one `name = value` on a line, as in the `CONFIG_BLOCK` of its G-code. A missing setting, a value out of range or a model that does not fit on the plate is an error. So are vase mode, rafts, more than one nozzle and G-code flavours other than Marlin and Klipper. Settings that the engine knows but does not follow, such as ironing or a `gyroid` infill, are listed under `ignored` in the report if they ask for something else than it does.
+`FILE` has the settings under OrcaSlicer's names, one `name = value` on a line, as in the `CONFIG_BLOCK` of its G-code. A missing setting, a value out of range or a model that does not fit on the plate is an error. So are vase mode, rafts, more than one nozzle and G-code flavours other than Marlin and Klipper. Settings that the engine knows but does not follow, such as ironing or a `honeycomb` infill, are listed under `ignored` in the report if they ask for something else than it does.
 
 The start, end and layer change G-code come from the settings too, with OrcaSlicer's placeholders: `[name]`, `{expression}` and `{if}` with `{elsif}`, `{else}` and `{endif}`. A name that the engine does not know is an error, so nothing unfinished gets to a printer. For nine Bambu Lab printers with one nozzle (the A2L is not supported yet) the result is the same as OrcaSlicer 2.5.0 writes, give or take 0.002 mm.
 
