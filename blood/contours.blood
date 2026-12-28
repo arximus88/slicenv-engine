@@ -379,8 +379,8 @@ priv fn blunt(mut p: Vec<Point>) {
             let u = sub(p[i], p[(i + n - 1) % n])
             let v = sub(p[next(j, n)], p[j])
             let d = dot(u, v)
-            // Only between long sides: a whole detail may be this small.
-            if dot(e, e) < 0.0001 * least(dot(u, u), dot(v, v)) && d < 0.0 && 4.0 * d * d > dot(u, u) * dot(v, v) {
+            // Only between longer sides: a whole detail may be this small.
+            if dot(e, e) < 0.04 * least(dot(u, u), dot(v, v)) && d < 0.0 && 4.0 * d * d > dot(u, u) * dot(v, v) {
                 p[i] = Point { x: 0.5 * (p[i].x + p[j].x), y: 0.5 * (p[i].y + p[j].y) }
                 p.copy_within(j, j + 1, n - j - 1)
                 p.truncate(n - 1)

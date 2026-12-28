@@ -53,8 +53,7 @@ priv fn cool(n: Pen, p: Printer) -> (f64, f64) {
     for s in n.steps {
         match s.kind {
             .Draw => {
-                let known = false
-                for x in mut shares { if x.speed == s.speed { x.length += s.length; known = true; break } }
+                let known = for x in mut shares { if x.speed == s.speed { x.length += s.length; break true } } else { false }
                 if !known { shares.push(Share { speed: s.speed, length: s.length }) }
             },
             .Travel | .Lift | .Feed | .Wipe => fixed += s.length / s.speed,

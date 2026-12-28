@@ -6,7 +6,6 @@
 namespace slicenv
 
 // Of the axes X, Y, Z and E, in mm/s and mm/s².
-@derive(Copy)
 priv struct Limits {
     speed: [f64; 4]
     push: [f64; 4]
@@ -41,7 +40,7 @@ priv struct Clock {
     speed: f64 = 0.0
 }
 
-priv fn new_clock(limits: Limits) -> Clock { Clock { limits, push: limits.most } }
+priv fn new_clock(limits: Limits) -> Clock { Clock { push: limits.most, limits: limits.clone() } }
 
 priv fn set_push(mut c: Clock, i: u64, v: f64) {
     c.push[i] = if c.limits.most[i] > 0.0 { least(v, c.limits.most[i]) } else { v }
