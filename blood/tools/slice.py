@@ -15,12 +15,7 @@ from gcode import Print, stl
 
 engine.ENGINE = PROGRAM
 NOT_YET = {
-    "test_slice_skirt", "test_slice_skirt_keeps_away", "test_slice_brim", "test_slice_brim_only_where_it_is_needed",
     "test_slice_support", "test_slice_tree_support", "test_slice_branch_is_one_path",
-    "test_slice_slows_down_on_overhangs", "test_slice_hanging_wall_only_where_it_hangs",
-    "test_slice_grid", "test_slice_gyroid", "test_slice_fills_gaps", "test_slice_draws_arcs",
-    # These two also ask for a grid and for more fan where a wall hangs over.
-    "test_slice_names_what_it_leaves_out", "test_slice_cools_small_layers",
     # It reads the preview, where lines of Blood have more plastic.
     "test_slice_draws_what_the_preview_draws",
 }
@@ -34,8 +29,6 @@ def cone(n, r, h, at=(120, 120)):
 def test_says_what_it_cannot_do():
     r, text = engine.sliced(stl(engine.box(100, 100, 0, 120, 120, 2)), enable_support="1")
     assert r.returncode == 1 and text is None and "enable_support" in r.stderr
-    r, _ = engine.sliced(stl(engine.box(100, 100, 0, 120, 120, 2)), sparse_infill_pattern="grid", brim_type="outer_only", skirt_loops="1", enable_arc_fitting="1")
-    assert set(engine.json.loads(r.stdout)["ignored"]) == {"sparse_infill_pattern", "brim_type", "skirt_loops", "enable_arc_fitting"}
 
 
 def test_layers_in_blocks_cool_down():
@@ -91,6 +84,17 @@ def test_filled_places_are_full():
     for k in range(2, 14):
         volume = sum(l[4] for l in p.lines if l[0] == k) * math.pi * 0.875 ** 2 / 0.98
         assert abs(volume / (40 * 40 * 0.2) - 1) < 0.015, (k, volume)
+
+
+def test_closes_a_cavity():
+    """What is missing in the middle of the layers below and above is found, not only at their edges."""
+    hollow = engine.box(100, 100, 0, 130, 130, 5) + engine.box(107, 107, 2, 123, 123, 3, hole=True)
+    long = lambda k, *names: sum(math.dist(l[2], l[3]) for l in lines if l[0] == k and l[1] in names)
+    for pattern in ("grid", "line"):
+        lines = Print(engine.sliced(stl(hollow), sparse_infill_pattern=pattern)[1], lazy=True).lines
+        assert long(15, "Bridge") > 16 * 16 / 0.5 and long(9, "Top surface") > 16 * 16 / 0.5, pattern
+        assert not any(long(k, "Bridge", "Top surface") for k in (5, 8, 12, 17))
+        assert long(16, "Internal solid infill") > 16 * 16 / 0.5 and long(8, "Internal solid infill") > 16 * 16 / 0.5
 
 
 failed = 0

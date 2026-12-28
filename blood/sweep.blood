@@ -335,6 +335,7 @@ priv struct Shape {
     contours: Contours
     // With fewer points, for the places of the infill of a print.
     rough: Contours = Contours {}
+    crude: Crude = Crude {}
     open: u64
     // The walls as text, `height` high.
     walls: Rendered
@@ -374,7 +375,10 @@ priv fn cut_batch(data: [u8], g: Grid, s: Settings, batch: Batch, mut w: Bench) 
         let walls = Rendered { bytes: std.bytes.Bytes.with_capacity(4096) }
         if !s.bare { draw_walls(mut walls, contours, s, height, mut w)? }
         let shape = Shape { contours: move contours, open, walls: move walls, height }
-        if s.bare { shape.rough = coarse(shape.contours, 0.008) }
+        if s.bare {
+            shape.rough = coarse(shape.contours, 0.008)
+            shape.crude = crude(shape.rough)
+        }
         if filled_in(s) && !s.bare {
             shape.even = hatch(shape.contours, width, false)
             shape.odd = hatch(shape.contours, width, true)

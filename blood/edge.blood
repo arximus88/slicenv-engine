@@ -1,0 +1,375 @@
+// SPDX-License-Identifier: Apache-2.0
+// What goes round a print on the plate: the skirt and the brim.
+namespace slicenv
+
+@derive(Copy)
+priv enum Brim {
+    None
+    // Outside, and in the holes. Its width and how far it is from the part.
+    Asked { outer: bool, inner: bool, width: f64, gap: f64 }
+    // Only round what could come off the plate.
+    Needed { gap: f64 }
+}
+
+@derive(Copy)
+priv struct Skirt {
+    loops: u64
+    distance: f64
+    layers: u64
+    // Millimetres of filament that it takes at least.
+    least: f64
+}
+
+// The skirt and the brim of a print, and what they cover.
+priv struct Rim {
+    skirt: Paths = Paths {}
+    brim: Paths = Paths {}
+    // Round all of the first layer and as much as a skirt keeps away from it.
+    ground: [i64; 4]
+    // Whether a brim that nobody asked for was left out, as there is no room.
+    dropped: bool = false
+}
+
+// The smallest convex loop round `points`, counterclockwise.
+priv fn hull(mut points: Vec<XY>) -> Vec<XY> {
+    points.sort_unstable_by { a, b => a.x.cmp(b.x).then(a.y.cmp(b.y)) }
+    let out: Vec<XY> = []
+    // Along the bottom to the right, then along the top back.
+    for back in 0..2u64 {
+        let start = out.len()
+        for i in 0..points.len() {
+            let p = points[if back == 1 { points.len() - 1 - i } else { i }]
+            while out.len() > start + 1 && twice(out[out.len() - 2], out[out.len() - 1], p) <= 0 { out.truncate(out.len() - 1) }
+            if out.len() == start || out[out.len() - 1] != p { out.push(p) }
+        }
+        out.truncate(out.len() - 1)
+    }
+    out
+}
+
+// Adds a convex loop moved outwards by `d` millimetres, with round corners.
+priv fn add_round(p: [XY], d: f64, mut out: Paths) {
+    let n = p.len()
+    let begin = out.points.len()
+    for i in 0..n {
+        let a = p[(i + n - 1) % n]
+        let b = p[i]
+        let c = p[next(i, n)]
+        let from = std.f64.atan2((b.y - a.y).to_f64(), (b.x - a.x).to_f64())
+        let turn = std.f64.atan2((c.y - b.y).to_f64(), (c.x - b.x).to_f64()) - from
+        if turn < 0.0 { turn += 2.0 * std.f64.PI }
+        let steps = most((turn / 0.3).ceil(), 1.0)
+        for k in 0..=steps.to_u64() {
+            let (sin, cos) = std.f64.sin_cos(from + turn * k.to_f64() / steps)
+            let q = XY { x: b.x + whole(1000.0 * d * sin), y: b.y - whole(1000.0 * d * cos) }
+            if out.points.len() == begin || out.points[out.points.len() - 1] != q { out.points.push(q) }
+        }
+    }
+    if out.points.len() > begin + 1 && out.points[begin] == out.points[out.points.len() - 1] { out.points.truncate(out.points.len() - 1) }
+    out.ends.push(out.points.len())
+}
+
+// The length of closed path `i`, in millimetres.
+priv fn way_round(p: Paths, i: u64) -> f64 {
+    let q = p.points.view_of()[path_start(p, i)..p.ends[i]]
+    let long = 0.0
+    let a = q[q.len() - 1]
+    for b in q {
+        long += apart(a, b)
+        a = b
+    }
+    long
+}
+
+// Adds `count` loops of a brim, the first one `gap` from the parts.
+priv fn add_brim(parts: Contours, gap: f64, line: f64, count: u64, outer: bool, inner: bool, mut w: Bench, mut out: Paths) fails { Invalid } {
+    let solid = Contours {}
+    for i in 0..parts.rings.len() {
+        if parts.rings[i].hole { continue }
+        let one = island(parts, i)
+        // Without their holes nothing is drawn in them.
+        if !inner { one = shell_of(one) }
+        append_curves(mut solid, one)
+    }
+    relink(mut solid)
+    for i in 0..count {
+        let round = outset(solid, gap + line * (i.to_f64() + 0.5), mut w)?
+        for ring in round.rings { if ring.hole || outer { add_loop(round, ring, mut out) } }
+    }
+}
+
+// An island without its holes.
+priv fn shell_of(c: Contours) -> Contours {
+    let out = Contours {}
+    for ring in c.rings {
+        if ring.hole { continue }
+        for p in c.points.view_of()[ring.begin..ring.end] { out.points.push(p) }
+        out.rings.push(Ring { begin: 0, end: out.points.len(), lo: ring.lo, hi: ring.hi, area2: ring.area2 })
+        break
+    }
+    relink(mut out)
+    out
+}
+
+// The least width of a convex loop in any direction, in millimetres.
+priv fn narrowest(p: [XY]) -> f64 {
+    let n = p.len()
+    if n < 3 { return 0.0 }
+    let out = std.f64.INFINITY
+    let far: u64 = 1
+    for i in 0..n {
+        let a = p[i]
+        let b = p[next(i, n)]
+        // The point furthest from an edge only goes round once.
+        for _ in 0..n {
+            let on = next(far, n)
+            if twice(a, b, p[on]) <= twice(a, b, p[far]) { break }
+            far = on
+        }
+        out = least(out, 0.000001 * twice(a, b, p[far]).to_f64() / most(apart(a, b), 0.001))
+    }
+    out
+}
+
+@inline
+priv fn boxes_near(a: Ring, b: Ring, far: f64) -> bool {
+    a.lo.x <= b.hi.x + far && b.lo.x <= a.hi.x + far && a.lo.y <= b.hi.y + far && b.lo.y <= a.hi.y + far
+}
+
+// Whether `p` is in island `i`, and not at its edge.
+priv fn deep_in(p: Point, c: Contours, i: u64) -> bool {
+    let within = false
+    let j = i
+    while j != NONE {
+        let ring = c.rings[j]
+        let q = c.points.view_of()[ring.begin..ring.end]
+        if inside(p, q) { within = !within }
+        let a = q[q.len() - 1]
+        for b in q {
+            if off_edge2(p, Segment { a, b }) < 0.0001 { return false }
+            a = b
+        }
+        j = ring.link
+    }
+    within
+}
+
+// Whether two islands have a place in common. Mostly a few corners are
+// enough to tell.
+priv fn shares(a: Contours, i: u64, b: Contours, j: u64, mut w: Bench) -> bool fails { Invalid } {
+    if !boxes_near(a.rings[i], b.rings[j], 0.0) { return false }
+    for n in 0..4u64 {
+        let r = a.rings[i]
+        let s = b.rings[j]
+        if deep_in(a.points[r.begin + n * (r.end - r.begin) / 4], b, j) { return true }
+        if deep_in(b.points[s.begin + n * (s.end - s.begin) / 4], a, i) { return true }
+    }
+    let one = island(a, i)
+    let other = island(b, j)
+    !common(one, other, mut w)?.rings.is_empty()
+}
+
+// Island `below` of one layer and island `above` of the next one touch.
+@derive(Copy)
+priv struct Rest { above: u64, below: u64 }
+
+priv fn rests_on(above: Contours, below: Contours) -> Vec<Rest> fails { Invalid } {
+    let out: Vec<Rest> = []
+    let w = Bench {}
+    for i in 0..above.rings.len() {
+        if above.rings[i].hole { continue }
+        for j in 0..below.rings.len() {
+            if !below.rings[j].hole && shares(above, i, below, j, mut w)? { out.push(Rest { above: i, below: j }) }
+        }
+    }
+    out
+}
+
+priv fn root_of(parent: [u64], i: u64) -> u64 {
+    let r = i
+    while parent[r] != r { r = parent[r] }
+    r
+}
+
+// Marks the islands of the first layer that need a brim, and says how wide
+// it has to be. A thing that is over 6 times as high as its foot is wide, or
+// stands on less than 50 square millimetres, could come off the plate. With
+// the brim, the foot is as wide as a fifth of the height, if that takes no
+// more than 15 mm.
+priv fn find_weak(stack: Stack, s: Shell, gap: f64, mut chosen: Vec<bool>) -> f64 needs { std.tasks.Tasks } fails { Invalid } {
+    let ground = layer_shape(stack, 0)
+    let count = ground.rings.len()
+    // What is above goes with what is below it.
+    let parent: Vec<u64> = []
+    let high = Vec.filled(count, 0.0f64)
+    let last: Vec<u64> = []
+    for i in 0..count {
+        parent.push(i)
+        last.push(if ground.rings[i].hole { NONE } else { i })
+        chosen.push(false)
+    }
+    let changes: Vec<u64> = []
+    for k in 1..stack.of.len() { if stack.of[k] != stack.of[k - 1] { changes.push(k) } }
+    let all = std.tasks.par_map_dynamic(changes, 1, { k => try { rests_on(layer_shape(stack, k), layer_shape(stack, k - 1))? } })
+    let n: u64 = 0
+    for found in move all {
+        let rests = (move found)?
+        let k = changes[n]
+        n += 1
+        let top = (s.first + (k - 1) * s.step).to_f64() / 1000.0
+        for i in last { if i != NONE { high[i] = most(high[i], top) } }
+        let now = Vec.filled(layer_shape(stack, k).rings.len(), NONE)
+        for r in rests {
+            if last[r.below] == NONE { continue }
+            let mine = root_of(parent, last[r.below])
+            if now[r.above] == NONE { now[r.above] = mine } else { parent[mine] = root_of(parent, now[r.above]) }
+        }
+        last = move now
+    }
+    let top = (s.first + (stack.of.len() - 1) * s.step).to_f64() / 1000.0
+    for i in last { if i != NONE { high[i] = most(high[i], top) } }
+    let width = 0.0
+    for r in 0..count {
+        if parent[r] != r || ground.rings[r].hole { continue }
+        let height = 0.0
+        let area = 0.0
+        let points: Vec<XY> = []
+        for i in 0..count {
+            if ground.rings[i].hole || root_of(parent, i) != r { continue }
+            height = most(height, high[i])
+            let j = i
+            while j != NONE {
+                let own = 0.5 * ground.rings[j].area2.abs()
+                area += if j == i { own } else { -own }
+                j = ground.rings[j].link
+            }
+            for p in ground.points.view_of()[ground.rings[i].begin..ground.rings[i].end] { points.push(printed(p)) }
+        }
+        let foot = narrowest(hull(mut points))
+        let small = area < 50.0 && height > foot
+        if !small && height <= 6.0 * foot { continue }
+        width = most(width, std.num.clamp(0.5 * (height / 5.0 - foot), if small { least(foot, 4.0) } else { 3.0 }, 15.0))
+        for i in 0..count { if !ground.rings[i].hole && root_of(parent, i) == r { chosen[i] = true } }
+    }
+    // The brim must not run into a neighbour, so that one gets it too.
+    let more = width > 0.0
+    while more {
+        more = false
+        for i in 0..count {
+            if chosen[i] || ground.rings[i].hole { continue }
+            for j in 0..count {
+                if chosen[j] && boxes_near(ground.rings[i], ground.rings[j], 2.0 * (width + gap) + 2.0) { chosen[i] = true; more = true; break }
+            }
+        }
+    }
+    width
+}
+
+// Whether the way from `a` to `b` goes through a box.
+priv fn meets_box(a: XY, b: XY, e: [i64; 4]) -> bool {
+    let from = 0.0
+    let to = 1.0
+    for axis in 0..2u64 {
+        let p = if axis == 0 { a.x } else { a.y }
+        let q = if axis == 0 { b.x } else { b.y }
+        if p == q {
+            if p <= e[axis] || p >= e[axis + 2] { return false }
+            continue
+        }
+        let u = (e[axis] - p).to_f64() / (q - p).to_f64()
+        let v = (e[axis + 2] - p).to_f64() / (q - p).to_f64()
+        from = most(from, least(u, v))
+        to = least(to, most(u, v))
+    }
+    from < to
+}
+
+priv fn crosses_box(p: Paths, e: [i64; 4]) -> bool {
+    for i in 0..p.ends.len() {
+        let q = p.points.view_of()[path_start(p, i)..p.ends[i]]
+        for j in 0..q.len() { if meets_box(q[j], q[next(j, q.len())], e) { return true } }
+    }
+    false
+}
+
+// Why the skirt and the brim cannot be printed, or nothing.
+priv fn no_room(skirt: Paths, brim: Paths, covers: [XY], p: Printer) -> str {
+    if skirt.ends.is_empty() && brim.ends.is_empty() { return "" }
+    for q in covers {
+        if q.x < p.plate[0] || q.y < p.plate[1] || q.x > p.plate[2] || q.y > p.plate[3] { return "the skirt or the brim does not fit on the plate" }
+    }
+    if p.exclude is .Some(e) {
+        if crosses_box(skirt, e) || crosses_box(brim, e) { return "the skirt or the brim is where the printer cannot print" }
+    }
+    ""
+}
+
+// The skirt round some points, or nothing if there is none.
+priv fn skirt_round(points: [XY], line: f64, p: Printer) -> Paths {
+    let out = Paths {}
+    if p.skirt.loops == 0 || p.skirt.layers == 0 || points.is_empty() { return out }
+    let all: Vec<XY> = []
+    for q in points { all.push(q) }
+    let border = hull(mut all)
+    let filament = 0.0
+    let n: u64 = 0
+    while n < p.skirt.loops || (filament < p.skirt.least && n < 1000) {
+        add_round(border, p.skirt.distance + line * (n.to_f64() + 0.5), mut out)
+        filament += way_round(out, n) * line * p.shell.first.to_f64() / 1000.0 * p.flow / p.filament
+        n += 1
+    }
+    out
+}
+
+priv fn draw_rim(stack: Stack, p: Printer) -> Rim needs { std.tasks.Tasks } fails { Invalid } {
+    let ground = layer_shape(stack, 0)
+    let line = spacing(p.first_paces[OUTER].width, p.shell.first)
+    // What the skirt goes round: all layers that are as high as it is.
+    let points: Vec<XY> = []
+    let high = if p.skirt.loops > 0 { std.num.min(std.num.max(p.skirt.layers, 1), stack.of.len()) } else { 1 }
+    for k in 0..high {
+        if k > 0 && stack.of[k] == stack.of[k - 1] { continue }
+        for q in layer_shape(stack, k).points { points.push(printed(q)) }
+    }
+    let own = points.len()
+    let brim = Paths {}
+    let w = Bench {}
+    match p.brim {
+        .None => {},
+        // An even number of loops, as in OrcaSlicer.
+        .Asked { outer, inner, width, gap } => add_brim(ground, gap, line, 2 * (0.5 * width / line).to_u64(), outer, inner, mut w, mut brim)?,
+        .Needed { gap } => {
+            let chosen: Vec<bool> = []
+            let width = find_weak(stack, p.shell, gap, mut chosen)?
+            let weak = Contours {}
+            for i in 0..chosen.len() { if chosen[i] { append_curves(mut weak, island(ground, i)) } }
+            relink(mut weak)
+            if width > 0.0 { add_brim(weak, gap, line, 2 * (0.5 * width / line).ceil().to_u64(), true, false, mut w, mut brim)? }
+        },
+    }
+    let half = whole(500.0 * line)
+    for q in brim.points {
+        points.push(XY { x: q.x - half, y: q.y - half })
+        points.push(XY { x: q.x + half, y: q.y - half })
+        points.push(XY { x: q.x - half, y: q.y + half })
+        points.push(XY { x: q.x + half, y: q.y + half })
+    }
+    let skirt = skirt_round(points, line, p)
+    let covers = if skirt.ends.is_empty() { points.view_of() } else { skirt.points.view_of() }
+    let trouble = no_room(skirt, brim, covers, p)
+    let dropped = false
+    if !trouble.is_empty() {
+        if brim.ends.is_empty() || !(p.brim is .Needed { gap: _ }) { fail Invalid { reason: trouble } }
+        // It was not asked for, so without it the print goes on.
+        dropped = true
+        brim = Paths {}
+        points.truncate(own)
+        skirt = skirt_round(points, line, p)
+        let less = if skirt.ends.is_empty() { points.view_of() } else { skirt.points.view_of() }
+        trouble = no_room(skirt, brim, less, p)
+        if !trouble.is_empty() { fail Invalid { reason: trouble } }
+    }
+    let away = if skirt.ends.is_empty() { whole(1000.0 * p.skirt.distance) } else { half }
+    let area = ground_of(if skirt.ends.is_empty() { points.view_of() } else { skirt.points.view_of() }, away, p.plate)?
+    Rim { skirt: move skirt, brim: move brim, ground: area, dropped }
+}

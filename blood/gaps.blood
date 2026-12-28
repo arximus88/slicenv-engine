@@ -1,0 +1,430 @@
+// SPDX-License-Identifier: Apache-2.0
+// Lines along the middle of places that are narrower than a line. The
+// outline gets points close together, and they are joined into triangles,
+// none of which has another point inside its circle. Such triangles go
+// across a narrow place from side to side, so the middles of their sides are
+// in the middle of it. A triangle with one side on the outline is as high as
+// the place is wide there. All of this is in half micrometres, the steps in
+// which places are found, so that no two points of an outline fall together.
+namespace slicenv
+
+// Lines with a width of their own for each piece, in micrometres. That of
+// the piece from a point to the next one is at the first of them.
+priv struct Strips {
+    lines: Paths = Paths {}
+    widths: Vec<u64> = []
+}
+
+// Shorter and narrower gaps stay empty, in millimetres.
+priv const GAP_LENGTH: f64 = 0.6
+priv const GAP_WIDTH: f64 = 0.12
+
+@derive(Copy)
+priv struct Triangle {
+    // Counterclockwise. Side `i` is across from corner `i`.
+    at: [u64; 3]
+    beside: [u64; 3]
+    alive: bool = true
+}
+
+// A side of the hole that a new point makes, and the triangle behind it.
+@derive(Copy)
+priv struct Side { a: u64, b: u64, behind: u64 }
+
+priv struct Net {
+    points: Vec<XY>
+    all: Vec<Triangle>
+    last: u64 = 0
+    hole: Vec<u64> = []
+    rim: Vec<Side> = []
+}
+
+// Twice the area of a triangle, below 0 if it goes clockwise.
+@inline
+priv fn twice(a: XY, b: XY, c: XY) -> i64 { (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) }
+
+// Whether `p` is inside the circle through the corners of a triangle. For
+// triangles up to a few millimetres long nothing is rounded.
+priv fn rounds(a: XY, b: XY, c: XY, p: XY) -> bool {
+    let ax = (a.x - p.x).to_f64()
+    let ay = (a.y - p.y).to_f64()
+    let bx = (b.x - p.x).to_f64()
+    let by = (b.y - p.y).to_f64()
+    let cx = (c.x - p.x).to_f64()
+    let cy = (c.y - p.y).to_f64()
+    (ax * ax + ay * ay) * (bx * cy - by * cx) - (bx * bx + by * by) * (ax * cy - ay * cx) + (cx * cx + cy * cy) * (ax * by - ay * bx) > 0.0
+}
+
+// One triangle round everything in the box. Its corners are the points 0, 1
+// and 2.
+priv fn new_net(low: XY, high: XY) -> Net {
+    let d = std.num.max(high.x - low.x, high.y - low.y) + 2000
+    Net {
+        points: [XY { x: low.x - 4 * d, y: low.y - 3 * d }, XY { x: high.x + 5 * d, y: low.y - 3 * d }, XY { x: low.x, y: high.y + 6 * d }]
+        all: [Triangle { at: [0, 1, 2], beside: [NONE, NONE, NONE] }]
+    }
+}
+
+// Adds a point and gives its number. NONE if there is one already.
+priv fn add_to(mut n: Net, p: XY) -> u64 {
+    // Walk towards it.
+    let t = n.last
+    let from = NONE
+    let left = 4 * n.all.len() + 10
+    while left > 0 {
+        let tri = n.all[t]
+        let on = NONE
+        for i in 0..3u64 {
+            let other = tri.beside[i]
+            if other == from || other == NONE { continue }
+            if twice(n.points[tri.at[(i + 1) % 3]], n.points[tri.at[(i + 2) % 3]], p) < 0 { on = other; break }
+        }
+        if on == NONE { break }
+        from = t
+        t = on
+        left -= 1
+    }
+    if left == 0 { return NONE }
+    for c in n.all[t].at { if n.points[c] == p { return NONE } }
+    let new = n.points.len()
+    n.points.push(p)
+    // All triangles with the point in their circle go, and it is joined to
+    // the edge of the hole.
+    n.all[t].alive = false
+    n.hole.clear()
+    n.hole.push(t)
+    n.rim.clear()
+    let at: u64 = 0
+    while at < n.hole.len() {
+        let h = n.all[n.hole[at]]
+        at += 1
+        for i in 0..3u64 {
+            let other = h.beside[i]
+            if other != NONE {
+                let o = n.all[other]
+                if !o.alive {
+                    // It is in the hole as well.
+                    if n.hole.contains(other) { continue }
+                } else if rounds(n.points[o.at[0]], n.points[o.at[1]], n.points[o.at[2]], p) {
+                    n.all[other].alive = false
+                    n.hole.push(other)
+                    continue
+                }
+            }
+            n.rim.push(Side { a: h.at[(i + 1) % 3], b: h.at[(i + 2) % 3], behind: other })
+        }
+    }
+    // The triangle that starts at corner `a` of the rim ends where the next
+    // one starts.
+    let first = n.all.len()
+    for i in 0..n.rim.len() {
+        let s = n.rim[i]
+        let after = NONE
+        let before = NONE
+        for j in 0..n.rim.len() {
+            if n.rim[j].a == s.b { after = first + j }
+            if n.rim[j].b == s.a { before = first + j }
+        }
+        if after == NONE || before == NONE { return NONE }
+        n.all.push(Triangle { at: [new, s.a, s.b], beside: [s.behind, after, before] })
+        if s.behind == NONE { continue }
+        let o = n.all[s.behind]
+        for k in 0..3u64 { if o.at[k] != s.a && o.at[k] != s.b { o.beside[k] = first + i } }
+        n.all[s.behind] = o
+    }
+    n.last = first
+    new
+}
+
+@inline
+priv fn half_grid(p: Point) -> XY { XY { x: whole(p.x * 2000.0), y: whole(p.y * 2000.0) } }
+
+// `apart` for half micrometres, in the same.
+@inline
+priv fn steps_apart(a: XY, b: XY) -> f64 { 1000.0 * apart(a, b) }
+
+@inline
+priv fn midway(a: XY, b: XY) -> XY { XY { x: (a.x + b.x) >> 1, y: (a.y + b.y) >> 1 } }
+
+// Adds the lines along the middle of a narrow place. Pieces under
+// `GAP_LENGTH` are left out. If the triangles do not come out right, there
+// are none.
+priv fn add_middle(c: Contours, i: u64, height: u64, mut out: Strips) {
+    let low = half_grid(c.rings[i].lo)
+    let high = half_grid(c.rings[i].hi)
+    let round = 0.0
+    let area2 = 0.0
+    let j = i
+    while j != NONE {
+        let ring = c.rings[j]
+        let a = c.points[ring.end - 1]
+        for b in c.points.view_of()[ring.begin..ring.end] {
+            round += dot(sub(b, a), sub(b, a)).sqrt()
+            a = b
+        }
+        area2 += if ring.hole { -ring.area2.abs() } else { ring.area2.abs() }
+        j = ring.link
+    }
+    if round < 2.0 * GAP_LENGTH || round > 100000.0 { return }
+    // The middle of a line from side to side is in the middle of the place,
+    // wherever its ends are, so not many points are needed.
+    let step = 2000.0 * std.num.clamp(area2 / round, 0.08, 0.35)
+    let net = new_net(low, high)
+    // The point after each one on the outline.
+    let after: Vec<u64> = [NONE, NONE, NONE]
+    j = i
+    while j != NONE {
+        let ring = c.rings[j]
+        let first = net.points.len()
+        let reverse = (ring.area2 < 0.0) != ring.hole
+        let n = ring.end - ring.begin
+        for k in 0..n {
+            let a = half_grid(c.points[ring.begin + (if reverse { n - 1 - k } else { k })])
+            let b = half_grid(c.points[ring.begin + (if reverse { (2 * n - 2 - k) % n } else { (k + 1) % n })])
+            if a == b { continue }
+            let pieces = most((steps_apart(a, b) / step).ceil(), 1.0)
+            for m in 0..pieces.to_u64() {
+                let t = m.to_f64() / pieces
+                let new = add_to(mut net, XY { x: a.x + whole((b.x - a.x).to_f64() * t), y: a.y + whole((b.y - a.y).to_f64() * t) })
+                if new == NONE { return }
+                after.push(new + 1)
+            }
+        }
+        if net.points.len() < first + 3 { return }
+        after[after.len() - 1] = first
+        j = ring.link
+    }
+    // Every piece of the outline has to be a side of a triangle. One that is
+    // not gets a point in the middle.
+    let owner: Vec<u64> = []
+    for tries in 0..9u64 {
+        owner.clear()
+        for _ in 0..after.len() { owner.push(NONE) }
+        for t in 0..net.all.len() {
+            let tri = net.all[t]
+            if !tri.alive { continue }
+            if after[tri.at[0]] == tri.at[1] { owner[tri.at[0]] = t }
+            if after[tri.at[1]] == tri.at[2] { owner[tri.at[1]] = t }
+            if after[tri.at[2]] == tri.at[0] { owner[tri.at[2]] = t }
+        }
+        let complete = true
+        for a in 3..owner.len() {
+            if owner[a] != NONE { continue }
+            complete = false
+            let b = after[a]
+            if tries == 8 || steps_apart(net.points[a], net.points[b]) < 8.0 { return }
+            let new = add_to(mut net, midway(net.points[a], net.points[b]))
+            if new == NONE { return }
+            after.push(b)
+            after[a] = new
+        }
+        if complete { break }
+    }
+    // The outline goes round the place counterclockwise, so what is left of
+    // it is inside.
+    let n = net.all.len()
+    let within = Vec.filled(n, false)
+    let queue: Vec<u64> = []
+    for a in 3..after.len() {
+        let t = owner[a]
+        if !within[t] {
+            within[t] = true
+            queue.push(t)
+        }
+    }
+    // The triangles that can be reached through each side.
+    let ways = Vec.filled(n, Triangle { at: [0, 0, 0], beside: [NONE, NONE, NONE] })
+    let done: u64 = 0
+    while done < queue.len() {
+        let t = queue[done]
+        done += 1
+        let tri = net.all[t]
+        for k in 0..3u64 {
+            let a = tri.at[(k + 1) % 3]
+            let b = tri.at[(k + 2) % 3]
+            if a < 3 || b < 3 { return }
+            if after[a] == b || after[b] == a { continue }
+            let other = tri.beside[k]
+            if other == NONE { return }
+            ways[t].beside[k] = other
+            if !within[other] {
+                within[other] = true
+                queue.push(other)
+            }
+        }
+    }
+    // In the order of the triangles, so that long lines come first.
+    queue.sort_unstable_by { a, b => a.cmp(b) }
+    prune(net, queue, mut ways)
+    follow_middle(net, queue, mut ways, height, mut out)
+}
+
+@inline
+priv fn way_count(t: Triangle) -> u64 {
+    (if t.beside[0] != NONE { 1u64 } else { 0u64 }) + (if t.beside[1] != NONE { 1u64 } else { 0u64 }) + (if t.beside[2] != NONE { 1u64 } else { 0u64 })
+}
+
+// Which side leads to `to`. 3 if none does.
+@inline
+priv fn way_to(t: Triangle, to: u64) -> u64 {
+    for i in 0..3u64 { if t.beside[i] == to { return i } }
+    3
+}
+
+// Which side leads on and not back to `from`. 3 if none does.
+@inline
+priv fn way_on(t: Triangle, from: u64) -> u64 {
+    for i in 0..3u64 { if t.beside[i] != NONE && t.beside[i] != from { return i } }
+    3
+}
+
+@inline
+priv fn side_ends(n: Net, t: u64, i: u64) -> (XY, XY) { (n.points[n.all[t].at[(i + 1) % 3]], n.points[n.all[t].at[(i + 2) % 3]]) }
+
+@inline
+priv fn side_middle(n: Net, t: u64, i: u64) -> XY {
+    let (a, b) = side_ends(n, t, i)
+    midway(a, b)
+}
+
+// Takes away the short branches that go into the corners.
+priv fn prune(net: Net, which: [u64], mut ways: Vec<Triangle>) {
+    let path: Vec<u64> = []
+    for start in which {
+        if way_count(ways[start]) != 1 { continue }
+        path.clear()
+        path.push(start)
+        let long = 0.0
+        let wide = 0.0
+        let t = start
+        let from = NONE
+        while true {
+            let i = way_on(ways[t], from)
+            if i == 3 { break }
+            let (a, b) = side_ends(net, t, i)
+            if from != NONE { long += steps_apart(side_middle(net, t, way_to(ways[t], from)), midway(a, b)) }
+            wide = steps_apart(a, b)
+            from = t
+            t = ways[t].beside[i]
+            if way_count(ways[t]) == 3 { break }
+            path.push(t)
+            if long > wide { break }
+        }
+        if way_count(ways[t]) != 3 || long > wide || path[path.len() - 1] == t { continue }
+        ways[t].beside[way_to(ways[t], from)] = NONE
+        for p in path { ways[p].beside = [NONE, NONE, NONE] }
+    }
+}
+
+// Goes along the triangles from end to end, and from fork to fork.
+priv fn follow_middle(net: Net, which: [u64], mut ways: Vec<Triangle>, height: u64, mut out: Strips) {
+    let points: Vec<XY> = []
+    let widths: Vec<f64> = []
+    // Rings without an end come last.
+    for loops in 0..2u64 {
+        for start in which {
+            if loops == 0 && way_count(ways[start]) == 2 { continue }
+            for first in 0..3u64 {
+                if ways[start].beside[first] == NONE { continue }
+                points.clear()
+                widths.clear()
+                points.push(side_middle(net, start, first))
+                let from = start
+                let t = ways[start].beside[first]
+                ways[start].beside[first] = NONE
+                while true {
+                    let back = way_to(ways[t], from)
+                    if back == 3 { break }
+                    let on = way_count(ways[t]) == 2
+                    ways[t].beside[back] = NONE
+                    if !on {
+                        if t == start && points.len() > 3 {
+                            // Round and back.
+                            widths.push(widths[0])
+                            points.push(points[0])
+                        }
+                        break
+                    }
+                    let i = way_on(ways[t], NONE)
+                    if i == 3 { break }
+                    // The side that is left is on the outline, or a branch
+                    // was there.
+                    let (a, b) = side_ends(net, t, 3 - back - i)
+                    let c = net.all[t].at
+                    widths.push(twice(net.points[c[0]], net.points[c[1]], net.points[c[2]]).to_f64() / most(steps_apart(a, b), 1.0))
+                    points.push(side_middle(net, t, i))
+                    from = t
+                    t = ways[t].beside[i]
+                    ways[from].beside[i] = NONE
+                }
+                add_strip(points, widths, height, mut out)
+            }
+        }
+    }
+}
+
+// The width of a line that fills a gap `wide`: its sides are round, so it is
+// a little more.
+@inline
+priv fn gap_width(wide: f64, height: u64) -> u64 { whole(1000.0 * most(wide, GAP_WIDTH) + height.to_f64() * 0.21460183660255172).to_u64() }
+
+@inline
+priv fn whole_grid(p: XY) -> XY { XY { x: (p.x + 1) >> 1, y: (p.y + 1) >> 1 } }
+
+@inline
+priv fn way_between(a: XY, b: XY) -> Point { Point { x: (b.x - a.x).to_f64(), y: (b.y - a.y).to_f64() } }
+
+// Joins pieces that go on almost straight and are almost as wide.
+priv fn add_strip(points: [XY], widths: [f64], height: u64, mut out: Strips) {
+    let begin = out.lines.points.len()
+    out.lines.points.push(whole_grid(points[0]))
+    let from: u64 = 0
+    while from + 1 < points.len() {
+        let to = from + 1
+        let narrow = widths[from]
+        let broad = widths[from]
+        // The line has to pass all points in between within 12 micrometres,
+        // so every one of them narrows the directions that it may take.
+        let a = points[from]
+        let limited = false
+        let right = Point { x: 0.0, y: 0.0 }
+        let left = right
+        while to + 1 < points.len() {
+            narrow = least(narrow, widths[to])
+            broad = most(broad, widths[to])
+            // 40 micrometres.
+            if broad - narrow > 80.0 { break }
+            let v = way_between(a, points[to])
+            let len2 = dot(v, v)
+            if len2 > 576.0 {
+                let along = (len2 - 576.0).sqrt()
+                let r = Point { x: v.x * along + v.y * 24.0, y: v.y * along - v.x * 24.0 }
+                let l = Point { x: v.x * along - v.y * 24.0, y: v.y * along + v.x * 24.0 }
+                if !limited || cross(right, r) > 0.0 { right = r }
+                if !limited || cross(left, l) < 0.0 { left = l }
+                limited = true
+            }
+            let d = way_between(a, points[to + 1])
+            // It also has to go beyond the last point.
+            if limited && (cross(right, d) < 0.0 || cross(d, left) < 0.0 || dot(d, v) < len2) { break }
+            to += 1
+        }
+        let long = 0.0
+        let place = 0.0
+        for i in from..to {
+            let d = steps_apart(points[i], points[i + 1])
+            long += d
+            place += d * widths[i]
+        }
+        let q = whole_grid(points[to])
+        if q != out.lines.points[out.lines.points.len() - 1] {
+            out.lines.points.push(q)
+            out.widths.push(gap_width((if long > 0.0 { place / long } else { widths[from] }) / 2000.0, height))
+        }
+        from = to
+    }
+    let count = out.lines.ends.len()
+    end_path(mut out.lines, GAP_LENGTH)
+    // The last point has no piece after it.
+    if out.lines.ends.len() > count { out.widths.push(0) } else { out.widths.truncate(begin) }
+}
