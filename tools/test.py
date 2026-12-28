@@ -743,6 +743,26 @@ def test_slice_draws_arcs():
         assert not Print(sliced(stl(prism(shape, 2)), enable_arc_fitting="1")[1]).arcs
 
 
+def test_slice_timelapse():
+    cube = stl(box(100, 100, 0, 120, 120, 2))
+    away = "M622 J1\\nG92 E0\\nG1 Z{max_layer_z + 0.4}\\nG1 X0 F18000\\nM400 P300\\nM971 S11 ; {layer_num} {if in_head_wrap_detect_zone}in{else}out{endif}\\nG1 X30\\nM623"
+    r, text = sliced(cube, time_lapse_gcode=away)
+    assert json.loads(r.stdout)["ignored"] == []
+    # After the walls, before the infill, with the height of this layer. It has to work with and without pictures.
+    for k, layer in enumerate(text.split("; CHANGE_LAYER")[1:]):
+        before, after = layer.split("M622 J1\n")
+        assert "FEATURE: Outer wall" in before and "surface" not in before and "infill" not in before and "wall" not in after
+        assert f"G1 Z{round(0.2 * (k + 1) + 0.4, 6):g}\n" in after and f"M971 S11 ; {k} out\n" in after, after[:200]
+    a, b = Print(text), Print(text, skip=True)
+    assert a.lines == b.lines and len(a.lines) == len(Print(sliced(cube)[1]).lines)
+    assert "0 in\n" in sliced(cube, time_lapse_gcode=away, head_wrap_detect_zone="110x110,130x110,130x130,110x130")[1]
+    # Without moves the nozzle goes straight on.
+    still = Print(sliced(cube, time_lapse_gcode="M971 S11 C10 O0")[1])
+    assert still.lines == Print(sliced(cube)[1]).lines
+    r, text = sliced(cube, time_lapse_gcode=away, timelapse_type="1")
+    assert json.loads(r.stdout)["ignored"] == ["timelapse_type"] and "M971" not in text
+
+
 def test_open_mesh_is_counted():
     r, _ = run(stl(box(0, 0, 0, 10, 10, 2)[:-1]))
     report = json.loads(r.stdout)
