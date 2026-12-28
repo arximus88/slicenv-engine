@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests the built engine and packs it for a release: dist/slicenv-engine-<version>-linux-x86_64.tar.gz, and
 # -windows-x86_64.zip if build-windows.sh made one. The .exe is tested on Windows, not here.
+# blood/build.sh and blood/build-windows.sh make the fast preview, which goes next to the engine as slicenv-preview.
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${RATTLE:?set RATTLE to the rattle folder of an Open Rattle checkout}"
@@ -17,10 +18,21 @@ lay_out() {
   install -m644 "$RATTLE/NOTICE" "$folder/NOTICE-rattle"
 }
 
+# add_preview PROGRAM NAME
+add_preview() {
+  if [ -f "$1" ]; then
+    install -m755 "$1" "$folder/$2"
+    install -m644 build/blood-0.0.25/LICENSE "$folder/LICENSE-blood"
+    install -m644 build/blood-0.0.25/THIRD-PARTY-NOTICES.md "$folder/NOTICE-blood.md"
+  fi
+}
+
 lay_out linux-x86_64 bazel-bin/slicenv_engine slicenv-engine
+add_preview build/slicenv-engine-blood slicenv-preview
 tar --sort=name --owner=0 --group=0 --mtime=@0 -C "$folder" -czf "$folder.tar.gz" .
 if [ -f build/windows/slicenv-engine.exe ]; then
   lay_out windows-x86_64 build/windows/slicenv-engine.exe slicenv-engine.exe
+  add_preview build/windows-blood/slicenv-engine.exe slicenv-preview.exe
   python3 -I - "$folder" <<'PYTHON'
 import sys, zipfile
 from pathlib import Path

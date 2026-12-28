@@ -76,16 +76,16 @@ The proofs are checked for Linux. Rattle has no model of Windows, so the Windows
 
 To use a compiler of your own, set `RATTLE` to the `rattle` folder of an Open Rattle checkout that has one in `build/rattle`.
 
-## The Blood version
+## The fast preview
 
-[`blood`](blood) is a second engine with the same command line and `protocol 1`, written in [Blood](https://github.com/anomalyco/blood). It has no proofs. It is faster on all but a few, mostly tiny, models, cuts at the true middle of odd layer heights, merges touching and overlapping parts, and offsets walls that split or vanish. Its G-code is larger, because it keeps finer detail.
+[`blood`](blood) is a second program for `preview` only, with the same command line and `protocol 1`, written in [Blood](https://github.com/anomalyco/blood). It has no proofs, only tests, and does not make G-code for a printer. It is there for speed: on 56 real models it took 14 ms (median) where 0.2.0 takes 117 ms, and 22 ms instead of 569 ms with two walls and solid layers. A release has it next to the engine as `slicenv-preview`, and Slicenv draws the layers with it while you edit.
 
-It can also draw more than the outer wall: `--walls N` adds inner walls, and `--top N` and `--bottom N` add solid layers. Without them the output is the outer wall only, as in the Rattle version, which does not know these options.
+By default it draws the outer wall only. `--walls N` adds inner walls, and `--top N` and `--bottom N` add solid layers.
 
 ```sh
 ./blood/build.sh           # downloads Blood 0.0.25, tests and builds build/slicenv-engine-blood
 ./blood/build-windows.sh   # cross-compiles build/windows-blood/slicenv-engine.exe
-python3 tools/test.py "$PWD/build/slicenv-engine-blood"
+python3 blood/tools/preview.py "$PWD/build/slicenv-engine-blood"
 python3 blood/tools/accuracy.py build/slicenv-engine-blood
 python3 blood/tools/regression.py build/slicenv-engine-blood
 python3 blood/tools/bench.py bazel-bin/slicenv_engine build/slicenv-engine-blood
