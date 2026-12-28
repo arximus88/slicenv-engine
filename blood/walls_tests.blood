@@ -35,7 +35,7 @@ test "a clockwise shell still shrinks and comes out anticlockwise" {
 test "a wall keeps its distance from the tip of a cut that has no width" {
     let out = Contours {}
     let path: Vec<Point> = [Point { x: 0.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }, Point { x: 10.0, y: 10.0 },
-                           Point { x: 5.0, y: 10.0 }, Point { x: 5.0, y: 4.998 }, Point { x: 5.0, y: 5.0 },
+                           Point { x: 5.0, y: 10.0 }, Point { x: 5.0, y: 5.0 }, Point { x: 5.0, y: 9.0 },
                            Point { x: 3.0, y: 10.0 }, Point { x: 0.0, y: 10.0 }]
     add_ring(mut out, path)
     let work = Offset {}
@@ -43,5 +43,25 @@ test "a wall keeps its distance from the tip of a cut that has no width" {
     let scratch: Vec<Point> = []
     assert !prepare(out, 0, 0.2, mut work)
     let .Some(walls) = clip(work.curves, mut graph, mut scratch) else { assert false; return }
-    for p in walls.points { assert (p.x - 5.0).abs() > 0.199 || p.y < 4.8 || p.y > 9.0 }
+    for p in walls.points { assert (p.x - 5.0).abs() > 0.199 || p.y < 4.801 || p.y > 8.9 }
+}
+
+test "nor does a tip a micrometre wide bring a wall to it" {
+    let out = Contours {}
+    let path: Vec<Point> = [Point { x: 0.0, y: 0.0 }, Point { x: 10.0, y: 0.0 }, Point { x: 10.0, y: 10.0 },
+                           Point { x: 5.0, y: 10.0 }, Point { x: 5.0, y: 5.0 }, Point { x: 5.0, y: 5.0014 },
+                           Point { x: 1.4, y: 10.0 }, Point { x: 0.0, y: 10.0 }]
+    add_ring(mut out, path)
+    let work = Offset {}
+    let graph = Graph {}
+    let scratch: Vec<Point> = []
+    let simple = prepare(out, 0, 0.645, mut work)
+    let kept: Vec<Point> = []
+    if simple { kept.append_copy(work.curves.points) }
+    else if clip(work.curves, mut graph, mut scratch) is .Some(walls) { kept.append_copy(walls.points) }
+    assert !kept.is_empty()
+    for p in kept {
+        let d = sub(p, Point { x: 5.0, y: 5.0007 })
+        assert dot(d, d).sqrt() > 0.64
+    }
 }

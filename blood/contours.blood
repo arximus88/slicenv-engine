@@ -367,6 +367,30 @@ priv fn straighten(path: [Point], start: u64, mut out: Vec<Point>) {
     }
 }
 
+// The tip of a cut or a spike may be a face a micrometre wide. Which way its
+// two corners turn says nothing about the tip, so it becomes a single point.
+priv fn blunt(mut p: Vec<Point>) {
+    let i: u64 = 0
+    while i < p.len() && p.len() > 3 {
+        let n = p.len()
+        let j = next(i, n)
+        let e = sub(p[j], p[i])
+        if dot(e, e) < 0.0025 * 0.0025 {
+            let u = sub(p[i], p[(i + n - 1) % n])
+            let v = sub(p[next(j, n)], p[j])
+            let d = dot(u, v)
+            // Only between long sides: a whole detail may be this small.
+            if dot(e, e) < 0.0001 * least(dot(u, u), dot(v, v)) && d < 0.0 && 4.0 * d * d > dot(u, u) * dot(v, v) {
+                p[i] = Point { x: 0.5 * (p[i].x + p[j].x), y: 0.5 * (p[i].y + p[j].y) }
+                p.copy_within(j, j + 1, n - j - 1)
+                p.truncate(n - 1)
+                continue
+            }
+        }
+        i += 1
+    }
+}
+
 priv struct Contours {
     points: Vec<Point> = []
     rings: Vec<Ring> = []
@@ -391,6 +415,7 @@ priv fn add_ring(mut out: Contours, path: [Point]) {
     let tol = least((least(hi.x - lo.x, hi.y - lo.y) * 0.001), out.tolerance)
     let straight = std.mem.take(mut out.straight)
     straighten(path, start, mut straight)
+    blunt(mut straight)
     straight.push(straight[0])
     reduce(straight, tol, mut out.points)
     out.straight = move straight

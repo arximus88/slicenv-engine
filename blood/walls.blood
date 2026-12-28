@@ -11,7 +11,9 @@ priv fn unit(a: Point, b: Point) -> (Point, f64) {
 
 // Offset both incident edges by d to their left and intersect the two
 // parallel lines. The bisector is not a unit normal at a corner.
-priv fn shift(p: [Point], d: f64, mut shifted: Vec<Point>, ccw: bool) -> (bool, bool) {
+// A sharp corner reaches no further out than `limit` times d.
+priv fn shift(p: [Point], d: f64, limit: f64, mut shifted: Vec<Point>, ccw: bool) -> (bool, bool) {
+    let sharp = 2.0 / (limit * limit)
     let n = p.len()
     shifted.clear()
     shifted.reserve(n)
@@ -28,7 +30,7 @@ priv fn shift(p: [Point], d: f64, mut shifted: Vec<Point>, ccw: bool) -> (bool, 
             // The outline turns back on itself. Round the tip of a cut there
             // must be room, too. At the tip of a spike the same points make
             // a loop the other way round, which is clipped.
-            let run = 4.0 * d.abs()
+            let run = limit * d.abs()
             shifted.push(Point { x: b.x - u.y * d + u.x * run, y: b.y + u.x * d + u.y * run })
             shifted.push(Point { x: b.x - v.y * d - v.x * run, y: b.y + v.x * d - v.y * run })
             reversed = true
@@ -44,11 +46,10 @@ priv fn shift(p: [Point], d: f64, mut shifted: Vec<Point>, ccw: bool) -> (bool, 
             if denom < 1.5 { shifted.push(b) }
             shifted.push(Point { x: b.x - v.y * d, y: b.y + v.x * d })
             reversed = true
-        } else if bend * d < 0.0 && denom < 0.125 {
-            // Intersect both shifted lines with a mitre limit four
-            // radii out. A single clamped tip would tilt the lines.
+        } else if bend * d < 0.0 && denom < sharp {
+            // Intersect both shifted lines with a mitre limit. A single clamped tip would tilt the lines.
             let half = (0.5 * denom).sqrt()
-            let run = d.abs() * (4.0 - half) / (1.0 - half * half).sqrt()
+            let run = d.abs() * (limit - half) / (1.0 - half * half).sqrt()
             shifted.push(Point { x: b.x - u.y * d + u.x * run, y: b.y + u.x * d + u.y * run })
             shifted.push(Point { x: b.x - v.y * d - v.x * run, y: b.y + v.x * d - v.y * run })
         } else {
@@ -97,6 +98,7 @@ priv struct Offset {
     curves: Contours = Contours {}
     shifted: Vec<Point> = []
     sieve: Sieve = Sieve {}
+    limit: f64 = 4.0
 }
 
 priv fn prepare(src: Contours, first: u64, radius: f64, mut work: Offset) -> bool {
@@ -110,7 +112,7 @@ priv fn prepare(src: Contours, first: u64, radius: f64, mut work: Offset) -> boo
         let ccw = ring.area2 > 0.0
         let reverse = ccw == ring.hole
         let d = if reverse { -radius } else { radius }
-        let (convex, reversed) = shift(p, d, mut work.shifted, ccw)
+        let (convex, reversed) = shift(p, d, work.limit, mut work.shifted, ccw)
         if reverse { work.shifted.reverse() }
         if reversed || (simple && !convex && crosses(work.shifted, mut work.sieve)) {
             simple = false
