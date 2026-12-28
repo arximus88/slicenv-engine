@@ -237,7 +237,108 @@ fn hold(bare: &[Part], ground: &[Part], angle: f64, line: f64) -> (f64, f64) {
     (if all > 0.0 { held / all } else { 0.0 }, if held > 0.0 { longest } else { f64::MAX })
 }
 
-fn lines(part: &Part, step: f64, shortest: f64, across: Normal, joined: bool, out: &mut Vec<Path>) -> Option<()> {
+/// Two sets of lines like those of `hatch`, that cross, both `step` apart. Joined ends go along the outline from one
+/// set to the other as well, and nowhere twice.
+pub fn grid(parts: &[Part], step: f64, edge: f64, shortest: f64, joined: bool) -> Option<Vec<Path>> {
+    let mut out = Vec::new();
+    for part in parts {
+        for left in &contours::inset(part, edge)? {
+            crossed(left, step, shortest, joined, &mut out)?;
+        }
+    }
+    Some(out)
+}
+
+/// Whether a line of a grid goes up from left to right, or down. None if it is no such line.
+pub fn rises(a: Point, b: Point) -> Option<bool> {
+    let (x, y) = (b.0 - a.0, b.1 - a.1);
+    // Each end is rounded down.
+    if (x - y).abs() <= 2 { Some(true) } else if (x + y).abs() <= 2 { Some(false) } else { None }
+}
+
+fn crossed(part: &Part, step: f64, shortest: f64, joined: bool, out: &mut Vec<Path>) -> Option<()> {
+    let mut hits = cut(part, step, diagonal(false))?;
+    hits.extend(cut(part, step, diagonal(true))?);
+    let n = hits.len();
+    // Every other piece of the outline between two ends joins them, on each loop those that are shorter together.
+    let mut link: Vec<usize> = vec![NONE; n];
+    let mut long: Vec<f64> = vec![0.0; n];
+    let mut ahead = vec![false; n];
+    if joined {
+        let (next, _) = neighbours(&hits);
+        let way = |i: usize| -> Path {
+            let mut p = vec![hits[i].at];
+            p.append(&mut along(part, &hits[i], &hits[next[i]]));
+            p.push(hits[next[i]].at);
+            p
+        };
+        for first in 0..n {
+            if link[first] != NONE {
+                continue;
+            }
+            let mut ring: Vec<usize> = vec![first];
+            while next[ring[ring.len() - 1]] != first {
+                ring.push(next[ring[ring.len() - 1]]);
+            }
+            let ways: Vec<f64> = ring.iter().map(|&i| length(&way(i))).collect();
+            let sum = |odd: usize| ways.iter().skip(odd).step_by(2).sum::<f64>();
+            let odd = if sum(1) < sum(0) { 1 } else { 0 };
+            for k in 0..ring.len() / 2 {
+                let (a, b) = (ring[2 * k + odd], ring[(2 * k + odd + 1) % ring.len()]);
+                link[a] = b;
+                link[b] = a;
+                ahead[a] = true;
+                long[a] = ways[2 * k + odd];
+                long[b] = long[a];
+            }
+        }
+    }
+    let mut used = vec![false; n];
+    for first in 0..n / 2 {
+        if used[2 * first] {
+            continue;
+        }
+        // The lines and what joins them go round. The longest piece of the outline is left out.
+        let mut from = 2 * first;
+        if joined {
+            let mut at = from;
+            loop {
+                if long[at] > long[from] {
+                    from = at;
+                }
+                at = link[at ^ 1];
+                if at == 2 * first {
+                    break;
+                }
+            }
+        }
+        let mut path: Path = Vec::new();
+        loop {
+            let to = from ^ 1;
+            used[from] = true;
+            used[to] = true;
+            path.push(hits[from].at);
+            path.push(hits[to].at);
+            if !joined || used[link[to]] {
+                break;
+            }
+            from = link[to];
+            if ahead[to] {
+                path.append(&mut along(part, &hits[to], &hits[from]));
+            } else {
+                path.extend(along(part, &hits[from], &hits[to]).into_iter().rev());
+            }
+        }
+        path.dedup();
+        if path.len() > 1 && length(&path) >= shortest {
+            out.push(path);
+        }
+    }
+    Some(())
+}
+
+/// The ends of the lines, those of each line next to each other.
+fn cut(part: &Part, step: f64, across: Normal) -> Option<Vec<Hit>> {
     let apart = step * std::f64::consts::SQRT_2;
     // Along a line `u` stays the same, and `v` grows.
     let (nx, ny) = across;
@@ -248,7 +349,7 @@ fn lines(part: &Part, step: f64, shortest: f64, across: Normal, joined: bool, ou
     let mut corners: Vec<i64> = part.iter().flatten().map(|&p| turn(p).0).collect();
     corners.sort_unstable();
     if corners.is_empty() {
-        return Some(());
+        return Some(Vec::new());
     }
     // A line that passes within a micrometre of a corner could end up on the wrong side of it, so it moves
     // a little. `at[k - low]` is the `u` of line `k`.
@@ -288,16 +389,18 @@ fn lines(part: &Part, step: f64, shortest: f64, across: Normal, joined: bool, ou
         }
     }
     hits.sort_unstable_by(|a, b| (a.line, a.v).cmp(&(b.line, b.v)));
-    // Hits 2i and 2i + 1 are the ends of a line.
-    let n = hits.len();
-    let mut used = vec![false; n];
-    for i in 0..n / 2 {
-        let (a, b) = (hits[2 * i], hits[2 * i + 1]);
-        if a.line != b.line {
+    for i in 0..hits.len() / 2 {
+        if hits[2 * i].line != hits[2 * i + 1].line {
             return None;
         }
     }
-    // The hits in the order of the outline, and the next and the last one on the same loop.
+    Some(hits)
+}
+
+/// The next and the last end on the same loop of the outline for each one.
+fn neighbours(hits: &[Hit]) -> (Vec<usize>, Vec<usize>) {
+    let n = hits.len();
+    // In the order of the outline.
     let mut round: Vec<usize> = (0..n).collect();
     round.sort_unstable_by(|&a, &b| {
         let (a, b) = (&hits[a], &hits[b]);
@@ -318,6 +421,17 @@ fn lines(part: &Part, step: f64, shortest: f64, across: Normal, joined: bool, ou
         }
         start = end;
     }
+    (next, last)
+}
+
+fn lines(part: &Part, step: f64, shortest: f64, across: Normal, joined: bool, out: &mut Vec<Path>) -> Option<()> {
+    let hits = cut(part, step, across)?;
+    let apart = step * std::f64::consts::SQRT_2;
+    let turn = |p: Point| p.0 as f64 * across.0 + p.1 as f64 * across.1;
+    // Hits 2i and 2i + 1 are the ends of a line.
+    let n = hits.len();
+    let mut used = vec![false; n];
+    let (next, last) = neighbours(&hits);
     let mut back = false;
     for first in 0..n / 2 {
         if used[2 * first] {
@@ -370,7 +484,7 @@ fn lines(part: &Part, step: f64, shortest: f64, across: Normal, joined: bool, ou
         let mut path = along(part, &hits[i], &hits[to]);
         let mut deep: f64 = 0.0;
         for &p in &path {
-            deep = deep.max((turn(p).0 as f64 - hits[i].line as f64 * apart).abs() / std::f64::consts::SQRT_2);
+            deep = deep.max((turn(p).round() - hits[i].line as f64 * apart).abs() / std::f64::consts::SQRT_2);
         }
         let gap = if i ^ 1 == to { deep } else { step - deep };
         if !path.is_empty() && gap > step / 2.0 {

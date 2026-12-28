@@ -10,7 +10,47 @@ use crate::gaps::Strip;
 use crate::support::{self, Need};
 use crate::tree::Growth;
 use crate::template::{self, Names, Value};
-use crate::{edges, gap_width, heights, mm, plastic, spacing, survey, Drawing, Model, Painter, Settings, Widths, LIMIT};
+use crate::{uncrossed, gap_width, heights, mm, plastic, spacing, survey, Drawing, Model, Painter, Settings, Widths, LIMIT};
+
+/// Settings that the engine does not follow, and the values that say what it does anyway.
+const UNKNOWN: &[(&str, &str)] = &[
+    ("sparse_infill_pattern", "grid|line|zig-zag|rectilinear|alignedrectilinear"),
+    ("top_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
+    ("bottom_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
+    ("internal_solid_infill_pattern", "monotonic|zig-zag|rectilinear"),
+    ("infill_direction", "45"), ("solid_infill_direction", "45"), ("top_layer_direction", "-1"), ("bottom_layer_direction", "-1"),
+    ("sparse_infill_rotate_template", ""), ("solid_infill_rotate_template", ""), ("extra_solid_infills", ""),
+    ("infill_wall_overlap", "15%"), ("infill_combination", "0"), ("fill_multiline", "1"), ("is_infill_first", "0"),
+    ("top_surface_density", "100%"), ("bottom_surface_density", "100%"), ("top_surface_expansion", "0"),
+    ("bridge_density", "100%"), ("internal_bridge_density", "100%"), ("enable_extra_bridge_layer", "disabled"),
+    ("set_other_flow_ratios", "0"), ("small_area_infill_flow_compensation", "0"), ("filter_out_gap_fill", "0"),
+    ("alternate_extra_wall", "0"), ("extra_perimeters_on_overhangs", "0"), ("overhang_reverse", "0"), ("small_perimeter_threshold", "0"),
+    ("slowdown_for_curled_perimeters", "0"), ("dont_slow_down_outer_wall", "0"), ("reduce_crossing_wall", "0"),
+    ("staggered_inner_seams", "0"), ("wipe_on_loops", "0"), ("wipe_before_external_loop", "0"),
+    ("hole_to_polyhole", "0"), ("counterbore_hole_bridging", "none"), ("make_overhang_printable", "0"), ("elefant_foot_compensation_layers", "1"),
+    ("interlocking_beam", "0"), ("interface_shells", "0"), ("precise_z_height", "0"), ("zaa_enabled", "0"),
+    ("print_sequence", "by layer"), ("skirt_type", "combined"), ("post_process", ""),
+    ("max_volumetric_extrusion_rate_slope", "0"), ("resonance_avoidance", "0"), ("input_shaping_emit", "0"),
+    ("fan_kickstart", "0"), ("fan_speedup_time", "0"), ("initial_layer_fan_speed", "-1"), ("internal_bridge_fan_speed", "-1"),
+    ("retract_lift_enforce", "All Surfaces"), ("retract_lift_above", "0"),
+    ("filament_shrink", "100%"), ("filament_shrinkage_compensation_z", "100%"), ("adaptive_pressure_advance", "0"), ("filament_adaptive_volumetric_speed", "0"),
+    ("change_extrusion_role_gcode", ""), ("process_change_extrusion_role_gcode", ""), ("filament_change_extrusion_role_gcode", ""), ("file_start_gcode", ""),
+];
+const UNKNOWN_SUPPORT: &[(&str, &str)] = &[
+    ("support_style", "default|organic"), ("support_base_pattern", "default|rectilinear"), ("support_interface_pattern", "auto|rectilinear"),
+    ("support_angle", "0"), ("support_interface_loop_pattern", "0"), ("support_ironing", "0"), ("support_flow_ratio", "1"), ("support_interface_flow_ratio", "1"),
+    ("enforce_support_layers", "0"), ("tree_support_wall_count", "0|1"), ("support_material_interface_fan_speed", "-1"),
+];
+
+/// Where the outer walls start and end.
+#[derive(Clone, Copy, PartialEq)]
+enum Seam {
+    /// In a corner, and near the one of the layer below.
+    Aligned,
+    Back,
+    Nearest,
+    Random,
+}
 
 /// Settings as OrcaSlicer writes them into its G-code: `; name = value`, where text has `\n` for a new line.
 struct Config {
@@ -66,6 +106,14 @@ impl Config {
     /// Like `within`, for what older profiles do not have.
     fn or(&self, name: &str, least: f64, most: f64, other: f64) -> Result<f64, String> {
         if self.first(name).is_empty() { Ok(other) } else { self.within(name, least, most) }
+    }
+
+    /// Whether the settings have another value than those in `same`, which are divided by `|`.
+    fn asks(&self, name: &str, same: &str) -> bool {
+        // Of a list only the first value counts, but a text may have commas.
+        let v = self.first(name);
+        let number = |t: &str| t.trim_end_matches('%').parse::<f64>().ok();
+        !v.is_empty() && !same.split('|').any(|s| s == v || number(s).is_some() && number(s) == number(v) && s.ends_with('%') == v.ends_with('%'))
     }
 
     fn on(&self, name: &str) -> bool {
@@ -207,6 +255,9 @@ pub struct Printer {
     flow: f64,
     /// The same for bridges, on top of that.
     bridge_flow: f64,
+    top_flow: f64,
+    bottom_flow: f64,
+    seam: Seam,
     /// The cross-section of the filament, in square micrometres.
     filament: u64,
     /// Grams in a cubic centimetre.
@@ -404,6 +455,20 @@ impl Printer {
             }
         }
 
+        // What else is left out is said as well, if the settings ask for something that the engine does not do.
+        for (name, same) in UNKNOWN {
+            if c.asks(name, same) {
+                ignored.push(*name);
+            }
+        }
+        if c.on("enable_support") {
+            for (name, same) in UNKNOWN_SUPPORT {
+                if c.asks(name, same) {
+                    ignored.push(*name);
+                }
+            }
+        }
+
         let mut lapse = c.text("time_lapse_gcode");
         if !lapse.trim().is_empty() && !matches!(c.first("timelapse_type"), "" | "0") {
             // A smooth one needs a tower to clean the nozzle on.
@@ -469,6 +534,7 @@ impl Printer {
             single_bottom: c.first("bottom_surface_pattern") == "monotonicline",
             lone_top: c.on("only_one_wall_top"),
             lone_first: c.on("only_one_wall_first_layer"),
+            grid: c.first("sparse_infill_pattern") == "grid",
         };
 
         let push = c.within("default_acceleration", 0.0, 100000.0)?;
@@ -655,6 +721,14 @@ impl Printer {
             melt: if melt > 0.0 { melt } else { f64::MAX },
             flow: c.or("filament_flow_ratio", 0.1, 3.0, 1.0)? * c.or("print_flow_ratio", 0.1, 3.0, 1.0)?,
             bridge_flow: c.or("bridge_flow", 0.1, 3.0, 1.0)?,
+            top_flow: c.or("top_solid_infill_flow_ratio", 0.1, 3.0, 1.0)?,
+            bottom_flow: c.or("bottom_solid_infill_flow_ratio", 0.1, 3.0, 1.0)?,
+            seam: match c.first("seam_position") {
+                "back" => Seam::Back,
+                "nearest" => Seam::Nearest,
+                "random" => Seam::Random,
+                _ => Seam::Aligned,
+            },
             filament: (filament * filament * std::f64::consts::PI).round() as u64,
             density: c.or("filament_density", 0.0, 30.0, 0.0)?,
             inner_first: match c.first("wall_sequence") {
@@ -815,6 +889,10 @@ struct Pen<'a> {
     steps: Vec<Step>,
     /// All the filament so far, in hundredths of a micrometre.
     used: u64,
+    /// The seams of the last layer and of this one.
+    seams: [Vec<Point>; 2],
+    /// Changes with every random seam.
+    dice: u64,
 }
 
 fn far(a: Point, b: Point) -> f64 {
@@ -1051,7 +1129,12 @@ impl<'a> Pen<'a> {
     /// Prints a line `width` wide and `height` high through `points`, with a speed for each piece.
     fn draw(&mut self, points: &[Point], paces: &[(f64, bool)], feature: &str, width: u64, height: u64) -> Result<(), String> {
         let p = self.p;
-        let flow = if feature == "Bridge" { p.flow * p.bridge_flow } else { p.flow };
+        let flow = p.flow * match feature {
+            "Bridge" => p.bridge_flow,
+            "Top surface" => p.top_flow,
+            "Bottom surface" => p.bottom_flow,
+            _ => 1.0,
+        };
         let cross = (plastic(width, height) as f64 * flow).round() as u64;
         let mut lens = Vec::with_capacity(points.len());
         for i in 1..points.len() {
@@ -1166,18 +1249,28 @@ impl<'a> Pen<'a> {
         }
         let lazy = self.p.lazy && feature == "Sparse infill";
         let mut started = false;
-        // The visible seam is always at the back, the others are where the nozzle is.
-        let back = feature == "Outer wall";
-        let mut seams: Vec<usize> = Vec::new();
-        for p in paths {
-            let mut s = 0;
-            for i in 0..p.len() {
-                if back && (p[i].1, p[i].0) > (p[s].1, p[s].0) {
-                    s = i;
+        // The visible seam has its place, the others are where the nozzle is.
+        let back = feature == "Outer wall" && self.p.seam != Seam::Nearest;
+        let mut seams: Vec<usize> = vec![0; paths.len()];
+        let mut own: Vec<Vec<Point>> = Vec::new();
+        if back {
+            for (n, p) in paths.iter().enumerate() {
+                let mut p = p.clone();
+                seams[n] = match self.p.seam {
+                    Seam::Random => {
+                        self.dice = self.dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                        somewhere(&mut p, (self.dice >> 33) as f64 / (1u64 << 31) as f64)
+                    }
+                    Seam::Aligned => corner(&p, &self.seams[0]),
+                    _ => rearmost(&p),
+                };
+                if !p.is_empty() {
+                    self.seams[1].push(p[seams[n]]);
                 }
+                own.push(p);
             }
-            seams.push(s);
         }
+        let paths = if back { own.as_slice() } else { paths };
         let order = if !closed && self.p.set.single(feature) { sweep(paths) } else { Vec::new() };
         let mut done = vec![false; paths.len()];
         while !left.is_empty() {
@@ -1251,6 +1344,94 @@ impl<'a> Pen<'a> {
         }
         Ok(())
     }
+}
+
+/// The corner of a loop that is furthest at the back.
+fn rearmost(p: &[Point]) -> usize {
+    let mut s = 0;
+    for i in 0..p.len() {
+        if (p[i].1, p[i].0) > (p[s].1, p[s].0) {
+            s = i;
+        }
+    }
+    s
+}
+
+/// Puts a point into a loop, after the part `t` of its length, and says where it is.
+fn somewhere(p: &mut Vec<Point>, t: f64) -> usize {
+    let n = p.len();
+    let mut left = t * (0..n).map(|i| far(p[i], p[(i + 1) % n])).sum::<f64>();
+    for i in 0..n {
+        let next = p[(i + 1) % n];
+        let d = far(p[i], next);
+        if left < d {
+            let at = along(p[i], next, left);
+            if at == p[i] {
+                return i;
+            }
+            if at == next {
+                return (i + 1) % n;
+            }
+            p.insert(i + 1, at);
+            return i + 1;
+        }
+        left -= d;
+    }
+    0
+}
+
+/// How far a seam may move from one layer to the next.
+const STRAY: f64 = 3000.0;
+
+/// The corner of a loop where a seam is seen the least: a sharp one, best one that goes in. If there was a seam near
+/// it on the last layer, one close to that.
+fn corner(p: &[Point], last: &[Point]) -> usize {
+    let n = p.len();
+    let mut best = (f64::MAX, rearmost(p));
+    let mut fresh = best;
+    let high = p.iter().map(|q| q.1).max().unwrap_or(0) as f64;
+    let low = p.iter().map(|q| q.1).min().unwrap_or(0) as f64;
+    // Seams of other parts of the plate are not looked at for every point.
+    let (left, right) = (p.iter().map(|q| q.0).min().unwrap_or(0) as f64, p.iter().map(|q| q.0).max().unwrap_or(0) as f64);
+    let last: Vec<Point> = last.iter().copied().filter(|q| {
+        let (x, y) = (q.0 as f64, q.1 as f64);
+        x >= left - STRAY && x <= right + STRAY && y >= low - STRAY && y <= high + STRAY
+    }).collect();
+    for i in 0..n {
+        // The way 0.5 mm before and after it, so that rounding is no corner.
+        let (a, b) = (walk(p, i, false), walk(p, i, true));
+        let (u, v) = (((p[i].0 - a.0) as f64, (p[i].1 - a.1) as f64), ((b.0 - p[i].0) as f64, (b.1 - p[i].1) as f64));
+        let turn = (u.0 * v.1 - u.1 * v.0).atan2(u.0 * v.0 + u.1 * v.1) / std::f64::consts::FRAC_PI_2;
+        // The part is on the left, so a turn to the right goes in.
+        let hidden = if turn < -0.2 { 1500.0 * (-turn).min(1.5) } else if turn > 0.2 { 1000.0 * turn.min(1.5) } else { 0.0 };
+        let d = last.iter().map(|&q| far(q, p[i])).fold(f64::MAX, f64::min);
+        if d <= STRAY && d - hidden < best.0 {
+            best = (d - hidden, i);
+        }
+        // Of corners that are as good the one at the back.
+        let front = if high > low { (high - p[i].1 as f64) / (high - low) } else { 0.0 };
+        let cost = 500.0 * front - hidden - 0.001 * p[i].0 as f64 / 1000.0;
+        if cost < fresh.0 {
+            fresh = (cost, i);
+        }
+    }
+    if best.0 < f64::MAX { best.1 } else { fresh.1 }
+}
+
+/// The point half a millimetre from corner `i` along a loop.
+fn walk(p: &[Point], i: usize, forward: bool) -> Point {
+    let n = p.len();
+    let (mut at, mut k, mut left) = (p[i], i, 500.0);
+    for _ in 0..n {
+        k = if forward { (k + 1) % n } else { (k + n - 1) % n };
+        let d = far(at, p[k]);
+        if d >= left {
+            return along(at, p[k], left);
+        }
+        left -= d;
+        at = p[k];
+    }
+    at
 }
 
 /// The lines that have to be there before each one, so that single lines next to each other always lie on the
@@ -1348,7 +1529,7 @@ fn free(now: &Drawing, round: &[Loop], body: &[Vec<Point>], skin: &[Vec<Point>])
     let mut fill: Vec<(&'static str, Vec<Loop>)> = now.fill.iter().map(|f| (f.0, all(&f.1))).collect();
     fill.push(("Support", all(body)));
     fill.push(("Support interface", all(skin)));
-    slicing::uncrossed(&edges(&Drawing { outer: all(&now.outer).into_iter().chain(all(round)).collect(), inner: all(&now.inner), fill, gaps: now.gaps.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect() }))
+    uncrossed(&Drawing { outer: all(&now.outer).into_iter().chain(all(round)).collect(), inner: all(&now.inner), fill, gaps: now.gaps.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), grid: now.grid })
 }
 
 /// Proves that the loops round the parts do not cross.
@@ -1356,7 +1537,7 @@ fn apart(brim: &[Loop], skirt: &[Loop]) -> Result<(), String> {
     let all = |loops: &[Loop], low: i64| -> Vec<Loop> { loops.iter().map(|l| l.iter().map(|p| (p.0 - low, p.1 - low)).collect()).collect() };
     // They may go below 0, where the check cannot follow.
     let low = brim.iter().chain(skirt.iter()).flatten().map(|p| p.0.min(p.1)).min().unwrap_or(0);
-    if slicing::uncrossed(&edges(&Drawing { outer: all(brim, low), inner: all(skirt, low), fill: Vec::new(), gaps: Vec::new() })) {
+    if uncrossed(&Drawing { outer: all(brim, low), inner: all(skirt, low), fill: Vec::new(), gaps: Vec::new(), grid: false }) {
         Ok(())
     } else {
         Err("the lines of the skirt or the brim cross".to_string())
@@ -1617,7 +1798,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     }
 
     let mut painter = Painter::new();
-    let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, way: Vec::new(), steps: Vec::new(), used: 0 };
+    let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, way: Vec::new(), steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1 };
     let mut fan = 0;
     let mut before: Option<(usize, Outline)> = None;
     for k in 0..count {
@@ -1628,6 +1809,8 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         // What is left of the last layer: the filament is pulled back before the nozzle goes up.
         pen.pull();
         pen.first = k == 0;
+        pen.seams.swap(0, 1);
+        pen.seams[1].clear();
         pen.top = top;
         known.layer = k;
         known.z = top;
