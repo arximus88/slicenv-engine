@@ -84,9 +84,16 @@ struct Settings {
     /// Only one wall where nothing is above, and on the first layer.
     lone_top: bool,
     lone_first: bool,
+    /// Whether sparse infill has lines in both directions on each layer.
+    grid: bool,
 }
 
 impl Settings {
+    /// Whether the lines of the sparse infill cross.
+    fn crossed(&self) -> bool {
+        self.grid && self.infill.map(|d| d > 0 && d < 100).unwrap_or(false)
+    }
+
     fn single(&self, feature: &str) -> bool {
         feature == "Top surface" && self.single_top || feature == "Bottom surface" && self.single_bottom
     }
@@ -346,6 +353,8 @@ struct Drawing {
     fill: Vec<(&'static str, Vec<Path>)>,
     /// Lines where nothing else fits, with the width of each piece.
     gaps: Vec<Strip>,
+    /// Whether the sparse infill is a grid, the only lines that may cross.
+    grid: bool,
 }
 
 /// The shape and the height of walls, whether they are of the first layer, and how many each part has, if
@@ -370,7 +379,7 @@ fn free_gaps(d: &mut Drawing, gaps: Vec<Strip>) -> Vec<Strip> {
             continue;
         }
         d.gaps = group;
-        let free = slicing::uncrossed(&edges(d));
+        let free = uncrossed(d);
         let mut group = std::mem::take(&mut d.gaps);
         if free {
             out.append(&mut group);
@@ -425,7 +434,7 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool) -> 
         outer.extend(middle.into_iter().flatten());
     }
     let gaps = narrow.iter().flat_map(|p| gaps::middle(p, GAP_LENGTH, GAP_WIDTH)).collect();
-    Some(Drawing { outer, inner, fill: Vec::new(), gaps })
+    Some(Drawing { outer, inner, fill: Vec::new(), gaps, grid: false })
 }
 
 /// How much of a line the infill goes into the walls.
@@ -508,14 +517,30 @@ fn fill(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64], sha
     }
     if density > 0 {
         let line = spacing(w.sparse, height);
-        out.push(("Sparse infill", infill::hatch(&places.sparse, line * 100.0 / density as f64, line / 2.0, line, turned, joined)?));
+        let step = line * 100.0 / density as f64;
+        out.push(("Sparse infill", if set.crossed() {
+            infill::grid(&places.sparse, 2.0 * step, line / 2.0, line, joined)?
+        } else {
+            infill::hatch(&places.sparse, step, line / 2.0, line, turned, joined)?
+        }));
     }
     out.retain(|f| !f.1.is_empty());
     Some(out)
 }
 
-/// The moves of a layer, sorted by their smallest x for the proved check that none cross.
-fn edges(d: &Drawing) -> Vec<Seg> {
+/// A proved check that no lines of a layer cross. Those of a grid do, so there the lines of each direction are
+/// checked with everything but those of the other one.
+fn uncrossed(d: &Drawing) -> bool {
+    if d.grid {
+        slicing::uncrossed(&edges(d, Some(false))) && slicing::uncrossed(&edges(d, Some(true)))
+    } else {
+        slicing::uncrossed(&edges(d, None))
+    }
+}
+
+/// The moves of a layer, sorted by their smallest x for the proved check that none cross. `without` are the lines
+/// of a grid that are left out: those that go up, or down.
+fn edges(d: &Drawing, without: Option<bool>) -> Vec<Seg> {
     // Rounding may put a point a micrometre before the first corner of the model, but the check needs numbers from 0.
     let up = |v: i64| (v + 1000) as u64;
     let mut out: Vec<Seg> = Vec::new();
@@ -525,10 +550,13 @@ fn edges(d: &Drawing) -> Vec<Seg> {
             out.push((up(a.0), up(a.1), up(b.0), up(b.1)));
         }
     }
-    for (_, paths) in &d.fill {
+    for (feature, paths) in &d.fill {
         for p in paths {
             for i in 1..p.len() {
-                out.push((up(p[i - 1].0), up(p[i - 1].1), up(p[i].0), up(p[i].1)));
+                let (a, b) = (p[i - 1], p[i]);
+                if without.is_none() || *feature != "Sparse infill" || infill::rises(a, b) != without {
+                    out.push((up(a.0), up(a.1), up(b.0), up(b.1)));
+                }
             }
         }
     }
@@ -727,7 +755,7 @@ impl Painter {
     fn new() -> Painter {
         let none = (usize::MAX, 0, false, Vec::new());
         let filled = || Filled { key: Vec::new(), shape: (usize::MAX, 0, false, Vec::new()), fill: Vec::new(), gaps: Vec::new() };
-        Painter { now: Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new() }, drawn: none, gaps: Vec::new(), filled: [filled(), filled()] }
+        Painter { now: Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), grid: false }, drawn: none, gaps: Vec::new(), filled: [filled(), filled()] }
     }
 
     /// Leaves the lines of layer `k` in `now`, after a proved check that they do not cross.
@@ -800,6 +828,7 @@ impl Painter {
         }
         self.now.fill = if known { old.fill.clone() } else { Vec::new() };
         self.now.gaps = self.gaps.clone();
+        self.now.grid = set.crossed();
         // Lines on their own are the way out if rounding makes the ends that join them cross something.
         // Before that, the gaps that are in the way stay empty, and then all of them.
         for tries in 0..4 {
@@ -809,7 +838,7 @@ impl Painter {
             }
             if tries == 1 {
                 let fill = self.now.fill.clone();
-                let mut both = Drawing { outer: Vec::new(), inner: Vec::new(), fill, gaps: Vec::new() };
+                let mut both = Drawing { outer: Vec::new(), inner: Vec::new(), fill, gaps: Vec::new(), grid: self.now.grid };
                 self.now.gaps = free_gaps(&mut both, std::mem::take(&mut self.now.gaps));
             } else if tries > 1 {
                 self.now.gaps.clear();
@@ -822,7 +851,7 @@ impl Painter {
                     };
                 }
             }
-            if slicing::uncrossed(&edges(&self.now)) {
+            if uncrossed(&self.now) {
                 *old = Filled { key, shape, fill: self.now.fill.clone(), gaps: self.now.gaps.clone() };
                 return Ok(());
             }
@@ -911,7 +940,7 @@ fn main() -> ExitCode {
         return usage();
     }
     let widths = Widths::all(420);
-    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3, bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false };
+    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3, bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false, grid: false };
     let (mut width, mut inner_width) = (420, None);
     let mut i = 4;
     while i < args.len() {

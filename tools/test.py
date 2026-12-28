@@ -575,6 +575,85 @@ def test_slice_refuses_what_it_cannot_do():
     assert json.loads(r.stdout)["ignored"] == ["fuzzy_skin", "brim_type"]
 
 
+def test_slice_names_what_it_leaves_out():
+    cube = stl(box(100, 100, 0, 120, 120, 2))
+    def left(**c):
+        r, _ = sliced(cube, **c)
+        assert r.returncode == 0, r
+        return json.loads(r.stdout)["ignored"]
+    # These ask for what the engine does anyway, also if written in another way.
+    assert left(sparse_infill_pattern="grid", infill_direction="45.0", infill_wall_overlap="15%", print_sequence="by layer", bridge_density="100%", post_process="") == []
+    for name, value in [("sparse_infill_pattern", "gyroid"), ("infill_direction", "30"), ("infill_wall_overlap", "15"), ("top_surface_pattern", "concentric"),
+                        ("print_sequence", "by object"), ("reduce_crossing_wall", "1"), ("small_perimeter_threshold", "3"), ("filament_shrink", "99%"), ("post_process", "x.py")]:
+        assert left(**{name: value}) == [name], name
+    # Supports only matter if there are any.
+    assert left(support_base_pattern="honeycomb") == []
+
+
+def test_slice_grid():
+    ell = box(100, 100, 0, 130, 115, 4) + box(100, 100, 0, 115, 130, 4)
+    disc = prism([(128 + 12 * math.cos(i / 32 * math.pi), 128 + 12 * math.sin(i / 32 * math.pi)) for i in range(64)], 4.0)
+    for tris, area in ((ell, 28.4 * 13.4 + 13.4 * 15), (disc, math.pi * 11.2 ** 2)):
+        for density in (15, 40):
+            r, text = sliced(stl(tris), sparse_infill_pattern="grid", sparse_infill_density=f"{density}%")
+            assert r.returncode == 0, r
+            lines = [l[2:4] for l in Print(text, lazy=True).lines if l[0] == 10 and l[1] == "Sparse infill"]
+            up = sum(math.dist(a, b) for a, b in lines if abs((b[0] - a[0]) - (b[1] - a[1])) < 0.01)
+            down = sum(math.dist(a, b) for a, b in lines if abs((b[0] - a[0]) + (b[1] - a[1])) < 0.01)
+            # As much each way, together as dense as it should be, and little more to join them.
+            total, want = sum(math.dist(a, b) for a, b in lines), area * density / 100 / 0.407
+            assert 0.8 < up / down < 1.25 and 0.85 < (up + down) / want < 1.15 and total < 1.4 * want, (density, up, down, total, want)
+            # Nothing is drawn twice.
+            along = [sorted(l) for l in lines if not any(abs(abs(b[0] - a[0]) - abs(b[1] - a[1])) < 0.01 for a, b in [l])]
+            for i, (a, b) in enumerate(along):
+                for c, d in along[:i]:
+                    for k in (0, 1):
+                        if max(abs(p[k] - a[k]) for p in (b, c, d)) < 0.01:
+                            assert min(b[1 - k], d[1 - k]) - max(a[1 - k], c[1 - k]) < 0.01
+
+
+def test_slice_seams():
+    def seams(tris, where):
+        r, text = sliced(stl(tris), seam_position=where, skirt_loops="0")
+        assert r.returncode == 0, r
+        out, k, feature, on, at = [], -1, "", False, (0, 0)
+        for line in text.splitlines():
+            if line.startswith("; CHANGE_LAYER"):
+                k += 1
+            elif line.startswith("; FEATURE: "):
+                feature, on = line[11:], False
+            elif m := re.match(r"G1 X(\S+) Y(\S+)( E(\S+))?", line):
+                draws = m[3] is not None and float(m[4]) > 0
+                if draws and not on and feature == "Outer wall" and k > 0:
+                    out.append(at)
+                on, at = draws, (float(m[1]), float(m[2]))
+        return out
+    ell = box(100, 100, 0, 130, 115, 4) + box(100, 100, 0, 115, 130, 4)
+    near = lambda ps, q: ps and all(math.dist(p, q) < 0.6 for p in ps)
+    # In the inner corner, or at the back.
+    assert near(seams(ell, "aligned"), (115, 115)) and near(seams(ell, "back"), (115, 130))
+    assert len({(round(x), round(y)) for x, y in seams(ell, "random")}) > 10
+    # A leaning part: the seam goes with it, and does not jump.
+    disc = lambda dx: [(128 + dx + 10 * math.cos(i / 32 * math.pi), 128 + 10 * math.sin(i / 32 * math.pi)) for i in range(64)]
+    lean = [t for low, high in [(disc(0), disc(4))] for i in range(64) for j in [(i + 1) % 64]
+            for t in (((*low[i], 0), (*low[j], 0), (*high[j], 10)), ((*low[i], 0), (*high[j], 10), (*high[i], 10)))]
+    line = seams(lean, "aligned")
+    assert len(line) > 45 and all(math.dist(a, b) < 1.1 for a, b in zip(line, line[1:]))
+
+
+def test_slice_flow_of_top_and_bottom():
+    def plastic(**c):
+        r, text = sliced(stl(box(100, 100, 0, 120, 120, 2)), **c)
+        assert r.returncode == 0, r
+        out = {}
+        for l in Print(text, lazy=True).lines:
+            out[l[1]] = out.get(l[1], 0) + l[4]
+        return out
+    usual, less = plastic(), plastic(top_solid_infill_flow_ratio="0.9", bottom_solid_infill_flow_ratio="1.1")
+    assert abs(less["Top surface"] / usual["Top surface"] - 0.9) < 0.01 and abs(less["Bottom surface"] / usual["Bottom surface"] - 1.1) < 0.01
+    assert abs(less["Outer wall"] - usual["Outer wall"]) < 0.01
+
+
 def test_version():
     r = subprocess.run([ENGINE, "--version"], capture_output=True, text=True)
     assert re.fullmatch(r"slicenv-engine \d+\.\d+\.\d+ protocol 1\n", r.stdout) and r.returncode == 0

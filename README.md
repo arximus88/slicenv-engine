@@ -20,7 +20,7 @@ The kernel in [`slicing`](slicing) works on whole micrometres and is proved, for
 
 - each triangle that crosses a layer gives exactly one segment, inside the triangle's bounding box;
 - a contour is drawn only after a proved check that it is closed;
-- a layer is written only after a proved check that no two lines of its walls and infill cross (they may touch);
+- a layer is written only after a proved check that no two lines of its walls and infill cross (they may touch); the two directions of a grid, which have to cross, are each checked with everything else;
 - each E value is the exact volume of the path so far, rounded down.
 
 The command line around it is proved memory safe and nothing more. Reading the STL, joining segments into contours, simplifying them, merging parts that overlap, moving the walls inwards and choosing the infill are only tested.
@@ -33,6 +33,8 @@ A place is solid if one of the next `--top` layers does not cover it, or one of 
 
 A bridge reaches 3 lines over what it lies on. Its lines go in the direction in which the most of them lie on something at both ends, and of such directions in the one with the shortest lines.
 
+With `grid` for `sparse_infill_pattern`, `slice` draws half of the sparse lines each way on every layer. Their ends are joined along the walls, no piece of them twice. Every other pattern gives the lines above.
+
 With `monotonicline` for `top_surface_pattern` or `bottom_surface_pattern`, `slice` draws single lines there, one after another in the same direction. With `only_one_wall_top`, a part of a layer with nothing at all above it has one wall; a step with more on top of it keeps them all.
 
 Places too narrow for a line, down to 0.12 mm, get one along their middle that is as wide as they are.
@@ -41,11 +43,13 @@ Places too narrow for a line, down to 0.12 mm, get one along their middle that i
 
 `slice` is an experiment. It writes a whole file for one filament: machine limits, temperatures, speed and acceleration of each feature, retraction with a wipe and a lift, the fan, and slower lines on layers that would not have time to cool.
 
-`FILE` has the settings under OrcaSlicer's names, one `name = value` on a line, as in the `CONFIG_BLOCK` of its G-code. A missing setting, a value out of range or a model that does not fit on the plate is an error. So are vase mode, rafts, more than one nozzle and G-code flavours other than Marlin and Klipper. Settings that are left out without harm to the printer, such as ironing, are listed under `ignored` in the report.
+`FILE` has the settings under OrcaSlicer's names, one `name = value` on a line, as in the `CONFIG_BLOCK` of its G-code. A missing setting, a value out of range or a model that does not fit on the plate is an error. So are vase mode, rafts, more than one nozzle and G-code flavours other than Marlin and Klipper. Settings that the engine knows but does not follow, such as ironing or a `gyroid` infill, are listed under `ignored` in the report if they ask for something else than it does.
 
 The start, end and layer change G-code come from the settings too, with OrcaSlicer's placeholders: `[name]`, `{expression}` and `{if}` with `{elsif}`, `{else}` and `{endif}`. A name that the engine does not know is an error, so nothing unfinished gets to a printer. For nine Bambu Lab printers with one nozzle (the A2L is not supported yet) the result is the same as OrcaSlicer 2.5.0 writes, give or take 0.002 mm.
 
 What the start G-code does not heat, the bed or the nozzle, is heated before it, and both are turned off at the end in any case.
+
+The seam of the outer wall is where `seam_position` says: `back`, `nearest`, `random`, or for `aligned` in a corner, best one that goes in, and near the seam of the layer below.
 
 A skirt goes round everything, and a brim outside, inside holes or both. A wall that hangs over the layer below slows down gradually between the `overhang_*_speed` settings, and gets the fan of a bridge from `overhang_fan_threshold` on; one with nothing under it goes as fast as a bridge.
 
