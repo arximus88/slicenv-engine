@@ -46,7 +46,7 @@ What the start G-code does not heat, the bed or the nozzle, is heated before it,
 
 A skirt goes round everything, and a brim outside, inside holes or both. A wall that hangs over the layer below slows down gradually between the `overhang_*_speed` settings, and gets the fan of a bridge from `overhang_fan_threshold` on; one with nothing under it goes as fast as a bridge.
 
-The time comes from the speeds, accelerations and jerks of the printer. `M73` tells the printer how much is done and how many minutes are left. Without timelapse, the print itself takes as long as OrcaSlicer 2.5.0 says, give or take 3 %.
+The time comes from the speeds, accelerations and jerks of the printer. `M73` tells the printer how much is done and how many minutes are left. The print itself takes about as long as OrcaSlicer 2.5.0 says. Small layers take longer on an A1, because the time for a picture does not count as cooling here.
 
 With `enable_support`, what hangs over further than `support_threshold_angle` allows gets an upright support, down to the plate or to the part: lines far apart, closer ones in the top layers, and gaps of whole layers above and below. Tree supports are drawn like that too, and `support_type` is then listed under `ignored`.
 
@@ -54,7 +54,7 @@ With `auto_brim`, only things that are over 6 times as high as their foot is wid
 
 With `enable_arc_fitting`, at least four lines in a row that stay within 0.012 mm of a circle are written as one arc (`G2`, `G3`).
 
-Not there yet: timelapse.
+The commands for a timelapse go after the walls of each layer, as in OrcaSlicer. The smooth one, which needs a wipe tower, is not there yet.
 
 ## Building
 

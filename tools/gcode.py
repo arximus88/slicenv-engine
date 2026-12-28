@@ -57,12 +57,14 @@ def area(p):
 class Print:
     """What a printer would do with a file. Fails on a command that could harm it or the part."""
 
-    def __init__(self, text, plate=(0, 0, 256, 256), hop=0.4, least=1.0, lazy=False):
+    def __init__(self, text, plate=(0, 0, 256, 256), hop=0.4, least=1.0, lazy=False, skip=False):
+        """With `skip` the printer leaves out what is between M622 and M623."""
         self.arcs = 0
         self.lines, self.fans, self.times, self.heat, self.steps = [], [], [], {}, []
         x = y = None
         z, e, back, speed, layer, feature, push, fan = 0.0, 0.0, 0.0, 0.0, -1, None, None, 0
         relative = printing = False
+        depth = 0
         for line in text.splitlines():
             if line == "; CHANGE_LAYER":
                 layer += 1
@@ -72,6 +74,10 @@ class Print:
             elif line.startswith("; Z_HEIGHT:"):
                 top = float(line.split(":")[1])
             code = line.split(";")[0].split()
+            if code and code[0] in ("M622", "M623"):
+                depth += 1 if code[0] == "M622" else -1
+            if skip and depth:
+                continue
             if not code:
                 continue
             word = {c[0]: float(c[1:]) for c in code[1:] if re.fullmatch(r"[A-Z]-?[0-9.]+", c)}
@@ -88,15 +94,15 @@ class Print:
                 self.fans.append((layer, fan))
             elif code[0] == "M204" and "S" in word:
                 push = word["S"]
-            elif code[0] in ("G1", "G2", "G3") and relative:
-                assert all(c[0] in ("XYZEF" if code[0] == "G1" else "XYIJEF") for c in code[1:]), line
+            elif code[0] in ("G0", "G1", "G2", "G3") and relative:
+                assert all(c[0] in ("XYZEF" if code[0] in ("G0", "G1") else "XYIJEF") for c in code[1:]), line
                 speed = word.get("F", speed)
                 assert speed > 0, line
                 to = (word.get("X", x), word.get("Y", y), word.get("Z", z))
                 far = 0.0 if x is None or to[0] is None else math.dist((x, y), to[:2])
                 feed = word.get("E", 0.0)
                 way = [(x, y), to[:2]]
-                if code[0] != "G1" and layer >= 0:
+                if code[0] in ("G2", "G3") and layer >= 0:
                     # The arc as short lines, with both ends as far from the centre.
                     c = (x + word["I"], y + word["J"])
                     r = math.dist(c, way[0])

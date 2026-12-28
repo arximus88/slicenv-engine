@@ -256,6 +256,8 @@ pub struct Printer {
     start: String,
     end: String,
     change: String,
+    /// What takes a picture of each layer.
+    lapse: String,
     plate: [i64; 4],
     exclude: Option<[i64; 4]>,
     tall: u64,
@@ -277,6 +279,11 @@ fn commands(text: &str) -> String {
     out
 }
 
+/// Whether the nozzle may be anywhere after `text`: moves and macros do that, other commands do not.
+fn moves(text: &str) -> bool {
+    commands(text).lines().any(|l| !l.is_empty() && !l.starts_with('M'))
+}
+
 /// Whether one of the commands of `text` is `name`.
 fn has(text: &str, name: &str) -> bool {
     commands(text).lines().any(|l| l.split(' ').next().unwrap_or("").eq_ignore_ascii_case(name))
@@ -289,6 +296,8 @@ struct Known<'a> {
     first: [i64; 4],
     count: usize,
     tall: u64,
+    /// The top of what is printed so far, or of everything at the start and at the end.
+    high: u64,
     layer: usize,
     z: u64,
 }
@@ -309,7 +318,14 @@ impl<'a> Names for Known<'a> {
             "total_layer_count" => int(self.count as u64),
             "layer_num" => int(self.layer as u64),
             "layer_z" => long(self.z as i64),
-            "max_layer_z" | "max_print_z" => long(self.tall as i64),
+            "max_layer_z" => long(self.high as i64),
+            "max_print_z" => long(self.tall as i64),
+            // Where an A1 looks for a print stuck to its head.
+            "in_head_wrap_detect_zone" => {
+                let zone = p.config.area("head_wrap_detect_zone").ok()?;
+                let b = self.first;
+                Some(Value::Bool(zone.map(|z| b[0] < z[2] && b[2] > z[0] && b[1] < z[3] && b[3] > z[1]).unwrap_or(false)))
+            }
             "bed_temperature_initial_layer" | "bed_temperature_initial_layer_single" | "first_layer_bed_temperature" => int(p.bed.0),
             "bed_temperature" => int(p.bed.1),
             "first_layer_temperature" => int(p.nozzle.0),
@@ -379,12 +395,19 @@ impl Printer {
             ("draft_shield", "disabled"), ("ironing_type", "no ironing"), ("fuzzy_skin", "none"),
             ("xy_contour_compensation", "0"), ("xy_hole_compensation", "0"), ("seam_slope_type", "none"),
             ("slow_down_layers", "0"), ("wall_generator", "classic"),
-            ("use_firmware_retraction", "0"), ("thick_bridges", "0"), ("time_lapse_gcode", ""),
+            ("use_firmware_retraction", "0"), ("thick_bridges", "0"),
         ] {
             let v = c.first(name);
             if !v.is_empty() && v != plain {
                 ignored.push(name);
             }
+        }
+
+        let mut lapse = c.text("time_lapse_gcode");
+        if !lapse.trim().is_empty() && !matches!(c.first("timelapse_type"), "" | "0") {
+            // A smooth one needs a tower to clean the nozzle on.
+            lapse.clear();
+            ignored.push("timelapse_type");
         }
 
         let brim = match c.first("brim_type") {
@@ -670,6 +693,7 @@ impl Printer {
             start,
             end,
             change,
+            lapse,
             plate,
             exclude: c.area("bed_exclude_area")?,
             tall: um(c.within("printable_height", 1.0, 100000.0)?),
@@ -890,6 +914,22 @@ impl<'a> Pen<'a> {
             self.at = Some(to);
         }
         self.steps.push(Step::Text("; WIPE_END\n".to_string()));
+    }
+
+    /// Puts in commands of the printer's own.
+    fn custom(&mut self, text: String) {
+        if commands(&text).trim().is_empty() {
+            return;
+        }
+        let moves = moves(&text);
+        self.steps.push(Step::Text(text));
+        self.steps.push(Step::Text("G90\nM83\n".to_string()));
+        self.push = 0.0;
+        if moves {
+            self.at = None;
+            self.z = 0;
+            self.way.clear();
+        }
     }
 
     fn lift(&mut self, z: u64) {
@@ -1468,7 +1508,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     if first[0] > first[2] {
         return Err("the first layer is empty".to_string());
     }
-    let mut known = Known { printer: p, first, count, tall: height, layer: 0, z: set.first };
+    let mut known = Known { printer: p, first, count, tall: height, high: height, layer: 0, z: set.first };
     let start = known.expand("the start G-code", &p.start)?;
     known.layer = count - 1;
     known.z = height;
@@ -1514,6 +1554,8 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         pen.top = top;
         known.layer = k;
         known.z = top;
+        known.high = top;
+        let lapse = known.expand("the timelapse G-code", &p.lapse)?;
         let change = known.expand("the layer change G-code", &p.change)?;
         if let Some((speed, from)) = p.side_fan {
             // Once, and before the layer change G-code: some printers set this fan there by themselves.
@@ -1522,18 +1564,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             }
         }
         pen.steps.push(Step::Text(format!("; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\n", mm(top as i64), mm(h as i64))));
-        if !change.trim().is_empty() {
-            // Moves and macros may leave the nozzle anywhere, other commands do not.
-            let moves = commands(&change).lines().any(|l| !l.is_empty() && !l.starts_with('M'));
-            pen.steps.push(Step::Text(change));
-            pen.steps.push(Step::Text("G90\nM83\n".to_string()));
-            pen.push = 0.0;
-            if moves {
-                pen.at = None;
-                pen.z = 0;
-                pen.way.clear();
-            }
-        }
+        pen.custom(change);
         pen.steps.push(Step::Fan(false));
         if k == 1 && p.nozzle.0 != p.nozzle.1 {
             pen.steps.push(Step::Text(format!("M104 S{}\n", p.nozzle.1)));
@@ -1593,6 +1624,12 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         for (feature, group) in groups {
             pen.lines(now, feature, group, true, w.of(feature), h, below.as_ref())?;
         }
+        // The infill hides it if a drop comes back with the nozzle.
+        if moves(&lapse) {
+            pen.pull();
+            pen.lift((top + p.hop.max(400)).min(p.tall));
+        }
+        pen.custom(lapse);
         for (feature, paths) in &now.fill {
             pen.lines(now, feature, paths, false, w.of(feature), h, None)?;
         }
