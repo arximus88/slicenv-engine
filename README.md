@@ -32,6 +32,8 @@ A place is solid if one of the next `--top` layers does not cover it, or one of 
 
 A bridge reaches 3 lines over what it lies on. Its lines go in the direction in which the most of them lie on something at both ends, and of such directions in the one with the shortest lines.
 
+With `monotonicline` for `top_surface_pattern` or `bottom_surface_pattern`, `slice` draws single lines there, one after another in the same direction. With `only_one_wall_top`, a part of a layer with nothing at all above it has one wall; a step with more on top of it keeps them all.
+
 Places too narrow for a line, down to 0.12 mm, get one along their middle that is as wide as they are.
 
 ## G-code for a printer

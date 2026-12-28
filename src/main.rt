@@ -78,9 +78,29 @@ struct Settings {
     bottom: u64,
     /// The direction of bridges, in degrees, if it is not up to them.
     bridge: Option<f64>,
+    /// Whether the lines that are seen at a top and at a bottom are single ones, not joined at their ends.
+    single_top: bool,
+    single_bottom: bool,
+    /// Only one wall where nothing is above, and on the first layer.
+    lone_top: bool,
+    lone_first: bool,
 }
 
 impl Settings {
+    fn single(&self, feature: &str) -> bool {
+        feature == "Top surface" && self.single_top || feature == "Bottom surface" && self.single_bottom
+    }
+
+    /// How many walls each of `parts` of layer `k` gets, if `above` is over it.
+    fn walls_of(&self, k: usize, parts: &[Part], above: &[Part]) -> Option<Vec<u64>> {
+        let half = self.widths.outer as f64 / 2.0;
+        let mut out = Vec::new();
+        for part in parts {
+            let lone = if k == 0 { self.lone_first } else { self.lone_top && contours::opened(&contours::covered(std::slice::from_ref(part), &[above])?, half)?.is_empty() };
+            out.push(if lone { 1 } else { self.walls });
+        }
+        Some(out)
+    }
     fn widths(&self, k: usize) -> Widths {
         if k == 0 { self.first_widths } else { self.widths }
     }
@@ -328,8 +348,9 @@ struct Drawing {
     gaps: Vec<Strip>,
 }
 
-/// The shape and the height of walls, and whether they are of the first layer.
-type Shape = (usize, u64, bool);
+/// The shape and the height of walls, whether they are of the first layer, and how many each part has, if
+/// it is not the usual number.
+type Shape = (usize, u64, bool, Vec<u64>);
 
 struct Filled {
     /// The height and the shapes that the infill depends on.
@@ -363,11 +384,11 @@ fn free_gaps(d: &mut Drawing, gaps: Vec<Strip>) -> Vec<Strip> {
 }
 
 /// The walls of a layer `height` high.
-fn walls(parts: &[Part], count: u64, w: Widths, height: u64, full: bool) -> Option<Drawing> {
+fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool) -> Option<Drawing> {
     let (width, inner_width) = (w.outer as f64, w.inner as f64);
     let (mut outer, mut inner): (Vec<Loop>, Vec<Loop>) = (Vec::new(), Vec::new());
     let mut narrow: Vec<Part> = Vec::new();
-    for part in parts {
+    for (part, &count) in parts.iter().zip(counts.iter()) {
         // The middle of the wall is half a line inside.
         let (middle, lost) = contours::inside(part, width / 2.0)?;
         if lost {
@@ -423,20 +444,21 @@ fn unreached(part: &Part, left: f64, middles: &[Part], half: f64) -> Option<Vec<
 }
 
 /// What is inside the walls of `parts`, with a small overlap that joins the infill to them.
-fn within(parts: &[Part], count: u64, w: Widths, height: u64) -> Option<Vec<Part>> {
+fn within(parts: &[Part], counts: &[u64], w: Widths, height: u64) -> Option<Vec<Part>> {
     let line = spacing(w.inner, height);
-    let walls = if count < 2 { (w.outer as f64 + spacing(w.outer, height)) / 2.0 } else { w.outer as f64 + w.inner as f64 / 2.0 + line * (count as f64 - 1.5) };
+    let walls = |count: u64| if count < 2 { (w.outer as f64 + spacing(w.outer, height)) / 2.0 } else { w.outer as f64 + w.inner as f64 / 2.0 + line * (count as f64 - 1.5) };
     let mut out = Vec::new();
-    for part in parts {
+    for (part, &count) in parts.iter().zip(counts.iter()) {
+        let walls = walls(count);
         out.append(&mut contours::inset(part, (walls - OVERLAP * line).max(walls / 2.0))?);
     }
     Some(out)
 }
 
 /// The infill of layer `k`, `height` high, whose parts are `parts`. `shapes[of[i]]` are those of layer `i`.
-fn fill(k: usize, height: u64, density: u64, parts: &[Part], shapes: &[Vec<Part>], of: &[usize], set: &Settings, joined: bool) -> Option<Vec<(&'static str, Vec<Path>)>> {
+fn fill(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64], shapes: &[Vec<Part>], of: &[usize], set: &Settings, joined: bool) -> Option<Vec<(&'static str, Vec<Path>)>> {
     let w = set.widths(k);
-    let inner = within(parts, set.walls, w, height)?;
+    let inner = within(parts, counts, w, height)?;
     if inner.is_empty() {
         return Some(Vec::new());
     }
@@ -480,7 +502,9 @@ fn fill(k: usize, height: u64, density: u64, parts: &[Part], shapes: &[Vec<Part>
     }
     for (feature, parts) in [(bottom, &places.bottom), ("Internal solid infill", &places.solid), ("Top surface", &places.top)] {
         let line = spacing(w.of(feature), height);
-        out.push((feature, infill::hatch(parts, line, line / 2.0, line / 2.0, turned, joined)?));
+        // The ends of single lines go a little further into the wall instead of along it.
+        let single = set.single(feature);
+        out.push((feature, infill::hatch(parts, line, if single { line / 4.0 } else { line / 2.0 }, line / 2.0, turned, joined && !single)?));
     }
     if density > 0 {
         let line = spacing(w.sparse, height);
@@ -699,8 +723,8 @@ struct Painter {
 
 impl Painter {
     fn new() -> Painter {
-        let none = (usize::MAX, 0, false);
-        let filled = || Filled { key: Vec::new(), shape: none, fill: Vec::new(), gaps: Vec::new() };
+        let none = (usize::MAX, 0, false, Vec::new());
+        let filled = || Filled { key: Vec::new(), shape: (usize::MAX, 0, false, Vec::new()), fill: Vec::new(), gaps: Vec::new() };
         Painter { now: Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new() }, drawn: none, gaps: Vec::new(), filled: [filled(), filled()] }
     }
 
@@ -708,7 +732,6 @@ impl Painter {
     fn draw(&mut self, k: usize, layers: &Layers, set: &Settings) -> Result<(), String> {
         let (h, _) = heights(k as u64, set);
         let of = &layers.like;
-        let shape = (layers.of[k], h, k == 0);
         let mut pulled: Vec<Part> = Vec::new();
         let mut parts: &[Part] = &layers.shapes[layers.of[k]];
         // The infill needs less precision than the walls.
@@ -723,12 +746,28 @@ impl Painter {
             parts = &pulled;
             round = &pulled;
         }
+        let usual = || vec![set.walls; parts.len()];
+        let (mut counts, mut round_counts) = (usual(), vec![set.walls; round.len()]);
+        let lone = if k == 0 { set.lone_first } else { set.lone_top && (k + 1 == of.len() || of[k + 1] != of[k]) };
+        if lone && set.walls > 1 {
+            let above: &[Part] = if k + 1 < of.len() { &layers.shapes[of[k + 1]] } else { &[] };
+            round_counts = match set.walls_of(k, round, above) {
+                Some(c) => c,
+                None => return Err(format!("the walls of layer {} could not be counted", k + 1)),
+            };
+            // The same number for the walls and for what is inside them.
+            for (i, part) in parts.iter().enumerate() {
+                let like = if i < round.len() && same(part, &round[i]) { Some(i) } else { round.iter().position(|r| same(part, r)) };
+                counts[i] = like.map(|j| round_counts[j]).unwrap_or(set.walls);
+            }
+        }
+        let shape = (layers.of[k], h, k == 0, if counts.iter().all(|&c| c == set.walls) { Vec::new() } else { counts.clone() });
         if self.drawn != shape {
-            self.now = match walls(parts, set.walls, set.widths(k), h, set.infill.is_some()) {
+            self.now = match walls(parts, &counts, set.widths(k), h, set.infill.is_some()) {
                 Some(w) => w,
                 None => return Err(format!("the walls of layer {} could not be drawn", k + 1)),
             };
-            self.drawn = shape;
+            self.drawn = shape.clone();
             let gaps = std::mem::take(&mut self.now.gaps);
             self.now.fill.clear();
             self.gaps = free_gaps(&mut self.now, gaps);
@@ -766,7 +805,7 @@ impl Painter {
             }
             if let Some(density) = set.infill {
                 if !known && tries == 0 || !joined {
-                    self.now.fill = match fill(k, h, density, round, &layers.shapes, of, set, joined) {
+                    self.now.fill = match fill(k, h, density, round, &round_counts, &layers.shapes, of, set, joined) {
                         Some(f) => f,
                         None => return Err(format!("the infill of layer {} could not be drawn", k + 1)),
                     };
@@ -856,7 +895,7 @@ fn main() -> ExitCode {
         return usage();
     }
     let widths = Widths::all(420);
-    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3, bridge: None };
+    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3, bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false };
     let (mut width, mut inner_width) = (420, None);
     let mut i = 4;
     while i < args.len() {

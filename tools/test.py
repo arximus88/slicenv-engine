@@ -86,6 +86,35 @@ def test_slice_is_safe_to_follow():
             assert json.loads(r.stdout)["ignored"] == []
 
 
+def test_slice_top_has_one_wall_and_single_lines():
+    seen = {"top_surface_pattern": "monotonicline", "only_one_wall_top": "1"}
+    def layer(tris, k, **c):
+        r, text = sliced(stl(tris), **{**seen, **c})
+        assert r.returncode == 0, r
+        out = {}
+        for l in Print(text).lines:
+            if l[0] == k:
+                out.setdefault(l[1], []).append(l[2:4])
+        return out
+    cube = box(100, 100, 0, 120, 120, 6)
+    top, under, old = layer(cube, 29), layer(cube, 28), layer(cube, 29, top_surface_pattern="monotonic", only_one_wall_top="0")
+    assert "Inner wall" not in top and "Inner wall" in under and "Inner wall" in old
+    # Nothing goes along the wall, and the lines come one after another, also round a hole.
+    along = lambda ls: [l for l in ls if abs(abs(l[0][0] - l[1][0]) - abs(l[0][1] - l[1][1])) > 0.01]
+    assert along(old["Top surface"]) and not along(top["Top surface"])
+    for tris in (cube, cube + box(106, 106, 0, 112, 112, 6, hole=True)):
+        lines = layer(tris, 29)["Top surface"]
+        side = 1 if (lines[9][1][0] - lines[9][0][0]) * (lines[9][1][1] - lines[9][0][1]) < 0 else -1
+        place = lambda l: (l[0][0] + side * l[0][1], sorted(p[0] for p in l))
+        way = [place(l) for l in lines]
+        for i, (u, (a, b)) in enumerate(way):
+            for v, (c, d) in way[:i]:
+                assert not 0.1 < v - u < 0.8 or min(b, d) - max(a, c) < 0.5, (u, v)
+    # What has something on it keeps its walls, and next to it there may be a part that has not.
+    step = layer(cube + box(105, 105, 6, 115, 115, 8) + box(130, 100, 0, 140, 120, 6), 29)
+    assert {p[0] < 125 for l in step["Inner wall"] for p in l} == {True} and step["Top surface"]
+
+
 def test_slice_draws_what_the_preview_draws():
     data = stl(box(100, 100, 0, 120, 120, 6))
     _, text = sliced(data)
