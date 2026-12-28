@@ -654,6 +654,16 @@ def test_slice_flow_of_top_and_bottom():
     assert abs(less["Outer wall"] - usual["Outer wall"]) < 0.01
 
 
+def test_corner_at_the_very_edge():
+    # Rounding puts a line a micrometre outside of the model.
+    for points in ([(1.09, 2.38), (0.31, 2.3), (0.44, 1.87)], [(2.45, 0.54), (1.65, 0.31), (2.11, 1.28)], [(2.59, 0.67), (1.31, 1.18), (1.26, 1.55)],
+                   [(0.86, 1.06), (1.58, 1.33), (1.81, 2.97)], [(1.83, 0.97), (2.91, 1.4), (1.77, 0.66)]):
+        r, got = run(stl(prism(points, 0.6)), "--infill", "100")
+        assert r.returncode == 0 and got, (points, r.stderr)
+        xs = [p[0] for l in got for ps in l.walls.values() for q in ps for p in q]
+        assert min(p[0] for p in points) - 0.01 < min(xs) and max(xs) < max(p[0] for p in points) + 0.01
+
+
 def test_version():
     r = subprocess.run([ENGINE, "--version"], capture_output=True, text=True)
     assert re.fullmatch(r"slicenv-engine \d+\.\d+\.\d+ protocol 1\n", r.stdout) and r.returncode == 0

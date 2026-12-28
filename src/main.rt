@@ -31,6 +31,8 @@ use contours::{Loop, Part, Point};
 use gaps::Strip;
 use infill::Path;
 
+/// How far, in micrometres, points may be outside of the model.
+const EDGE: i64 = 1000;
 /// Coordinates must stay below this many micrometres, as `slicing` requires.
 const LIMIT: u64 = 1 << 30;
 
@@ -319,7 +321,8 @@ fn spacing(width: u64, height: u64) -> f64 {
 
 /// Adds one path to the G-code, closed or not. E is relative: it starts from 0 at each path.
 fn path(p: &[Point], closed: bool, model: &Model, cross: u64, area: u64, out: &mut String) -> Result<(), String> {
-    let pts: Vec<(u64, u64)> = p.iter().map(|q| (q.0 as u64, q.1 as u64)).collect();
+    // Rounding may put a point a micrometre before the first corner of the model, but the proofs need numbers from 0.
+    let pts: Vec<(u64, u64)> = p.iter().map(|q| ((q.0 + EDGE) as u64, (q.1 + EDGE) as u64)).collect();
     let n = pts.len();
     let moves = if closed { n } else { n - 1 };
     let mut lens = Vec::with_capacity(moves);
@@ -335,8 +338,8 @@ fn path(p: &[Point], closed: bool, model: &Model, cross: u64, area: u64, out: &m
         return Err("the extrusion does not fit in 64 bits".to_string());
     }
     let es = slicing::extrusions(0, &lens, cross, area);
-    let x = |v: u64| mm(v as i64 + model.low[0]);
-    let y = |v: u64| mm(v as i64 + model.low[1]);
+    let x = |v: u64| mm(v as i64 - EDGE + model.low[0]);
+    let y = |v: u64| mm(v as i64 - EDGE + model.low[1]);
     out.push_str(&format!("G92 E0\nG0 X{} Y{} F30000\n", x(pts[0].0), y(pts[0].1)));
     for i in 0..moves {
         let b = pts[(i + 1) % n];
@@ -542,7 +545,7 @@ fn uncrossed(d: &Drawing) -> bool {
 /// of a grid that are left out: those that go up, or down.
 fn edges(d: &Drawing, without: Option<bool>) -> Vec<Seg> {
     // Rounding may put a point a micrometre before the first corner of the model, but the check needs numbers from 0.
-    let up = |v: i64| (v + 1000) as u64;
+    let up = |v: i64| (v + EDGE) as u64;
     let mut out: Vec<Seg> = Vec::new();
     for p in d.outer.iter().chain(d.inner.iter()) {
         for i in 0..p.len() {
