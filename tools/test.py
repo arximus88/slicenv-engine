@@ -434,7 +434,6 @@ def test_slice_support():
     assert sorted(held(tee, support_on_build_plate_only="1")[0]) == list(range(29))
     # Things that hold themselves, and types that are not done like that.
     assert held(box(120, 120, 0, 130, 140, 6))[0] == {} and held(tee, support_type="normal(manual)") == ({}, ["support_type"])
-    assert held(tee, support_type="tree(auto)")[1] == ["support_type"]
     # A side that leans out by 50 degrees stands, and one by 65 does not.
     def lean(angle):
         a, b, d = [(120, 120), (130, 120), (130, 130), (120, 130)], [], 6 * math.tan(math.radians(angle))
@@ -457,6 +456,36 @@ def test_slice_support():
     for c in (dict(brim_type="outer_only", brim_width="3"), dict(skirt_loops="2", skirt_distance="2")):
         layers, _ = held(tee, **c)
         assert len(layers) == 29
+
+
+def test_slice_tree_support():
+    def held(tris, **c):
+        r, text = sliced(stl(tris), **{**SUPPORT, "support_type": "tree(auto)", **c})
+        assert r.returncode == 0 and json.loads(r.stdout)["ignored"] == [], r
+        layers = {}
+        for l in Print(text).lines:
+            if l[1].startswith("Support"):
+                layers.setdefault(l[0], []).append(l)
+        return layers
+    spots = lambda ls: {(round(p[0]), round(p[1])) for l in ls for p in l[2:4]}
+    tee = box(120, 120, 0, 130, 140, 16) + box(105, 120, 16, 145, 140, 18)
+    layers = held(tee)
+    assert sorted(layers) == list(range(79))
+    # The same roof with the same gap as over upright ones, on thin branches that become a few thick ones.
+    roof = held(tee, support_type="normal(auto)")
+    assert {l[1] for k in (77, 78) for l in layers[k]} == {"Support interface"} and len(layers[78]) == len(roof[78])
+    assert len(spots(layers[1])) < len(spots(layers[70])) and sum(l[4] for k in range(1, 77) for l in layers[k]) < 0.8 * sum(l[4] for k in range(1, 77) for l in roof[k])
+    assert all(not (119.5 < x < 130.5 and 119.5 < y < 140.5) for ls in layers.values() for l in ls for x, y in l[2:4])
+    # Over a wide foot the branches lean out to the plate, if they are high enough, and a low one stands on it.
+    foot = lambda z: box(120, 120, 0, 140, 140, 2) + box(120, 120, 2, 125, 140, z) + box(120, 120, z, 140, 140, z + 2)
+    over = lambda ls: any(126 < x < 138 and 122 < y < 138 for x, y in spots(ls))
+    high, low = held(foot(20)), held(foot(5))
+    assert not over(high[11]) and 0 in high and over(low[11]) and not over(low.get(10, []))
+    # On the plate only, what no branch can hold stays bare.
+    closed = box(100, 100, 0, 140, 140, 2) + box(118, 118, 2, 122, 122, 5) + box(110, 110, 5, 130, 130, 7)
+    assert held(closed, support_on_build_plate_only="1") == {} and min(held(closed)) == 11
+    # Lower than a branch is, or narrower.
+    assert held(box(120, 120, 0, 130, 130, 0.6) + box(110, 120, 0.6, 130, 130, 2)) != {}
 
 
 def test_slice_refuses_what_it_cannot_do():

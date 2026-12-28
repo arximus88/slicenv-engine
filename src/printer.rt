@@ -8,6 +8,7 @@ use crate::contours::{self, Loop, Part, Point};
 use crate::edge::{self, Outline};
 use crate::gaps::Strip;
 use crate::support::{self, Need};
+use crate::tree::Growth;
 use crate::template::{self, Names, Value};
 use crate::{edges, gap_width, heights, mm, plastic, spacing, survey, Drawing, Model, Painter, Settings, Widths, LIMIT};
 
@@ -506,10 +507,6 @@ impl Printer {
                 // Only where it is painted, and an STL has no paint.
                 ignored.push("support_type");
             } else {
-                if kind.starts_with("tree") {
-                    // It is upright instead.
-                    ignored.push("support_type");
-                }
                 for (name, plain) in [("support_interface_bottom_layers", "0"), ("bridge_no_support", "0"), ("support_critical_regions_only", "0"), ("support_expansion", "0")] {
                     let v = c.first(name);
                     if !v.is_empty() && v != plain {
@@ -520,13 +517,36 @@ impl Printer {
                 let line = spacing(wide, height);
                 let angle = c.or("support_threshold_angle", 0.0, 90.0, 30.0)?;
                 let gap = |name: &str| -> Result<usize, String> { Ok((c.or(name, 0.0, 10.0, 0.2)? * 1000.0 / height as f64 - 0.01).ceil().max(0.0) as usize) };
+                let skin = c.or("support_interface_top_layers", 0.0, 100.0, 2.0)?.round() as usize;
+                let beside = c.or("support_object_xy_distance", 0.0, 10.0, 0.35)? * 1000.0;
+                let high = height as f64;
+                let mut tree = None;
+                if kind.starts_with("tree") {
+                    let tip = (c.or("tree_support_tip_diameter", 0.1, 10.0, 0.8)? * 500.0).max(line).min(500.0);
+                    let thin = (c.or("tree_support_branch_diameter", 0.5, 7.0, 2.0)? * 500.0).max(tip);
+                    let taper = high * c.or("tree_support_branch_diameter_angle", 0.0, 15.0, 5.0)?.to_radians().tan();
+                    tree = Some(Growth {
+                        lean: high * c.or("tree_support_branch_angle", 5.0, 60.0, 45.0)?.to_radians().tan(),
+                        // The lines of the roof reach from one to the next.
+                        apart: c.or("tree_support_branch_distance", 1.0, 10.0, 5.0)? * 600.0,
+                        tip,
+                        swell: taper.max(high * 0.3),
+                        taper,
+                        thin,
+                        beside,
+                        above: gap("support_top_z_distance")?,
+                        roof: skin,
+                        plate_only: c.on("support_on_build_plate_only"),
+                    });
+                }
                 let need = Need {
+                    tree,
                     // Without an angle a wall may hang over by half.
                     reach: if angle > 0.0 { height as f64 / angle.max(1.0).to_radians().tan() } else { set.widths.outer as f64 / 2.0 },
-                    beside: c.or("support_object_xy_distance", 0.0, 10.0, 0.35)? * 1000.0,
+                    beside,
                     above: gap("support_top_z_distance")?,
                     below: gap("support_bottom_z_distance")?,
-                    skin: c.or("support_interface_top_layers", 0.0, 100.0, 2.0)?.round() as usize,
+                    skin,
                     plate_only: c.on("support_on_build_plate_only"),
                     line,
                     first_line: spacing(set.first_widths.outer, first),
@@ -1381,7 +1401,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let mut hold = None;
     if let Some(s) = &p.support {
         let closed = p.exclude.map(|e| box_of(e, -500)).unwrap_or(Vec::new());
-        match support::find(&layers.shapes, &layers.of, &s.0, &box_of(p.plate, 500), &closed) {
+        match support::find(&layers.shapes, &layers.of, &s.0, [p.plate[0] - left + 500, p.plate[1] - front + 500, p.plate[2] - left - 500, p.plate[3] - front - 500], &closed) {
             Some(found) => {
                 let high = if p.skirt.loops > 0 { p.skirt.layers.max(1).min(count) } else { 1 };
                 for k in 0..high {
