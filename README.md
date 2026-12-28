@@ -57,7 +57,7 @@ A skirt goes round everything, and a brim outside, inside holes or both. A wall 
 
 The time comes from the speeds, accelerations and jerks of the printer. `M73` tells the printer how much is done and how many minutes are left. The print itself takes about as long as OrcaSlicer 2.5.0 says. Small layers take longer on an A1, because the time for a picture does not count as cooling here.
 
-With `enable_support`, what hangs over further than `support_threshold_angle` allows gets an upright support, down to the plate or to the part: lines far apart, closer ones in the top layers, and gaps of whole layers above and below. Tree supports have the same roof on thin branches, which lean round the part, meet and get thicker on the way down. They stand on the part only where they cannot reach the plate.
+With `enable_support`, what hangs over further than `support_threshold_angle` allows gets an upright support, down to the plate or to the part: lines far apart, closer ones in the top layers, and gaps of whole layers above and below. Tree supports have the same roof on thin branches, which lean round the part, meet and get thicker on the way down. They stand on the part only where they cannot reach the plate. A branch is drawn in one go where that is possible, first its inside and then the line round it.
 
 With `auto_brim`, only things that are over 6 times as high as their foot is wide, or that stand on less than 50 mm², get a brim. This rule is ours, so its width is not the same as in OrcaSlicer.
 

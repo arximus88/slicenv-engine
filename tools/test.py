@@ -559,6 +559,24 @@ def test_slice_tree_support():
     assert held(box(120, 120, 0, 130, 130, 0.6) + box(110, 120, 0.6, 130, 130, 2)) != {}
 
 
+def test_slice_branch_is_one_path():
+    # A slab high on a post: what is inside a branch and the line round it are drawn without a break.
+    r, text = sliced(stl(box(120, 120, 0, 126, 126, 24) + box(110, 110, 24, 136, 136, 26)), **{**SUPPORT, "support_type": "tree(auto)"})
+    assert r.returncode == 0, r
+    paths = {}
+    for l in Print(text).lines:
+        if l[1] == "Support" and l[0] > 0:
+            here = paths.setdefault(l[0], [])
+            if here and here[-1][-1] == l[2]:
+                here[-1].append(l[3])
+            else:
+                here.append([l[2], l[3]])
+    # Paths that lie on each other belong to the same branch.
+    beside = lambda p, q: min(math.dist(a, b) for a in p for b in q) < 0.8
+    breaks = sum(any(beside(p, q) for q in here[:i]) for here in paths.values() for i, p in enumerate(here))
+    assert sum(map(len, paths.values())) > 200 and breaks < 0.3 * sum(map(len, paths.values())), (breaks, sum(map(len, paths.values())))
+
+
 def test_slice_refuses_what_it_cannot_do():
     cube = stl(box(100, 100, 0, 120, 120, 2))
     for name, value in [("spiral_mode", "1"), ("raft_layers", "2"), ("z_offset", "0.1"), ("gcode_flavor", "reprapfirmware"),

@@ -3,7 +3,7 @@
 
 //! Where a print needs something to stand on: under what hangs over too far, down to the plate or the part.
 
-use crate::contours::{self, Part};
+use crate::contours::{self, Part, Point};
 use crate::infill::{self, Path};
 use crate::threads;
 use crate::tree::{self, Growth};
@@ -257,8 +257,66 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
     Some(Support { places, of: which })
 }
 
+/// How the lines of a support go on from one to the next.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Joints {
+    /// Along the outline, and from the inside of a branch to the line round it, so that a branch is one path.
+    All,
+    Outline,
+    None,
+}
+
+/// Goes on from the end of each path to the nearest point of a ring, if that is no further than `far`, and then
+/// round it. The first point of a ring is its last one, too.
+fn linked(mut rings: Vec<Path>, paths: Vec<Path>, far: f64) -> Vec<Path> {
+    let mut out: Vec<Path> = Vec::new();
+    for mut path in paths {
+        // The distance, the ring, the edge and the point, and whether the path is turned round for it.
+        let mut best: Option<(f64, usize, usize, Point, bool)> = None;
+        for (turned, &end) in [(false, &path[path.len() - 1]), (true, &path[0])] {
+            for (n, ring) in rings.iter().enumerate() {
+                for i in 1..ring.len() {
+                    let at = nearest(end, ring[i - 1], ring[i]);
+                    let d = distance(end, at);
+                    if d <= far && best.map(|b| d < b.0).unwrap_or(true) {
+                        best = Some((d, n, i, at, turned));
+                    }
+                }
+            }
+        }
+        if let Some((_, n, i, at, turned)) = best {
+            let ring = rings.swap_remove(n);
+            if turned {
+                path.reverse();
+            }
+            path.push(at);
+            path.extend_from_slice(&ring[i..]);
+            path.extend_from_slice(&ring[1..i]);
+            path.push(at);
+            path.dedup();
+        }
+        out.push(path);
+    }
+    rings.append(&mut out);
+    rings
+}
+
+fn distance(a: Point, b: Point) -> f64 {
+    let (x, y) = ((a.0 - b.0) as f64, (a.1 - b.1) as f64);
+    (x * x + y * y).sqrt()
+}
+
+/// The point of the edge from `a` to `b` that is nearest to `p`.
+fn nearest(p: Point, a: Point, b: Point) -> Point {
+    let (x, y) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+    let long = x * x + y * y;
+    let t = if long > 0.0 { (((p.0 - a.0) as f64 * x + (p.1 - a.1) as f64 * y) / long).max(0.0).min(1.0) } else { 0.0 };
+    (a.0 + (x * t).round() as i64, a.1 + (y * t).round() as i64)
+}
+
 /// The lines of a place: those of its body, and those of its skin across them. On the plate they are close.
-pub fn lines(place: &Place, need: &Need, line: f64, first: bool, joined: bool) -> Option<(Vec<Path>, Vec<Path>)> {
+pub fn lines(place: &Place, need: &Need, line: f64, first: bool, joints: Joints) -> Option<(Vec<Path>, Vec<Path>)> {
+    let joined = joints != Joints::None;
     let mut body: Vec<Path> = Vec::new();
     if first {
         body = infill::hatch(&place.body, line / 0.9, line / 2.0, line, false, joined)?;
@@ -267,14 +325,16 @@ pub fn lines(place: &Place, need: &Need, line: f64, first: bool, joined: bool) -
             let part = std::slice::from_ref(part);
             // Between lines so far apart a narrow one could get none. It gets a line all round.
             let narrow = need.tree.is_some() || contours::inset(&part[0], need.step)?.is_empty();
+            let mut rings: Vec<Path> = Vec::new();
             if narrow {
                 for ring in contours::inset(&part[0], line / 2.0)?.into_iter().flatten() {
                     let mut ring = ring;
                     ring.push(ring[0]);
-                    body.push(ring);
+                    rings.push(ring);
                 }
             }
-            body.append(&mut infill::hatch(part, need.step, if narrow { 1.5 * line } else { line / 2.0 }, line, false, joined)?);
+            let inside = infill::hatch(part, need.step, if narrow { 1.5 * line } else { line / 2.0 }, line, false, joined)?;
+            body.append(&mut linked(rings, inside, if joints == Joints::All { 1.5 * line } else { -1.0 }));
         }
     }
     Some((

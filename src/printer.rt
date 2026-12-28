@@ -7,7 +7,7 @@ use crate::clock::{self, Limits};
 use crate::contours::{self, Loop, Part, Point};
 use crate::edge::{self, Outline};
 use crate::gaps::Strip;
-use crate::support::{self, Need};
+use crate::support::{self, Joints, Need};
 use crate::tree::Growth;
 use crate::template::{self, Names, Value};
 use crate::{threads, uncrossed, gap_width, heights, mm, plastic, spacing, survey, Drawing, Layers, Model, Painter, Settings, Widths, AHEAD, LIMIT};
@@ -1617,8 +1617,8 @@ impl Ready {
                 if k < p.skirt.layers {
                     beside.extend(skirt.iter().cloned());
                 }
-                for joined in [true, false] {
-                    let (body, skin) = match support::lines(place, need, spacing(wide, h), k == 0, joined) {
+                for joints in [Joints::All, Joints::Outline, Joints::None] {
+                    let (body, skin) = match support::lines(place, need, spacing(wide, h), k == 0, joints) {
                         Some(l) => l,
                         None => return Err(format!("the support of layer {} could not be drawn", k + 1)),
                     };
