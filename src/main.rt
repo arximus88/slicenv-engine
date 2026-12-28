@@ -516,23 +516,25 @@ fn fill(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64], sha
 
 /// The moves of a layer, sorted by their smallest x for the proved check that none cross.
 fn edges(d: &Drawing) -> Vec<Seg> {
+    // Rounding may put a point a micrometre before the first corner of the model, but the check needs numbers from 0.
+    let up = |v: i64| (v + 1000) as u64;
     let mut out: Vec<Seg> = Vec::new();
     for p in d.outer.iter().chain(d.inner.iter()) {
         for i in 0..p.len() {
             let (a, b) = (p[i], p[if i + 1 == p.len() { 0 } else { i + 1 }]);
-            out.push((a.0 as u64, a.1 as u64, b.0 as u64, b.1 as u64));
+            out.push((up(a.0), up(a.1), up(b.0), up(b.1)));
         }
     }
     for (_, paths) in &d.fill {
         for p in paths {
             for i in 1..p.len() {
-                out.push((p[i - 1].0 as u64, p[i - 1].1 as u64, p[i].0 as u64, p[i].1 as u64));
+                out.push((up(p[i - 1].0), up(p[i - 1].1), up(p[i].0), up(p[i].1)));
             }
         }
     }
     for (p, _) in &d.gaps {
         for i in 1..p.len() {
-            out.push((p[i - 1].0 as u64, p[i - 1].1 as u64, p[i].0 as u64, p[i].1 as u64));
+            out.push((up(p[i - 1].0), up(p[i - 1].1), up(p[i].0), up(p[i].1)));
         }
     }
     out.sort_unstable_by_key(|s| s.0.min(s.2));
@@ -757,8 +759,14 @@ impl Painter {
             };
             // The same number for the walls and for what is inside them.
             for (i, part) in parts.iter().enumerate() {
-                let like = if i < round.len() && same(part, &round[i]) { Some(i) } else { round.iter().position(|r| same(part, r)) };
-                counts[i] = like.map(|j| round_counts[j]).unwrap_or(set.walls);
+                match if round.get(i) == Some(part) { Some(i) } else { round.iter().position(|r| same(part, r)) } {
+                    Some(j) => counts[i] = round_counts[j],
+                    None => {
+                        counts = usual();
+                        round_counts = vec![set.walls; round.len()];
+                        break;
+                    }
+                }
             }
         }
         let shape = (layers.of[k], h, k == 0, if counts.iter().all(|&c| c == set.walls) { Vec::new() } else { counts.clone() });
@@ -778,6 +786,9 @@ impl Painter {
             for i in 0..first + set.top.max(1) as usize + 1 {
                 key.push(if k + i < first || k + i - first >= of.len() { usize::MAX } else { of[k + i - first] });
             }
+        }
+        if round_counts.iter().any(|&c| c != set.walls) {
+            key.extend(round_counts.iter().map(|&c| c as usize));
         }
         let old = &mut self.filled[k % 2];
         let known = old.key == key;
