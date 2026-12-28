@@ -789,6 +789,13 @@ def test_overlapping_and_touching_parts_join():
     assert all(areas(g) == [round(9.58 ** 2, 2)] for g in got)
 
 
+def test_thin_details_that_touch():
+    # Each is rounded on its own, and the corner of one ended up a micrometre inside the other.
+    for shapes in ([[(0, 1.5), (0.5, 1), (0.5, 1.86)], [(1, 1.23), (1, 1.5), (0, 0.5)]], [[(0, 2), (1, 1), (0.5, 2.1)], [(0.5, 1.5), (0, 1.5), (0, 1)]]):
+        r, now = run(stl([t for p in shapes for t in prism(p)]))
+        assert r.returncode == 0 and areas(now[0]), r
+
+
 def test_part_in_a_hole():
     ring = box(0, 0, 0, 20, 20, 1) + box(5, 5, 0, 15, 15, 1, hole=True)
     _, got = run(stl(ring + box(8, 8, 0, 12, 12, 1)))
