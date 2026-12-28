@@ -627,6 +627,20 @@ pub fn outset(parts: &[Part], d: f64) -> Option<Vec<Part>> {
     Some(grow(parts, d)?.parts)
 }
 
+/// The box round a part.
+pub fn frame(part: &Part) -> [i64; 4] {
+    let mut b = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+    for p in part.iter().flatten() {
+        b = [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)];
+    }
+    b
+}
+
+/// Whether two boxes are no more than `far` apart.
+pub fn overlap(a: [i64; 4], b: [i64; 4], far: i64) -> bool {
+    a[0] <= b[2] + far && b[0] <= a[2] + far && a[1] <= b[3] + far && b[1] <= a[3] + far
+}
+
 /// Whether `p` is inside `part`.
 pub fn holds(part: &Part, p: Point) -> bool {
     let mut inside = false;
@@ -644,17 +658,10 @@ pub fn holds(part: &Part, p: Point) -> bool {
 
 /// Whether `part` and one of `others` have a place in common.
 pub fn shares(part: &Part, others: &[Part]) -> Option<bool> {
-    let frame = |part: &Part| {
-        let mut b = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
-        for p in part.iter().flatten() {
-            b = [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)];
-        }
-        b
-    };
     let a = frame(part);
     for other in others {
         let b = frame(other);
-        if a[0] > b[2] || b[0] > a[2] || a[1] > b[3] || b[1] > a[3] {
+        if !overlap(a, b, 0) {
             continue;
         }
         // Mostly a few corners are enough to tell.

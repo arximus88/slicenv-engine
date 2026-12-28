@@ -22,6 +22,7 @@ pub struct Growth {
     pub beside: f64,
     /// Empty layers under what is held, and layers of the roof on the branches.
     pub above: usize,
+    pub below: usize,
     pub roof: usize,
     pub plate_only: bool,
 }
@@ -32,7 +33,7 @@ const SIZES: [f64; 4] = [500.0, 1000.0, 2000.0, 3500.0];
 /// Branches this far apart lean towards each other.
 const REACH: f64 = 20000.0;
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Branch {
     at: (f64, f64),
     radius: f64,
@@ -40,6 +41,8 @@ struct Branch {
     weight: f64,
     /// Whether there is a way down to the plate.
     down: bool,
+    /// What it holds: the layer and the part of each start.
+    holds: Vec<(usize, usize)>,
 }
 
 /// Where branches of one size may not be: `parts[of[k]]` in layer `k`.
@@ -246,6 +249,7 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
         (least(frame[0], frame[2], p.0), least(frame[1], frame[3], p.1))
     };
     let mut now: Vec<Branch> = Vec::new();
+    let mut lost: Vec<(usize, usize)> = Vec::new();
     for j in (0..high).rev() {
         // Those from the layer above, a little further down.
         let mut next: Vec<Branch> = Vec::new();
@@ -255,7 +259,8 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
             if gone[i] {
                 continue;
             }
-            let mut b = now[i];
+            let mut b = now[i].clone();
+            let old = b.radius;
             // The nearest one that goes to the same place.
             let mut near: Option<(f64, usize)> = None;
             for up in [true, false] {
@@ -286,7 +291,7 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
             let walls = if b.down { shut[class].1.at(j) } else { shut[class].0.at(j) };
             let mut wish = b.at;
             if let Some((d, k)) = near {
-                let o = now[k];
+                let o = now[k].clone();
                 if d <= 2.0 * g.lean {
                     // They are one from here on.
                     let w = b.weight + o.weight;
@@ -296,6 +301,7 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
                         wish = at;
                         b.radius = b.radius.max(o.radius).max((b.radius * b.radius + o.radius * o.radius).sqrt().min(1.15 * b.radius.max(o.radius)));
                         b.weight = w;
+                        b.holds.extend(o.holds.iter().copied());
                     }
                 } else if d / 2.0 < j as f64 * g.lean {
                     let step = g.lean.min(d / 2.0);
@@ -307,7 +313,13 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
             let from = b.at;
             let limit = far(wish, from).max(g.lean) * 1.05 + 3.0;
             let mut placed = false;
-            for (radius, down) in [(more, b.down), (b.radius.min(SIZES[class]), b.down), (b.radius.min(SIZES[class]), false)] {
+            // Then as it was, then without a way to the plate, and at last thinner.
+            let thin = old.min(SIZES[0]);
+            let mut tries = vec![(more, b.down), (old, b.down), (thin, b.down)];
+            if !g.plate_only {
+                tries.extend_from_slice(&[(old, false), (0.7 * old, false), (thin, false)]);
+            }
+            for (radius, down) in tries {
                 let s = &shut[size(radius)];
                 let walls = if down { s.1.at(j) } else { s.0.at(j) };
                 for start in [wish, from] {
@@ -319,24 +331,35 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
                         }
                     }
                     if far(p, from) <= limit && !within(walls, whole(p)) && far(inside(p, radius), p) < 1.0 {
-                        next.push(Branch { at: p, radius, weight: b.weight, down });
+                        next.push(Branch { at: p, radius, weight: b.weight, down, holds: std::mem::take(&mut b.holds) });
                         placed = true;
                         break;
                     }
                 }
-                if placed || g.plate_only && down {
-                    if placed {
-                        break;
-                    }
+                if placed {
+                    break;
                 }
             }
-            // Otherwise it stands on the part here.
+            if !placed {
+                // It ends here. If hardly any of it is over the part, something else has to hold what it held.
+                let under = |p: (f64, f64)| (0..g.below + 1).any(|d| d <= j && within(&shapes[of[j - d]], whole(p)));
+                let mut on = if under(from) { 1 } else { 0 };
+                for k in 0..8 {
+                    let (s, c) = (k as f64 * std::f64::consts::FRAC_PI_4).sin_cos();
+                    if under((from.0 + 0.7 * old * c, from.1 + 0.7 * old * s)) {
+                        on += 1;
+                    }
+                }
+                if on < 4 {
+                    lost.append(&mut b.holds);
+                }
+            }
         }
         now = next;
         // New ones, under the roof over this layer.
         let top = j + g.roof;
         if top < high && !held[top].is_empty() {
-            for part in &held[top] {
+            for (n, part) in held[top].iter().enumerate() {
                 let mut found = 0;
                 let walls = shut[0].0.at(j);
                 for p in starts(part, g, walls)? {
@@ -348,8 +371,9 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
                         continue;
                     }
                     found += 1;
-                    if now.iter().all(|b| far(b.at, p) > (0.5 * g.apart).max(b.radius)) {
-                        now.push(Branch { at: p, radius: g.tip, weight: 1.0, down });
+                    match now.iter_mut().find(|b| far(b.at, p) <= (0.5 * g.apart).max(b.radius)) {
+                        Some(b) => b.holds.push((top, n)),
+                        None => now.push(Branch { at: p, radius: g.tip, weight: 1.0, down, holds: vec![(top, n)] }),
                     }
                 }
                 if found == 0 {
@@ -358,6 +382,11 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
             }
         }
         out[j] = now.iter().map(circle).collect();
+    }
+    lost.sort_unstable();
+    lost.dedup();
+    for (top, n) in lost {
+        rest[top].push(held[top][n].clone());
     }
     // Too low for a branch.
     for top in 0..g.roof.min(high) {

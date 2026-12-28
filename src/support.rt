@@ -88,6 +88,14 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
         }
         let (grown, rest) = tree::grow(shapes, of, &held, growth, frame, closed)?;
         branches = grown;
+        if need.plate_only {
+            // A roof far from any branch would hang in the air.
+            for k in growth.roof..n {
+                if !held[k].is_empty() {
+                    held[k] = contours::covered(&held[k], &[contours::outset(&branches[k - growth.roof], growth.apart)?.as_slice()])?;
+                }
+            }
+        }
         for k in 0..n {
             for i in 0..need.skin {
                 if k + i < n {
@@ -145,14 +153,14 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
                 done.push(s);
             }
         }
-        let room = |parts: &[Part]| -> Option<Vec<Part>> {
+        let room = |parts: &[Part], forbidden: &[Part]| -> Option<Vec<Part>> {
             let mut left = contours::without(parts, &walls)?;
             for &s in done.iter().skip(1) {
                 left = contours::without(&left, &shapes[s])?;
             }
             clean(&contours::without(&left, forbidden)?, need.line, least)
         };
-        now = room(&now)?;
+        now = room(&now, forbidden)?;
         grown = tree;
         // The branches do not become a part of what goes on down upright.
         let upright = now.clone();
@@ -160,7 +168,8 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
             let mut all = branches[j].clone();
             all.extend(roofs[j].iter().cloned());
             let all = contours::covered(&contours::joined(&all)?, &[plate.as_slice()])?;
-            now.append(&mut room(&all)?);
+            // Branches know by themselves where they may stand.
+            now.append(&mut room(&all, none)?);
             now = contours::joined(&now)?;
         }
         let mut tops: Vec<Part> = std::mem::take(&mut roofs[j]);
@@ -202,11 +211,18 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
             below.push(&shapes[of[j - 1 - need.below]]);
         }
         let mut lost: Vec<Part> = Vec::new();
+        let near: Vec<Vec<[i64; 4]>> = below.iter().map(|parts| parts.iter().map(contours::frame).collect()).collect();
         for part in &all {
             let mut stands = false;
-            for parts in &below {
+            let b = contours::frame(part);
+            for (parts, frames) in below.iter().zip(near.iter()) {
+                // Looking at all of them for each branch would take too long.
+                let close: Vec<Part> = (0..parts.len()).filter(|&i| contours::overlap(b, frames[i], 0)).map(|i| parts[i].clone()).collect();
+                if stands || close.is_empty() {
+                    continue;
+                }
                 // It has to lie on something, not only to touch its side.
-                stands = stands || contours::covered(std::slice::from_ref(part), &[*parts])?.iter().map(contours::area).sum::<f64>() > least / 5.0;
+                stands = contours::covered(std::slice::from_ref(part), &[close.as_slice()])?.iter().map(contours::area).sum::<f64>() > least / 5.0;
             }
             if !stands {
                 lost.push(part.clone());

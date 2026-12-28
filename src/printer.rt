@@ -528,13 +528,14 @@ impl Printer {
                     tree = Some(Growth {
                         lean: high * c.or("tree_support_branch_angle", 5.0, 60.0, 45.0)?.to_radians().tan(),
                         // The lines of the roof reach from one to the next.
-                        apart: c.or("tree_support_branch_distance", 1.0, 10.0, 5.0)? * 600.0,
+                        apart: (c.or("tree_support_branch_distance", 1.0, 10.0, 5.0)? * 600.0).min(if skin == 0 { 1800.0 } else { f64::MAX }),
                         tip,
                         swell: taper.max(high * 0.3),
                         taper,
                         thin,
                         beside,
                         above: gap("support_top_z_distance")?,
+                        below: gap("support_bottom_z_distance")?,
                         roof: skin,
                         plate_only: c.on("support_on_build_plate_only"),
                     });
