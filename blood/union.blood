@@ -82,7 +82,7 @@ priv fn beside(p: Point, a: Point, b: Point) -> bool {
     let u = sub(b, a)
     let v = sub(p, a)
     let len2 = dot(u, u)
-    let t = if len2 > 0.0 { (dot(u, v) / len2).max(0.0).min(1.0) } else { 0.0 }
+    let t = if len2 > 0.0 { least(most((dot(u, v) / len2), 0.0), 1.0) } else { 0.0 }
     let w = Point { x: v.x - u.x * t, y: v.y - u.y * t }
     dot(w, w) <= NEAR * NEAR
 }
@@ -145,8 +145,8 @@ priv fn meet(mut cuts: Cuts, edges: [Segment], i: u64, j: u64) {
 @inline
 priv fn around(e: Segment) -> Bounds {
     Bounds {
-        lo: Point { x: e.a.x.min(e.b.x) - NEAR, y: e.a.y.min(e.b.y) - NEAR }
-        hi: Point { x: e.a.x.max(e.b.x) + NEAR, y: e.a.y.max(e.b.y) + NEAR }
+        lo: Point { x: least(e.a.x, e.b.x) - NEAR, y: least(e.a.y, e.b.y) - NEAR }
+        hi: Point { x: most(e.a.x, e.b.x) + NEAR, y: most(e.a.y, e.b.y) + NEAR }
     }
 }
 
@@ -366,16 +366,8 @@ priv fn arrange(edges: [Segment], rule: Fill, mut g: Graph, mut path: Vec<Point>
     let _ = grow(mut nodes, cuts.boxes, 0, edges.len())
     let kept: Vec<Segment> = []
     boundary(edges, cuts, nodes, rule, mut kept)
-    kept.sort_unstable_by { a, b =>
-        a.a.x.cmp(b.a.x).then(a.a.y.cmp(b.a.y)).then(a.b.x.cmp(b.b.x)).then(a.b.y.cmp(b.b.y))
-    }
-    let count: u64 = 0
-    for i in 0..kept.len() {
-        if count > 0 && kept[i].a == kept[count - 1].a && kept[i].b == kept[count - 1].b { continue }
-        kept[count] = kept[i]
-        count += 1
-    }
-    kept.truncate(count)
+    unique(mut kept, mut g)
+    let count = kept.len()
     let merged = Contours { tolerance: 0.000002 }
     // Inconsistent facet orientations can invalidate winding. Keep the
     // original closed outlines if the new boundary would have gaps.

@@ -24,6 +24,9 @@ priv const LAST: u32 = 0xffff_ffff
 priv struct Graph {
     heads: Vec<u32> = []
     links: Vec<u32> = []
+    // For each end of an edge the only other end at that point.
+    mates: Vec<u32> = []
+    paired: bool = false
     used: Vec<u8> = []
     // Edge ids in the order of the last walk, for spatial locality.
     order: Vec<u32> = []
@@ -49,15 +52,85 @@ priv fn endpoint(edges: [Segment], id: u64) -> Point {
     if id & 1 == 0 { s.a } else { s.b }
 }
 
-priv fn index_edges(mut g: Graph, edges: [Segment]) {
+priv fn clear_heads(mut g: Graph, edges: u64) {
     let size: u64 = 16
-    while size < 2 * edges.len() { size *= 2 }
-    g.junction = false
+    while size < 2 * edges { size *= 2 }
     if size > g.heads.len() || size * 4 < g.heads.len() {
         g.heads = Vec.filled(size, LAST)
     } else {
         for head in mut g.heads { head = LAST }
     }
+}
+
+// Where parts share a face, both of them bring the same edge.
+priv fn unique(mut edges: Vec<Segment>, mut g: Graph) {
+    clear_heads(mut g, edges.len())
+    let mask = g.heads.len() - 1
+    g.links.clear()
+    let count: u64 = 0
+    for i in 0..edges.len() {
+        let e = edges[i]
+        let slot = bucket(e.a, mask)
+        let it = g.heads[slot]
+        while it != LAST {
+            let other = edges[it.to_u64()]
+            if other.a == e.a && other.b == e.b { break }
+            it = g.links[it.to_u64()]
+        }
+        if it != LAST { continue }
+        edges[count] = e
+        g.links.push(g.heads[slot])
+        g.heads[slot] = count.to_u32()
+        count += 1
+    }
+    edges.truncate(count)
+}
+
+priv fn reset(mut v: Vec<u32>, n: u64) {
+    v.truncate(std.num.min(n, v.len()))
+    for x in mut v { x = LAST }
+    v.reserve(n - v.len())
+    while v.len() < n { v.push(LAST) }
+}
+
+// Nearly always just two edges meet at a point. Then their ends are matched
+// at once, and tracing needs no more lookups. Returns false if some point
+// has more of them.
+priv fn pair_ends(mut g: Graph, edges: [Segment]) -> bool {
+    clear_heads(mut g, edges.len())
+    let mask = g.heads.len() - 1
+    reset(mut g.links, 2 * edges.len())
+    reset(mut g.mates, 2 * edges.len())
+    let heads = g.heads.items.slice_mut(0, g.heads.len())
+    let links = g.links.items.slice_mut(0, g.links.len())
+    let mates = g.mates.items.slice_mut(0, g.mates.len())
+    for i in 0..edges.len() {
+        let e = edges[i]
+        for side in 0..2u64 {
+            let p = if side == 0 { e.a } else { e.b }
+            let id = 2 * i + side
+            let slot = bucket(p, mask)
+            let it = heads[slot]
+            while it != LAST {
+                if endpoint(edges, it.to_u64()) == p { break }
+                it = links[it.to_u64()]
+            }
+            if it == LAST {
+                links[id] = heads[slot]
+                heads[slot] = id.to_u32()
+            } else {
+                if mates[it.to_u64()] != LAST { return false }
+                mates[it.to_u64()] = id.to_u32()
+                mates[id] = it
+            }
+        }
+    }
+    true
+}
+
+priv fn index_edges(mut g: Graph, edges: [Segment]) {
+    clear_heads(mut g, edges.len())
+    g.junction = false
     let mask = g.heads.len() - 1
     g.used.clear()
     g.used.resize_u8(edges.len(), 0)
@@ -108,6 +181,13 @@ priv fn continuation(mut g: Graph, edges: [Segment], prev: Point, at: Point) -> 
     best
 }
 
+@inline
+priv fn follow(mut g: Graph, edges: [Segment], id: u64) -> u64 {
+    if !g.paired { return continuation(mut g, edges, endpoint(edges, id), endpoint(edges, id ^ 1)) }
+    let mate = g.mates[id ^ 1]
+    if mate == LAST || g.used[mate.to_u64() >> 1] != 0 { NONE } else { mate.to_u64() }
+}
+
 // An edge is consumed exactly once. A dead end in the middle of an open
 // chain still has a second half behind the starting edge. Drain that too.
 priv fn trace(mut g: Graph, edges: [Segment], start: u64, mut path: Vec<Point>) -> bool {
@@ -121,12 +201,12 @@ priv fn trace(mut g: Graph, edges: [Segment], start: u64, mut path: Vec<Point>) 
         path.push(a)
         g.order.push((id >> 1).to_u32())
         if b == first { return true }
-        id = continuation(mut g, edges, a, b)
+        id = follow(mut g, edges, id)
     }
-    id = continuation(mut g, edges, edges[start].b, first)
+    id = follow(mut g, edges, 2 * start + 1)
     while id != NONE {
         g.used[id >> 1] = 1
-        id = continuation(mut g, edges, endpoint(edges, id), endpoint(edges, id ^ 1))
+        id = follow(mut g, edges, id)
     }
     false
 }
@@ -179,10 +259,10 @@ priv fn add_point(mut w: Wedge, v: Point, tol: f64) {
     // Beyond 2 nm the slope limit keeps a point in front of both ends.
     if !(s > w.last && s > 0.000002) { w.sure = false; return }
     // Leave room for rounding here and there.
-    let limit = tol.min((0.05 * s).max(0.000002)) * 0.999 - 1.0e-9
+    let limit = least(tol, most(0.05 * s, 0.000002)) * 0.999 - 1.0e-9
     let t = cross(w.dir, v)
-    w.low = w.low.max((t - limit) / s)
-    w.high = w.high.min((t + limit) / s)
+    w.low = most(w.low, (t - limit) / s)
+    w.high = least(w.high, (t + limit) / s)
     w.last = s
 }
 
@@ -200,7 +280,7 @@ priv fn surely_fits(w: Wedge, pts: [Point], a: u64, stop: u64, tol: f64) -> bool
         let v = sub(pts[i], pts[a])
         let rest = s - dot(v, w.dir)
         if rest > 20.0 * tol { break }
-        if (cross(w.dir, v) - slope * dot(v, w.dir)).abs() > (0.05 * rest).max(0.000002) * 0.999 - 1.0e-9 { return false }
+        if (cross(w.dir, v) - slope * dot(v, w.dir)).abs() > most(0.05 * rest, 0.000002) * 0.999 - 1.0e-9 { return false }
         i -= 1
     }
     true
@@ -247,7 +327,7 @@ priv fn reduce(pts: [Point], tol: f64, mut out: Vec<Point>) {
                 // A short face can be close to its chord and still change
                 // the angle enough to move a mitre by the full line width.
                 let w = sub(pts[i], pts[stop])
-                if error > 0.0025 * scale * dot(v, v).min(dot(w, w)) { corner = i }
+                if error > 0.0025 * scale * least(dot(v, v), dot(w, w)) { corner = i }
             }
         }
         if corner == a {
@@ -304,11 +384,11 @@ priv fn add_ring(mut out: Contours, path: [Point]) {
     for i in 1..n {
         let p = path[i]
         if less(p, path[start]) { start = i }
-        lo = Point { x: lo.x.min(p.x), y: lo.y.min(p.y) }
-        hi = Point { x: hi.x.max(p.x), y: hi.y.max(p.y) }
+        lo = Point { x: least(lo.x, p.x), y: least(lo.y, p.y) }
+        hi = Point { x: most(hi.x, p.x), y: most(hi.y, p.y) }
     }
     let begin = out.points.len()
-    let tol = ((hi.x - lo.x).min(hi.y - lo.y) * 0.001).min(out.tolerance)
+    let tol = least((least(hi.x - lo.x, hi.y - lo.y) * 0.001), out.tolerance)
     let straight = std.mem.take(mut out.straight)
     straighten(path, start, mut straight)
     straight.push(straight[0])
@@ -367,7 +447,15 @@ priv fn stitch(edges: [Segment], mut g: Graph, mut path: Vec<Point>, mut out: Co
     out.points.clear()
     out.rings.clear()
     if edges.is_empty() { return 0 }
-    index_edges(mut g, edges)
+    g.paired = pair_ends(mut g, edges)
+    g.junction = false
+    if g.paired {
+        g.used.clear()
+        g.used.resize_u8(edges.len(), 0)
+        g.order.clear()
+    } else {
+        index_edges(mut g, edges)
+    }
     let open: u64 = 0
     for i in 0..edges.len() {
         if g.used[i] != 0 { continue }
@@ -405,6 +493,10 @@ priv fn repair(mut edges: Vec<Segment>, g: Graph) -> bool {
     let ends: Vec<LooseEnd> = []
     for id in 0..g.links.len() {
         let p = endpoint(edges, id)
+        if g.paired {
+            if g.mates[id] == LAST { ends.push(LooseEnd { p, id }) }
+            continue
+        }
         let other = g.heads[bucket(p, g.heads.len() - 1)]
         while other != LAST {
             if other.to_u64() != id && endpoint(edges, other.to_u64()) == p { break }
@@ -415,7 +507,7 @@ priv fn repair(mut edges: Vec<Segment>, g: Graph) -> bool {
     ends.sort_unstable_by { a, b => a.p.x.cmp(b.p.x).then(a.p.y.cmp(b.p.y)) }
     for i in 0..ends.len() {
         let a = ends[i]
-        let tol = (a.p.x.abs().max(a.p.y.abs()) * 1.5e-7).max(0.000001).min(0.0001)
+        let tol = least(most((most(a.p.x.abs(), a.p.y.abs()) * 1.5e-7), 0.000001), 0.0001)
         for j in (i + 1)..ends.len() {
             let b = ends[j]
             if b.p.x - a.p.x > tol { break }

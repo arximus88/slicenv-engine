@@ -66,25 +66,45 @@ priv struct Batch {
 @derive(Copy)
 priv struct Change { all: i64 = 0, leaning: i64 = 0, any: bool = false }
 
-priv fn collect_layers(mesh: Mesh, bins: [Bins], block: Run, number: u64) -> Batch {
+// One triangle in a block: its layers there, counted from the first.
+@derive(Copy)
+priv struct Entry { id: u32, from: u32, to: u32, upright: bool }
+
+@inline
+priv fn enter(r: Range, id: u32, block: Run, mut out: Vec<Entry>) {
+    out.push(Entry {
+        id
+        from: (std.num.max(r.first.to_u64(), block.begin) - block.begin).to_u32()
+        to: (std.num.min(r.stop.to_u64(), block.end) - block.begin).to_u32()
+        upright: r.upright
+    })
+}
+
+priv fn collect_layers(mesh: Mesh, bins: [Bins], block: Run, number: u64, mut entries: Vec<Entry>) -> Batch {
     let n = block.end - block.begin
-    let changes = Vec.filled(n + 1, Change {})
-    for i in 0..bins.len() {
-        let bin = bins[i]
+    entries.clear()
+    for i in 0..mesh.runs.len() {
         let ranges = mesh.ranges[i].view_of()
-        let begin = mesh.runs[i].begin
-        for id in bin.ids.view_of()[bin.starts[number]..bin.starts[number + 1]] {
-            let r = ranges[id.to_u64() - begin]
-            let a = std.num.max(r.first.to_u64(), block.begin) - block.begin
-            let z = std.num.min(r.stop.to_u64(), block.end) - block.begin
-            let leaning: i64 = if r.upright { 0 } else { 1 }
-            changes[a].all += 1
-            changes[z].all -= 1
-            changes[a].leaning += leaning
-            changes[z].leaning -= leaning
-            changes[a].any = true
-            changes[z].any = true
+        let id = mesh.runs[i].begin.to_u32()
+        if bins.is_empty() {
+            for r in ranges {
+                if r.first.to_u64() < block.end && r.stop.to_u64() > block.begin && r.first < r.stop { enter(r, id, block, mut entries) }
+                id += 1
+            }
+        } else {
+            let bin = bins[i]
+            for one in bin.ids.view_of()[bin.starts[number]..bin.starts[number + 1]] {
+                enter(ranges[(one - id).to_u64()], one, block, mut entries)
+            }
         }
+    }
+    let changes = Vec.filled(n + 1, Change {})
+    for e in entries {
+        let leaning: i64 = if e.upright { 0 } else { 1 }
+        let a = e.from.to_u64()
+        let z = e.to.to_u64()
+        changes[a] = Change { all: changes[a].all + 1, leaning: changes[a].leaning + leaning, any: true }
+        changes[z] = Change { all: changes[z].all - 1, leaning: changes[z].leaning - leaning, any: true }
     }
     let jobs = Vec.with_capacity<Job>(n)
     let at = Vec.with_capacity<u64>(n)
@@ -104,18 +124,15 @@ priv fn collect_layers(mesh: Mesh, bins: [Bins], block: Run, number: u64) -> Bat
         }
         at.push(jobs[k].begin)
     }
-    let ids = Vec.filled(size, 0u32)
-    for i in 0..bins.len() {
-        let bin = bins[i]
-        let ranges = mesh.ranges[i].view_of()
-        let begin = mesh.runs[i].begin
-        for id in bin.ids.view_of()[bin.starts[number]..bin.starts[number + 1]] {
-            let r = ranges[id.to_u64() - begin]
-            let a = std.num.max(r.first.to_u64(), block.begin) - block.begin
-            let z = std.num.min(r.stop.to_u64(), block.end) - block.begin
-            for k in a..z {
+    let ids = Vec.with_capacity<u32>(size)
+    if n == 1 {
+        for e in entries { ids.push(e.id) }
+    } else {
+        ids = Vec.filled(size, 0u32)
+        for e in entries {
+            for k in e.from.to_u64()..e.to.to_u64() {
                 if jobs[k].again { continue }
-                ids[at[k]] = id
+                ids[at[k]] = e.id
                 at[k] += 1
             }
         }
@@ -132,6 +149,9 @@ priv struct Rendered {
 
 priv fn emit_ring(mut result: Rendered, curves: Contours, ring: Ring, mut pts: Vec<XY>, width: u64, height: u64)
     fails { Invalid } {
+    // Two micrometres across is a speck, not a wall. Rounding tangles it, too.
+    let speck = least(width.to_f64() * 5.0e-6, 0.002)
+    if ring.area2.abs() < speck * speck { return }
     let reverse = (ring.area2 < 0.0) != ring.hole
     snap(curves.points.view_of()[ring.begin..ring.end], reverse, mut pts)
     if pts.len() < 3 { return }
@@ -158,6 +178,7 @@ priv struct Bench {
     // The space inside the innermost wall, for the solid fill.
     room: Contours = Contours {}
     fills: Fills = Fills {}
+    entries: Vec<Entry> = []
 }
 
 // The outline of the whole layer. Returns the number of open chains.
@@ -453,6 +474,7 @@ priv fn draw_filled(stack: Stack, r: Run, layers: u64, s: Settings, mut w: Bench
 }
 
 // Everything the workers borrow, and what they may be asked for.
+@derive(Copy)
 priv enum Step { Render, Cut, Fill }
 
 priv enum Part { Drawn { result: Rendered }, Found { shapes: Shapes } }
@@ -471,10 +493,12 @@ priv fn share_out(step: Step, n: u64, data: [u8], mesh: Mesh, s: Settings, bins:
         let out: Vec<Numbered> = []
         let i = turn.fetch_add(1, .Relaxed)
         while i < n {
+            let batch = if step is .Fill { Batch { first: 0, ids: [], jobs: [] } }
+                else { collect_layers(mesh, bins, blocks[numbers[i]], numbers[i], mut w.entries) }
             let part = try {
                 match step {
-                    .Render => Part.Drawn { result: render(data, mesh.grid, s, collect_layers(mesh, bins, blocks[numbers[i]], numbers[i]), mut w)? },
-                    .Cut => Part.Found { shapes: cut_batch(data, mesh.grid, s, collect_layers(mesh, bins, blocks[numbers[i]], numbers[i]), mut w)? },
+                    .Render => Part.Drawn { result: render(data, mesh.grid, s, batch, mut w)? },
+                    .Cut => Part.Found { shapes: cut_batch(data, mesh.grid, s, batch, mut w)? },
                     .Fill => Part.Drawn { result: draw_filled(stack, runs[i], mesh.load.len(), s, mut w)? },
                 }
             }
@@ -532,9 +556,16 @@ priv fn generate(data: [u8], mesh: Mesh, s: Settings, file: std.sys.AtomicFile) 
     }
     let numbers: Vec<u64> = []
     for i in 0..mesh.runs.len() { numbers.push(i) }
-    let bins = std.tasks.par_map_dynamic(numbers, 1, { i =>
-        sort_run(mesh.ranges[i], mesh.runs[i].begin, block_of, blocks.len())
-    })
+    // Sorting pays only if a block has a small share of all the triangles.
+    // Tall ones are in most blocks, and reading them all is as fast.
+    let total: u64 = 0
+    for x in mesh.load { total += x }
+    let bins: Vec<Bins> = []
+    if total < mesh.triangles * blocks.len() / 4 || mesh.triangles > 262144 {
+        bins = std.tasks.par_map_dynamic(numbers, 1, { i =>
+            sort_run(mesh.ranges[i], mesh.runs[i].begin, block_of, blocks.len())
+        })
+    }
     let solid = s.top + s.bottom > 0
     let stack = Stack {}
     let done: u64 = 0

@@ -45,16 +45,35 @@ priv fn coord(data: [u8], at: u64) -> f64 {
     std.f32.from_bits(std.bytes.load_u32_le(data, at)).to_f64()
 }
 
+// Coordinates are always finite here. For those one instruction does what
+// takes the library several branches, to get NaN and signed zeros right.
+@inline(always)
+priv fn least(a: f64, b: f64) -> f64 { if a < b { a } else { b } }
+
+@inline(always)
+priv fn most(a: f64, b: f64) -> f64 { if a > b { a } else { b } }
+
+@inline(always)
+priv fn least32(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+@inline(always)
+priv fn most32(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+// To the nearest whole number. The only branch is on the sign, and that is
+// seldom a surprise.
+@inline(always)
+priv fn whole(v: f64) -> i64 { (v + (if v < 0.0 { -0.5 } else { 0.5 })).to_i64() }
+
 @inline
-priv fn nm(z: f64) -> i64 { (z * 1_000_000.0).round().to_i64() }
+priv fn nm(z: f64) -> i64 { whole(z * 1_000_000.0) }
 
 // A decimal layer boundary such as 100.3 mm is stored as 100.300003... in
 // STL. Recover the half-micron grid only when the nearest grid point would
 // have produced this very same f32. Keep genuine off-grid Z values in nm.
 @inline
 priv fn elevation(z: f64) -> i64 {
-    let half = (z * 2000.0).round()
-    if (half * 0.0005).to_f32().to_f64() == z { half.to_i64() * 500 } else { nm(z) }
+    let half = whole(z * 2000.0)
+    if (half.to_f64() * 0.0005).to_f32().to_f64() == z { half * 500 } else { nm(z) }
 }
 
 // The coordinates stay in the original STL. For every triangle there is only
@@ -99,8 +118,8 @@ priv fn height_range(data: [u8], r: Run) -> Heights {
                 h.bad = i
                 return h
             }
-            h.low = h.low.min(z)
-            h.high = h.high.max(z)
+            h.low = least(h.low, z)
+            h.high = most(h.high, z)
         }
     }
     h
@@ -126,8 +145,8 @@ priv fn layer_ranges(data: [u8], g: Grid, r: Run) -> Vec<Range> {
         let b = coord(data, at + 12)
         let c = coord(data, at + 24)
         ranges.push(Range {
-            first: before(g, elevation(a.min(b).min(c))).to_u32()
-            stop: before(g, elevation(a.max(b).max(c))).to_u32()
+            first: before(g, elevation(least(least(a, b), c))).to_u32()
+            stop: before(g, elevation(most(most(a, b), c))).to_u32()
             upright: above(data, at - 8, at + 4) || above(data, at + 4, at + 16) || above(data, at + 16, at - 8)
         })
     }
@@ -146,8 +165,8 @@ priv fn read_mesh(data: [u8], settings: Settings) -> Mesh needs { std.tasks.Task
     let high: f64 = -400000.0
     for part in std.tasks.par_map_dynamic(runs, 1, { r => height_range(data, r) }) {
         if part.bad != std.u64.MAX { fail Invalid { reason: "triangle ${part.bad} has a coordinate out of range" } }
-        low = low.min(part.low)
-        high = high.max(part.high)
+        low = least(low, part.low)
+        high = most(high, part.high)
     }
     let g = grid(elevation(low), settings)
     let count = before(g, elevation(high))
