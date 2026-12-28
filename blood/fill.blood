@@ -105,17 +105,9 @@ priv fn line_of(h: Hatch, i: i64, mut out: Vec<f64>) {
     for x in h.at.view_of()[h.starts[k]..h.starts[k + 1]] { out.push(x) }
 }
 
-// The outline of a whole layer, cut in both directions.
-priv struct Section {
-    contours: Contours
-    even: Hatch
-    odd: Hatch
-    open: u64
-}
-
 @inline
-priv fn cover_of(s: Section, odd: bool, i: i64, mut out: Vec<f64>) {
-    if odd { line_of(s.odd, i, mut out) } else { line_of(s.even, i, mut out) }
+priv fn cover_of(shape: Shape, odd: bool, i: i64, mut out: Vec<f64>) {
+    if odd { line_of(shape.odd, i, mut out) } else { line_of(shape.even, i, mut out) }
 }
 
 // a AND b, or a AND NOT b. Both alternate between entering and leaving.
@@ -188,9 +180,8 @@ priv fn collect(spans: [f64], line: i64, mut out: Vec<Stroke>) {
 }
 
 // Solid wherever any of the nearest layers above or below is missing.
-// `area` is the space within the walls of layer k; `sections` are whole
-// layers, the first of them number `base`.
-priv fn solid_fill(area: Hatch, sections: [Section], base: u64, k: u64, layers: u64, s: Settings, mut f: Fills) {
+// `area` is the space within the walls of layer k.
+priv fn solid_fill(area: Hatch, stack: Stack, k: u64, layers: u64, s: Settings, mut f: Fills) {
     f.tops.clear()
     f.bottoms.clear()
     f.solids.clear()
@@ -199,6 +190,8 @@ priv fn solid_fill(area: Hatch, sections: [Section], base: u64, k: u64, layers: 
     let width = s.width.to_f64() / 1000.0
     let above = s.top > 0 && k + s.top >= layers
     let below = s.bottom > k
+    let first = stack.of[if s.bottom < k { k - s.bottom } else { 0 }]
+    let last = stack.of[std.num.min(k + s.top, layers - 1)]
     for n in 0..(area.starts.len() - 1) {
         let i = area.first + n.to_i64()
         line_of(area, i, mut f.line)
@@ -210,22 +203,22 @@ priv fn solid_fill(area: Hatch, sections: [Section], base: u64, k: u64, layers: 
         if !above && !below { f.inside.append_copy(f.line) }
         if s.top > 0 {
             if k + 1 == layers { f.other.clear() }
-            else { cover_of(sections[k + 1 - base], odd, i, mut f.other) }
+            else { cover_of(stack.shapes[stack.of[k + 1] - stack.base], odd, i, mut f.other) }
             combine(f.line, f.other, true, mut f.top)
             drop_short(mut f.top, width)
         }
         if s.bottom > 0 {
             if k == 0 { f.other.clear() }
-            else { cover_of(sections[k - 1 - base], odd, i, mut f.other) }
+            else { cover_of(stack.shapes[stack.of[k - 1] - stack.base], odd, i, mut f.other) }
             combine(f.line, f.other, true, mut f.kept)
             combine(f.kept, f.top, true, mut f.bottom)
             drop_short(mut f.bottom, width)
         }
-        let from = if s.bottom < k { k - s.bottom } else { 0 }
-        for j in from..std.num.min(k + s.top + 1, layers) {
+        // Each different shape once, and not the layer's own.
+        for n in first..=last {
             if f.inside.is_empty() { break }
-            if j == k { continue }
-            cover_of(sections[j - base], odd, i, mut f.other)
+            if n == stack.of[k] { continue }
+            cover_of(stack.shapes[n - stack.base], odd, i, mut f.other)
             combine(f.inside, f.other, false, mut f.kept)
             std.mem.swap(mut f.inside, mut f.kept)
         }

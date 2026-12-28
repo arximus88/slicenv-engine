@@ -18,13 +18,20 @@ priv fn less(a: Point, b: Point) -> bool { a.x < b.x || (a.x == b.x && a.y < b.y
 // hash collision never identifies distinct points.
 priv const NONE: u64 = std.u64.MAX
 
+// Half the size of an index makes the table fit the cache twice as well.
+priv const LAST: u32 = 0xffff_ffff
+
 priv struct Graph {
-    heads: Vec<u64> = []
-    links: Vec<u64> = []
+    heads: Vec<u32> = []
+    links: Vec<u32> = []
     used: Vec<u8> = []
     // Edge ids in the order of the last walk, for spatial locality.
-    order: Vec<u64> = []
+    order: Vec<u32> = []
     junction: bool = false
+    sieve: Sieve = Sieve {}
+    // `arrange` gives up beyond this many pairs of edges and sets `crowded`.
+    limit: u64 = std.u64.MAX
+    crowded: bool = false
 }
 
 @inline
@@ -47,23 +54,26 @@ priv fn index_edges(mut g: Graph, edges: [Segment]) {
     while size < 2 * edges.len() { size *= 2 }
     g.junction = false
     if size > g.heads.len() || size * 4 < g.heads.len() {
-        g.heads = Vec.filled(size, NONE)
+        g.heads = Vec.filled(size, LAST)
     } else {
-        for head in mut g.heads { head = NONE }
+        for head in mut g.heads { head = LAST }
     }
     let mask = g.heads.len() - 1
+    g.used.clear()
     g.used.resize_u8(edges.len(), 0)
     g.links.clear()
     g.order.clear()
     g.links.reserve(2 * edges.len())
-    for i in 0..edges.len() {
-        g.used[i] = 0
-        let a = bucket(edges[i].a, mask)
-        let b = bucket(edges[i].b, mask)
+    g.order.reserve(edges.len())
+    let id: u32 = 0
+    for e in edges {
+        let a = bucket(e.a, mask)
         g.links.push(g.heads[a])
-        g.heads[a] = 2 * i
+        g.heads[a] = id
+        let b = bucket(e.b, mask)
         g.links.push(g.heads[b])
-        g.heads[b] = 2 * i + 1
+        g.heads[b] = id + 1
+        id += 2
     }
 }
 
@@ -78,17 +88,23 @@ priv fn turn(a: Point, b: Point, c: Point) -> f64 {
 }
 
 priv fn continuation(mut g: Graph, edges: [Segment], prev: Point, at: Point) -> u64 {
-    let id = g.heads[bucket(at, g.heads.len() - 1)]
+    let heads = g.heads.view_of()
+    let links = g.links.view_of()
+    let used = g.used.view_of()
+    let it = heads[bucket(at, heads.len() - 1)]
     let best = NONE
-    while id != NONE {
-        if g.used[id >> 1] == 0 && endpoint(edges, id) == at {
-            if best != NONE { g.junction = true }
-            if best == NONE || turn(prev, at, endpoint(edges, id ^ 1)) > turn(prev, at, endpoint(edges, best ^ 1)) {
-                best = id
-            }
+    let junction = false
+    while it != LAST {
+        let id = it.to_u64()
+        it = links[id]
+        if used[id >> 1] != 0 || endpoint(edges, id) != at { continue }
+        if best != NONE {
+            junction = true
+            if turn(prev, at, endpoint(edges, id ^ 1)) <= turn(prev, at, endpoint(edges, best ^ 1)) { continue }
         }
-        id = g.links[id]
+        best = id
     }
+    if junction { g.junction = true }
     best
 }
 
@@ -103,7 +119,7 @@ priv fn trace(mut g: Graph, edges: [Segment], start: u64, mut path: Vec<Point>) 
         let a = endpoint(edges, id)
         let b = endpoint(edges, id ^ 1)
         path.push(a)
-        g.order.push(id >> 1)
+        g.order.push((id >> 1).to_u32())
         if b == first { return true }
         id = continuation(mut g, edges, a, b)
     }
@@ -137,17 +153,75 @@ priv fn twice_area(p: [Point]) -> f64 {
     sum
 }
 
+// The slopes that a chord from a may have, so that the points behind it
+// surely pass the checks in `reduce`. It takes constant time per point.
+@derive(Copy)
+priv struct Wedge {
+    dir: Point
+    low: f64 = -0.5
+    high: f64 = 0.5
+    last: f64 = 0.0
+    sure: bool = true
+}
+
+@inline
+priv fn wedge(a: Point, b: Point) -> Wedge {
+    let v = sub(b, a)
+    let len = dot(v, v).sqrt()
+    if !(len > 0.0) { return Wedge { dir: v, sure: false } }
+    Wedge { dir: Point { x: v.x / len, y: v.y / len } }
+}
+
+@inline
+priv fn add_point(mut w: Wedge, v: Point, tol: f64) {
+    if !w.sure { return }
+    let s = dot(v, w.dir)
+    // Beyond 2 nm the slope limit keeps a point in front of both ends.
+    if !(s > w.last && s > 0.000002) { w.sure = false; return }
+    // Leave room for rounding here and there.
+    let limit = tol.min((0.05 * s).max(0.000002)) * 0.999 - 1.0e-9
+    let t = cross(w.dir, v)
+    w.low = w.low.max((t - limit) / s)
+    w.high = w.high.min((t + limit) / s)
+    w.last = s
+}
+
+@inline
+priv fn surely_fits(w: Wedge, pts: [Point], a: u64, stop: u64, tol: f64) -> bool {
+    if !w.sure || tol < 0.000001 { return false }
+    let u = sub(pts[stop], pts[a])
+    let s = dot(u, w.dir)
+    if !(s > w.last + 0.000002) { return false }
+    let slope = cross(w.dir, u) / s
+    if !(slope >= w.low && slope <= w.high) { return false }
+    // The limit is stricter close to the end of the chord.
+    let i = stop - 1
+    while i > a {
+        let v = sub(pts[i], pts[a])
+        let rest = s - dot(v, w.dir)
+        if rest > 20.0 * tol { break }
+        if (cross(w.dir, v) - slope * dot(v, w.dir)).abs() > (0.05 * rest).max(0.000002) * 0.999 - 1.0e-9 { return false }
+        i -= 1
+    }
+    true
+}
+
 // Extend each chord while all intervening vertices are within tolerance.
 // At the first failure retain the farthest vertex, not necessarily the
 // latest one (often a triangle diagonal right next to the real corner).
 // A bounded window keeps even a highly subdivided straight line linear.
-priv fn reduce(mut pts: Vec<Point>, begin: u64, tol2: f64) {
-    let end = pts.len()
-    pts.push(pts[begin])
-    let a = begin
-    let stop = a + 2
-    let keep = begin + 1
+// `pts` ends with its first point again, `out` gets it only once.
+priv fn reduce(pts: [Point], tol: f64, mut out: Vec<Point>) {
+    let end = pts.len() - 1
+    let tol2 = tol * tol
+    let a: u64 = 0
+    let stop: u64 = 2
+    out.push(pts[0])
+    if stop > end { return }
+    let sure = wedge(pts[a], pts[a + 1])
     while stop <= end {
+        add_point(mut sure, sub(pts[stop - 1], pts[a]), tol)
+        if stop - a < 64 && stop != end && surely_fits(sure, pts, a, stop, tol) { stop += 1; continue }
         let u = sub(pts[stop], pts[a])
         let len2 = dot(u, u)
         let scale = if len2 > 0.0 { len2 } else { 1.0 }
@@ -180,18 +254,45 @@ priv fn reduce(mut pts: Vec<Point>, begin: u64, tol2: f64) {
             if stop - a < 64 || stop == end { stop += 1; continue }
             corner = stop
         }
-        pts[keep] = pts[corner]
-        keep += 1
+        out.push(pts[corner])
         a = corner
         stop = a + 2
+        if stop <= end { sure = wedge(pts[a], pts[a + 1]) }
     }
-    pts.truncate(keep)
+}
+
+// Drop the points inside straight faces, where the plane cuts diagonals of
+// the mesh. What is left does not depend on the height of the plane, so the
+// layers of an upright wall come out equal, bit for bit.
+priv fn straighten(path: [Point], start: u64, mut out: Vec<Point>) {
+    let n = path.len()
+    out.clear()
+    out.reserve(n + 1)
+    let a = path[start]
+    out.push(a)
+    let b = path[next(start, n)]
+    let at = next(next(start, n), n)
+    for i in 1..n {
+        let c = path[at]
+        at = next(at, n)
+        let u = sub(c, a)
+        let v = sub(b, a)
+        let d = cross(u, v)
+        let len2 = dot(u, u)
+        if !(d * d <= 1.0e-18 * len2 && dot(u, v) > 0.0 && dot(v, v) < len2) {
+            out.push(b)
+            a = b
+        }
+        b = c
+    }
 }
 
 priv struct Contours {
     points: Vec<Point> = []
     rings: Vec<Ring> = []
     tolerance: f64 = 0.001
+    // Scratch space of `add_ring`.
+    straight: Vec<Point> = []
 }
 
 priv fn add_ring(mut out: Contours, path: [Point]) {
@@ -207,11 +308,12 @@ priv fn add_ring(mut out: Contours, path: [Point]) {
         hi = Point { x: hi.x.max(p.x), y: hi.y.max(p.y) }
     }
     let begin = out.points.len()
-    out.points.reserve(n + 1)
-    for i in start..n { out.points.push(path[i]) }
-    for i in 0..start { out.points.push(path[i]) }
     let tol = ((hi.x - lo.x).min(hi.y - lo.y) * 0.001).min(out.tolerance)
-    reduce(mut out.points, begin, tol * tol)
+    let straight = std.mem.take(mut out.straight)
+    straighten(path, start, mut straight)
+    straight.push(straight[0])
+    reduce(straight, tol, mut out.points)
+    out.straight = move straight
     let end = out.points.len()
     let area2 = twice_area(out.points.view_of()[begin..end])
     if area2 == 0.0 { out.points.truncate(begin); return }
@@ -304,11 +406,11 @@ priv fn repair(mut edges: Vec<Segment>, g: Graph) -> bool {
     for id in 0..g.links.len() {
         let p = endpoint(edges, id)
         let other = g.heads[bucket(p, g.heads.len() - 1)]
-        while other != NONE {
-            if other != id && endpoint(edges, other) == p { break }
-            other = g.links[other]
+        while other != LAST {
+            if other.to_u64() != id && endpoint(edges, other.to_u64()) == p { break }
+            other = g.links[other.to_u64()]
         }
-        if other == NONE { ends.push(LooseEnd { p, id }) }
+        if other == LAST { ends.push(LooseEnd { p, id }) }
     }
     ends.sort_unstable_by { a, b => a.p.x.cmp(b.p.x).then(a.p.y.cmp(b.p.y)) }
     for i in 0..ends.len() {

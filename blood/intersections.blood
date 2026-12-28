@@ -45,40 +45,144 @@ priv fn crossing(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
     .Some(Point { x: a.x + u.x * t, y: a.y + u.y * t })
 }
 
+// Finds the pairs of edges whose boxes overlap. Consecutive edges are close
+// to each other, so eight in a row make a block, and AVX2 compares a box
+// with eight others at once. The boxes are in f32, rounded outwards: a few
+// more pairs may come out, but none is lost.
 @derive(Copy)
-priv struct Block { begin: u64, end: u64, bounds: Bounds }
+priv struct Eight { x0: simd<f32, 8>, y0: simd<f32, 8>, x1: simd<f32, 8>, y1: simd<f32, 8> }
 
-// Index small runs of consecutive edges instead of sorting all the edges
-// in a contour. Adjacent edges are meant to share a vertex.
-priv fn crosses(p: [Point], mut blocks: Vec<Block>) -> bool {
-    let n = p.len()
-    blocks.clear()
-    let start: u64 = 0
-    while start < n {
-        let end = std.num.min(start + 8, n)
-        let bounds = Bounds { lo: p[start], hi: p[start] }
-        for k in start..end { bounds = extend(bounds, p[next(k, n)]) }
-        blocks.push(Block { begin: start, end, bounds })
-        start = end
+@derive(Copy)
+priv struct Flat { x0: f32, y0: f32, x1: f32, y1: f32 }
+
+@derive(Copy)
+priv struct Pair { a: u32, b: u32 }
+
+priv struct Sieve {
+    boxes: Vec<Flat> = []
+    lanes: Vec<Eight> = []
+    order: Vec<u64> = []
+    sorted: Vec<Flat> = []
+    tops: Vec<Eight> = []
+    pairs: Vec<Pair> = []
+}
+
+@inline
+priv fn outward(v: f64) -> f32 { (v.abs() * 1.3e-7 + 1.0e-8).to_f32() }
+
+@inline
+priv fn flat(a: Point, b: Point) -> Flat {
+    let x0 = a.x.min(b.x)
+    let y0 = a.y.min(b.y)
+    let x1 = a.x.max(b.x)
+    let y1 = a.y.max(b.y)
+    Flat { x0: x0.to_f32() - outward(x0), y0: y0.to_f32() - outward(y0), x1: x1.to_f32() + outward(x1), y1: y1.to_f32() + outward(y1) }
+}
+
+priv fn pack(boxes: [Flat], mut out: Vec<Eight>) {
+    out.clear()
+    let i: u64 = 0
+    while i < boxes.len() {
+        // Lanes beyond the end overlap nothing.
+        let x0: [f32; 8] = [std.f32.INFINITY; 8]
+        let y0 = x0
+        let x1: [f32; 8] = [-std.f32.INFINITY; 8]
+        let y1 = x1
+        for k in 0..std.num.min(boxes.len() - i, 8) {
+            let b = boxes[i + k]
+            x0[k] = b.x0
+            y0[k] = b.y0
+            x1[k] = b.x1
+            y1[k] = b.y1
+        }
+        out.push(Eight {
+            x0: std.simd.f32x8.from_array(x0), y0: std.simd.f32x8.from_array(y0)
+            x1: std.simd.f32x8.from_array(x1), y1: std.simd.f32x8.from_array(y1)
+        })
+        i += 8
     }
-    blocks.sort_unstable_by { a, b => a.bounds.lo.x.cmp(b.bounds.lo.x).then(a.begin.cmp(b.begin)) }
-    for l in 0..blocks.len() {
-        let left = blocks[l]
-        for r in l..blocks.len() {
-            let right = blocks[r]
-            if right.bounds.lo.x > left.bounds.hi.x { break }
-            if !overlaps(left.bounds, right.bounds) { continue }
-            for i in left.begin..left.end {
-                let a = p[i]
-                let b = p[next(i, n)]
-                if l != r && !overlaps(extend(Bounds { lo: a, hi: a }, b), right.bounds) { continue }
-                let from = if l == r { i + 2 } else { right.begin }
-                for j in from..right.end {
-                    if next(j, n) == i || next(i, n) == j { continue }
-                    if crossing(a, b, p[j], p[next(j, n)]) is .Some(_) { return true }
+}
+
+// One bit for each of the eight that overlaps b.
+@inline
+priv fn hits(e: Eight, b: Flat) -> u32 {
+    std.simd.boolx8.bitmask((e.x0 <= std.simd.f32x8.splat(b.x1)) & (e.x1 >= std.simd.f32x8.splat(b.x0)) &
+                            (e.y0 <= std.simd.f32x8.splat(b.y1)) & (e.y1 >= std.simd.f32x8.splat(b.y0)))
+}
+
+// Returns false as soon as there are more pairs than `limit`.
+priv fn sift(mut s: Sieve, limit: u64) -> bool {
+    s.pairs.clear()
+    s.order.clear()
+    s.sorted.clear()
+    pack(s.boxes, mut s.lanes)
+    let around: Vec<Flat> = []
+    let n = s.boxes.len()
+    let i: u64 = 0
+    while i < n {
+        let all = s.boxes[i]
+        for b in s.boxes.view_of()[i..std.num.min(i + 8, n)] {
+            all = Flat { x0: all.x0.min(b.x0), y0: all.y0.min(b.y0), x1: all.x1.max(b.x1), y1: all.y1.max(b.y1) }
+        }
+        around.push(all)
+        // Bits of an f32 in an order that integers have.
+        let bits = all.x0.to_bits()
+        let key = if bits >> 31 == 1 { ~bits } else { bits | 0x8000_0000 }
+        s.order.push((key.to_u64() << 32) | (i / 8))
+        i += 8
+    }
+    s.order.sort_unstable()
+    for o in s.order { s.sorted.push(around[o & 0xffff_ffff]) }
+    pack(s.sorted, mut s.tops)
+    let boxes = s.boxes.view_of()
+    let lanes = s.lanes.view_of()
+    let order = s.order.view_of()
+    let tops = s.tops.view_of()
+    for l in 0..order.len() {
+        if s.pairs.len() > limit { return false }
+        let left = s.sorted[l]
+        let a = order[l] & 0xffff_ffff
+        let group = l / 8
+        // Blocks before this one have already met it.
+        let skip = 0xffu32 << (l & 7).to_u32()
+        while group < tops.len() {
+            if s.sorted[8 * group].x0 > left.x1 { break }
+            let found = hits(tops[group], left) & skip
+            skip = 0xff
+            while found != 0 {
+                let r = 8 * group + found.trailing_zeros().to_u64()
+                found = found & (found - 1)
+                let b = order[r] & 0xffff_ffff
+                let some = hits(lanes[a], s.sorted[r])
+                while some != 0 {
+                    let i = some.trailing_zeros()
+                    some = some & (some - 1)
+                    let mask = hits(lanes[b], boxes[8 * a + i.to_u64()])
+                    if a == b { mask = mask & (0xfeu32 << i) }
+                    while mask != 0 {
+                        let j = 8 * b + mask.trailing_zeros().to_u64()
+                        mask = mask & (mask - 1)
+                        s.pairs.push(Pair { a: (8 * a).to_u32() + i, b: j.to_u32() })
+                    }
                 }
             }
+            group += 1
         }
+    }
+    s.pairs.len() <= limit
+}
+
+// Does a closed curve meet itself? Adjacent edges are meant to share a vertex.
+priv fn crosses(p: [Point], mut sieve: Sieve) -> bool {
+    let n = p.len()
+    sieve.boxes.clear()
+    for i in 0..n { sieve.boxes.push(flat(p[i], p[next(i, n)])) }
+    let _ = sift(mut sieve, std.u64.MAX)
+    for pair in sieve.pairs {
+        let i = pair.a.to_u64()
+        let j = pair.b.to_u64()
+        if next(j, n) == i || next(i, n) == j { continue }
+        if crossing(p[i], p[next(i, n)], p[j], p[next(j, n)]) is .Some(_) { return true }
     }
     false
 }

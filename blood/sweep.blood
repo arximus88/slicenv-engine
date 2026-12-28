@@ -1,41 +1,126 @@
 // SPDX-License-Identifier: Apache-2.0
 namespace slicenv
 
-// The sweep is sequential. Workers get disjoint, ordered groups of layers
-// and borrow the original STL. Balance by triangle/plane hits, not height.
+// The layers are divided into blocks with about as much to cut in each.
+// Every run of triangles is sorted into the blocks on its own, and a block
+// is then drawn by one worker, which only borrows what the others found.
+priv struct Bins {
+    // Where the triangles of each block begin in `ids`.
+    starts: Vec<u64>
+    ids: Vec<u32>
+}
+
+priv fn divide(load: [u64]) -> Vec<Run> {
+    let total: u64 = 0
+    for x in load { total += x + 64 }
+    let target = std.num.max(total / 128, 2048)
+    let blocks: Vec<Run> = []
+    let begin: u64 = 0
+    let sum: u64 = 0
+    for k in 0..load.len() {
+        sum += load[k] + 64
+        if sum >= target || k + 1 == load.len() {
+            blocks.push(Run { begin, end: k + 1 })
+            begin = k + 1
+            sum = 0
+        }
+    }
+    blocks
+}
+
+priv fn sort_run(ranges: [Range], first: u64, block_of: [u32], blocks: u64) -> Bins {
+    let starts = Vec.filled(blocks + 1, 0u64)
+    for r in ranges {
+        if r.first >= r.stop { continue }
+        for b in block_of[r.first.to_u64()]..=block_of[r.stop.to_u64() - 1] { starts[b.to_u64()] += 1 }
+    }
+    let sum: u64 = 0
+    for x in mut starts {
+        sum += x
+        x = sum
+    }
+    let ids = Vec.filled(sum, 0u32)
+    // Backwards, so that the ends turn into the starts.
+    for n in 0..ranges.len() {
+        let i = ranges.len() - n - 1
+        let r = ranges[i]
+        if r.first >= r.stop { continue }
+        for b in block_of[r.first.to_u64()]..=block_of[r.stop.to_u64() - 1] {
+            starts[b.to_u64()] -= 1
+            ids[starts[b.to_u64()]] = (first + i).to_u32()
+        }
+    }
+    Bins { starts: move starts, ids: move ids }
+}
+
+// `again` marks a layer cut from the same upright triangles as the one below.
 @derive(Copy)
-priv struct Active { id: u32, stop: u32 }
+priv struct Job { begin: u64, end: u64, again: bool }
 
 priv struct Batch {
     first: u64
     ids: Vec<u32>
-    ends: Vec<u64> = []
+    jobs: Vec<Job>
 }
 
-priv fn schedule(mesh: Mesh, mut active: Vec<Active>, first: u64, target: u64) -> Batch {
-    let batch = Batch { first, ids: Vec.with_capacity(target) }
-    let k = first
-    while k < mesh.heads.len() && batch.ids.len() < target && batch.ends.len() < 512 {
-        let it = mesh.heads[k]
-        while it != END {
-            let span = mesh.spans[it.to_u64()]
-            active.push(Active { id: it, stop: span.stop })
-            it = span.link
+@derive(Copy)
+priv struct Change { all: i64 = 0, leaning: i64 = 0, any: bool = false }
+
+priv fn collect_layers(mesh: Mesh, bins: [Bins], block: Run, number: u64) -> Batch {
+    let n = block.end - block.begin
+    let changes = Vec.filled(n + 1, Change {})
+    for i in 0..bins.len() {
+        let bin = bins[i]
+        let ranges = mesh.ranges[i].view_of()
+        let begin = mesh.runs[i].begin
+        for id in bin.ids.view_of()[bin.starts[number]..bin.starts[number + 1]] {
+            let r = ranges[id.to_u64() - begin]
+            let a = std.num.max(r.first.to_u64(), block.begin) - block.begin
+            let z = std.num.min(r.stop.to_u64(), block.end) - block.begin
+            let leaning: i64 = if r.upright { 0 } else { 1 }
+            changes[a].all += 1
+            changes[z].all -= 1
+            changes[a].leaning += leaning
+            changes[z].leaning -= leaning
+            changes[a].any = true
+            changes[z].any = true
         }
-        let keep: u64 = 0
-        k += 1
-        for i in 0..active.len() {
-            let item = active[i]
-            batch.ids.push(item.id)
-            if item.stop.to_u64() > k {
-                active[keep] = item
-                keep += 1
+    }
+    let jobs = Vec.with_capacity<Job>(n)
+    let at = Vec.with_capacity<u64>(n)
+    let size: u64 = 0
+    let all: i64 = 0
+    let leaning: i64 = 0
+    for k in 0..n {
+        let c = changes[k]
+        all += c.all
+        leaning += c.leaning
+        if k > 0 && !c.any && leaning == 0 {
+            let job = jobs[k - 1]
+            jobs.push(Job { begin: job.begin, end: job.end, again: true })
+        } else {
+            jobs.push(Job { begin: size, end: size + all.to_u64(), again: false })
+            size += all.to_u64()
+        }
+        at.push(jobs[k].begin)
+    }
+    let ids = Vec.filled(size, 0u32)
+    for i in 0..bins.len() {
+        let bin = bins[i]
+        let ranges = mesh.ranges[i].view_of()
+        let begin = mesh.runs[i].begin
+        for id in bin.ids.view_of()[bin.starts[number]..bin.starts[number + 1]] {
+            let r = ranges[id.to_u64() - begin]
+            let a = std.num.max(r.first.to_u64(), block.begin) - block.begin
+            let z = std.num.min(r.stop.to_u64(), block.end) - block.begin
+            for k in a..z {
+                if jobs[k].again { continue }
+                ids[at[k]] = id
+                at[k] += 1
             }
         }
-        active.truncate(keep)
-        batch.ends.push(batch.ids.len())
     }
-    batch
+    Batch { first: block.begin, ids: move ids, jobs: move jobs }
 }
 
 priv struct Rendered {
@@ -96,18 +181,60 @@ priv fn append_curves(mut to: Contours, from: Contours) {
     }
 }
 
+// Copied rings do not know their holes.
+priv fn relink(mut c: Contours) {
+    for ring in mut c.rings { ring.hole = false }
+    classify(mut c)
+}
+
 // Every wall is offset from the outline itself, so errors do not add up.
 // `Nothing` remains once the island is too narrow for this distance.
 priv enum Curves { Nothing, Plain, Clipped { curves: Contours } }
 
 priv fn offset_island(contours: Contours, i: u64, radius: f64, mut w: Bench) -> Curves {
+    offset_step(contours, i, radius, 0, mut w)
+}
+
+priv fn offset_step(contours: Contours, i: u64, radius: f64, depth: u64, mut w: Bench) -> Curves {
     let ring = contours.rings[i]
     if ring.hi.x - ring.lo.x <= 2.0 * radius || ring.hi.y - ring.lo.y <= 2.0 * radius { return .Nothing }
     if prepare(contours, i, radius, mut w.offset) { return .Plain }
-    match clip(w.offset.curves, mut w.graph, mut w.path) {
+    w.graph.limit = if depth < 3 { 4 * w.offset.curves.points.len() + 64 } else { std.u64.MAX }
+    let clipped = clip(w.offset.curves, mut w.graph, mut w.path)
+    w.graph.limit = std.u64.MAX
+    if clipped is .None && w.graph.crowded { return halfway(contours, i, 0.5 * radius, depth + 1, mut w) }
+    match move clipped {
         .Some(curves) => .Clipped { curves: move curves },
         .None => .Nothing,
     }
+}
+
+// The offset of a rough curve crosses itself almost everywhere, though
+// little of it remains. Go in two steps, as most of that roughness is gone
+// after the first.
+priv fn halfway(contours: Contours, i: u64, radius: f64, depth: u64, mut w: Bench) -> Curves {
+    let middle = Contours {}
+    match offset_step(contours, i, radius, depth, mut w) {
+        .Nothing => return .Nothing,
+        .Plain => {
+            append_curves(mut middle, w.offset.curves)
+            relink(mut middle)
+        },
+        .Clipped { curves } => { middle = move curves },
+    }
+    let out = Contours {}
+    for j in 0..middle.rings.len() {
+        if middle.rings[j].hole { continue }
+        match offset_step(middle, j, radius, depth, mut w) {
+            .Nothing => {},
+            .Plain => append_curves(mut out, w.offset.curves),
+            .Clipped { curves } => append_curves(mut out, curves),
+        }
+    }
+    if out.rings.is_empty() { return .Nothing }
+    // The caller may go on from here with another step.
+    relink(mut out)
+    .Clipped { curves: move out }
 }
 
 priv fn draw_walls(mut result: Rendered, contours: Contours, s: Settings, height: u64, mut w: Bench) fails { Invalid } {
@@ -149,9 +276,9 @@ priv fn draw_walls(mut result: Rendered, contours: Contours, s: Settings, height
     result.loops = loops
 }
 
-priv fn begin_layer(mut result: Rendered, s: Settings, k: u64) -> u64 {
+priv fn begin_layer(mut out: std.bytes.Bytes, s: Settings, k: u64) -> u64 {
     let height = if k == 0 { s.first } else { s.step }
-    emit_layer(mut result.bytes, s.first + k * s.step, height, s.width)
+    emit_layer(mut out, s.first + k * s.step, height, s.width)
     height
 }
 
@@ -160,51 +287,151 @@ priv fn count_open(mut result: Rendered, open: u64) {
     if open != 0 { result.open_layers += 1 }
 }
 
-priv fn render(data: [u8], g: Grid, s: Settings, batch: Batch) -> Rendered fails { Invalid } {
-    let result = Rendered { bytes: std.bytes.Bytes.with_capacity(65536) }
-    let w = Bench {}
-    let contours = Contours {}
-    let start: u64 = 0
-    for j in 0..batch.ends.len() {
+priv fn same(a: Contours, b: Contours) -> bool {
+    if a.points.len() != b.points.len() || a.rings.len() != b.rings.len() { return false }
+    for i in 0..a.points.len() { if a.points[i] != b.points[i] { return false } }
+    for i in 0..a.rings.len() { if a.rings[i].end != b.rings[i].end { return false } }
+    true
+}
+
+// Different outlines in the order of the layers. Neighbours with the same
+// one share everything that was made from it.
+priv struct Shape {
+    contours: Contours
+    open: u64
+    // The walls as text, `height` high.
+    walls: Rendered
+    height: u64
+    even: Hatch = Hatch {}
+    odd: Hatch = Hatch {}
+}
+
+priv struct Shapes {
+    list: Vec<Shape> = []
+    // For each layer of the batch its shape in the list.
+    of: Vec<u64> = []
+}
+
+priv fn cut_batch(data: [u8], g: Grid, s: Settings, batch: Batch, mut w: Bench) -> Shapes fails { Invalid } {
+    let out = Shapes {}
+    let width = s.width.to_f64() / 1000.0
+    for j in 0..batch.jobs.len() {
+        let job = batch.jobs[j]
         let k = batch.first + j
-        let end = batch.ends[j]
-        count_open(mut result, outline(data, batch.ids.view_of()[start..end], plane(g, k), mut w, mut contours))
-        start = end
-        let height = begin_layer(mut result, s, k)
-        draw_walls(mut result, contours, s, height, mut w)?
+        let height = if k == 0 { s.first } else { s.step }
+        let last = out.list.len()
+        if last > 0 && job.again && out.list[last - 1].open == 0 && out.list[last - 1].height == height {
+            out.of.push(last - 1)
+            continue
+        }
+        let contours = Contours {}
+        let open = outline(data, batch.ids.view_of()[job.begin..job.end], plane(g, k), mut w, mut contours)
+        if last > 0 && open == out.list[last - 1].open && height == out.list[last - 1].height &&
+           same(contours, out.list[last - 1].contours) {
+            out.of.push(last - 1)
+            continue
+        }
+        let walls = Rendered { bytes: std.bytes.Bytes.with_capacity(4096) }
+        draw_walls(mut walls, contours, s, height, mut w)?
+        let shape = Shape { contours: move contours, open, walls: move walls, height }
+        if s.top + s.bottom > 0 {
+            shape.even = hatch(shape.contours, width, false)
+            shape.odd = hatch(shape.contours, width, true)
+        }
+        out.of.push(last)
+        out.list.push(move shape)
+    }
+    out
+}
+
+priv fn draw_shape(mut result: Rendered, shape: Shape, s: Settings, k: u64) {
+    count_open(mut result, shape.open)
+    let _ = begin_layer(mut result.bytes, s, k)
+    result.bytes.push_bytes(shape.walls.bytes.view_of())
+    result.loops += shape.walls.loops
+}
+
+// Without solid layers every batch is on its own, and the walls go straight
+// to the output.
+priv fn render(data: [u8], g: Grid, s: Settings, batch: Batch, mut w: Bench) -> Rendered fails { Invalid } {
+    let result = Rendered { bytes: std.bytes.Bytes.with_capacity(65536) }
+    let here = Contours {}
+    let below = Contours {}
+    let copy = std.bytes.Bytes.new()
+    let open: u64 = 0
+    let from: u64 = 0
+    let to: u64 = 0
+    let loops: u64 = 0
+    for j in 0..batch.jobs.len() {
+        let job = batch.jobs[j]
+        let k = batch.first + j
+        // The first layer may be higher than the rest.
+        let comparable = j > 0 && (k > 1 || s.first == s.step)
+        let again = comparable && job.again && open == 0
+        if !again {
+            std.mem.swap(mut here, mut below)
+            let last = open
+            open = outline(data, batch.ids.view_of()[job.begin..job.end], plane(g, k), mut w, mut here)
+            again = comparable && open == last && same(here, below)
+        }
+        count_open(mut result, open)
+        let height = begin_layer(mut result.bytes, s, k)
+        if again {
+            copy.clear()
+            copy.push_bytes(result.bytes.view_of()[from..to])
+            from = result.bytes.len()
+            result.bytes.push_bytes(copy.view_of())
+            result.loops += loops
+        } else {
+            from = result.bytes.len()
+            loops = result.loops
+            draw_walls(mut result, here, s, height, mut w)?
+            loops = result.loops - loops
+        }
+        to = result.bytes.len()
     }
     result
 }
 
 // With solid layers a layer depends on its neighbours, in other batches
-// too. First find all the outlines, then draw those whose neighbours are
-// known, and keep only the few that the next group will look back at.
-priv fn cut_batch(data: [u8], g: Grid, s: Settings, batch: Batch) -> Vec<Section> {
-    let out = Vec.with_capacity<Section>(batch.ends.len())
-    let w = Bench {}
-    let width = s.width.to_f64() / 1000.0
-    let start: u64 = 0
-    for j in 0..batch.ends.len() {
-        let end = batch.ends[j]
-        let contours = Contours {}
-        let open = outline(data, batch.ids.view_of()[start..end], plane(g, batch.first + j), mut w, mut contours)
-        start = end
-        let even = hatch(contours, width, false)
-        let odd = hatch(contours, width, true)
-        out.push(Section { contours: move contours, even: move even, odd: move odd, open })
-    }
-    out
+// too. First find all the shapes, then draw the layers whose neighbours
+// are known, and keep only what the next group will look back at.
+priv struct Stack {
+    shapes: Vec<Shape> = []
+    // Number of the first shape that is still here, and the shape of each layer.
+    base: u64 = 0
+    of: Vec<u64> = []
 }
 
-priv fn draw_filled(sections: [Section], base: u64, r: Run, layers: u64, s: Settings) -> Rendered fails { Invalid } {
+priv fn pile(mut stack: Stack, move group: Shapes) {
+    let skip: u64 = 0
+    let last = stack.shapes.len()
+    if last > 0 && !group.list.is_empty() {
+        let a = stack.shapes.view_of()[last - 1..last]
+        if a[0].height == group.list[0].height && a[0].open == group.list[0].open && same(a[0].contours, group.list[0].contours) {
+            skip = 1
+        }
+    }
+    let shift = stack.base + last - skip
+    for i in group.of { stack.of.push(i + shift) }
+    let n: u64 = 0
+    for shape in move group.list {
+        if n >= skip { stack.shapes.push(move shape) }
+        n += 1
+    }
+}
+
+priv fn draw_filled(stack: Stack, r: Run, layers: u64, s: Settings, mut w: Bench) -> Rendered fails { Invalid } {
     let result = Rendered { bytes: std.bytes.Bytes.with_capacity(65536) }
-    let w = Bench {}
     let width = s.width.to_f64() / 1000.0
     for k in r.begin..r.end {
-        let here = sections[k - base]
-        count_open(mut result, here.open)
-        let height = begin_layer(mut result, s, k)
-        draw_walls(mut result, here.contours, s, height, mut w)?
+        let own = stack.of[k]
+        let here = stack.shapes[own - stack.base]
+        draw_shape(mut result, here, s, k)
+        let from = if s.bottom < k { k - s.bottom } else { 0 }
+        let to = std.num.min(k + s.top, layers - 1)
+        // Shapes are numbered upwards, so equal ends mean equal layers.
+        if k >= s.bottom && k + s.top < layers && stack.of[from] == own && stack.of[to] == own { continue }
         w.room.points.clear()
         w.room.rings.clear()
         for i in 0..here.contours.rings.len() {
@@ -217,12 +444,71 @@ priv fn draw_filled(sections: [Section], base: u64, r: Run, layers: u64, s: Sett
         }
         let odd = k & 1 == 1
         let area = hatch(w.room, width, odd)
-        solid_fill(area, sections, base, k, layers, s, mut w.fills)
-        emit_strokes(mut result.bytes, "Internal solid infill", w.fills.solids, odd, s, height)?
-        emit_strokes(mut result.bytes, "Bottom surface", w.fills.bottoms, odd, s, height)?
-        emit_strokes(mut result.bytes, "Top surface", w.fills.tops, odd, s, height)?
+        solid_fill(area, stack, k, layers, s, mut w.fills)
+        emit_strokes(mut result.bytes, "Internal solid infill", w.fills.solids, odd, s, here.height)?
+        emit_strokes(mut result.bytes, "Bottom surface", w.fills.bottoms, odd, s, here.height)?
+        emit_strokes(mut result.bytes, "Top surface", w.fills.tops, odd, s, here.height)?
     }
     result
+}
+
+// Everything the workers borrow, and what they may be asked for.
+priv enum Step { Render, Cut, Fill }
+
+priv enum Part { Drawn { result: Rendered }, Found { shapes: Shapes } }
+
+priv struct Numbered { number: u64, part: Result<Part, Invalid> }
+
+// Do parts 0..n on all the threads and keep the order of the results.
+// Each thread has one bench for all its work: fresh buffers for every
+// block would cost more page faults than the slicing itself.
+priv fn share_out(step: Step, n: u64, data: [u8], mesh: Mesh, s: Settings, bins: [Bins], blocks: [Run], numbers: [u64], stack: Stack, runs: [Run])
+    -> Vec<Part> needs { std.tasks.Tasks } fails { Invalid } {
+    let turn = std.sync.Atomic.new(0u64)
+    let workers = std.num.min(std.tasks.Tasks.width(), n)
+    let groups = std.tasks.run_workers(workers, { _ =>
+        let w = Bench {}
+        let out: Vec<Numbered> = []
+        let i = turn.fetch_add(1, .Relaxed)
+        while i < n {
+            let part = try {
+                match step {
+                    .Render => Part.Drawn { result: render(data, mesh.grid, s, collect_layers(mesh, bins, blocks[numbers[i]], numbers[i]), mut w)? },
+                    .Cut => Part.Found { shapes: cut_batch(data, mesh.grid, s, collect_layers(mesh, bins, blocks[numbers[i]], numbers[i]), mut w)? },
+                    .Fill => Part.Drawn { result: draw_filled(stack, runs[i], mesh.load.len(), s, mut w)? },
+                }
+            }
+            out.push(Numbered { number: i, part: move part })
+            i = turn.fetch_add(1, .Relaxed)
+        }
+        out
+    })
+    let slots = Vec.with_capacity<Option<Part>>(n)
+    for _ in 0..n { slots.push(.None) }
+    for group in move groups {
+        for one in move group {
+            let Numbered { number, part } = move one
+            slots[number] = .Some(move part?)
+        }
+    }
+    let out = Vec.with_capacity<Part>(n)
+    for slot in move slots {
+        match move slot {
+            .Some(part) => out.push(move part),
+            .None => {},
+        }
+    }
+    out
+}
+
+priv fn write_parts(file: std.sys.AtomicFile, move parts: Vec<Part>, mut report: Report)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    for part in move parts {
+        match move part {
+            .Drawn { result } => write_batch(file, result, mut report)?,
+            .Found { .. } => {},
+        }
+    }
 }
 
 priv fn write_batch(file: std.sys.AtomicFile, batch: Rendered, mut report: Report)
@@ -235,64 +521,69 @@ priv fn write_batch(file: std.sys.AtomicFile, batch: Rendered, mut report: Repor
 
 priv fn generate(data: [u8], mesh: Mesh, s: Settings, file: std.sys.AtomicFile) -> Report
     needs { std.sys.Fs, std.tasks.Tasks } fails { Invalid, std.sys.IoError } {
-    let report = Report { layers: mesh.heads.len(), triangles: mesh.spans.len() }
+    let report = Report { layers: mesh.load.len(), triangles: mesh.triangles }
     let header = std.bytes.Bytes.new()
     emit_header(mut header, report.layers)
     file.write_all(header)?
-    let active: Vec<Active> = []
-    let batches: Vec<Batch> = []
-    let target = std.num.clamp((mesh.hits + 63) / 64, 2048, 16384)
-    let sections: Vec<Section> = []
-    let base: u64 = 0
+    let blocks = divide(mesh.load)
+    let block_of = Vec.with_capacity<u32>(report.layers)
+    for b in 0..blocks.len() {
+        for _ in blocks[b].begin..blocks[b].end { block_of.push(b.to_u32()) }
+    }
+    let numbers: Vec<u64> = []
+    for i in 0..mesh.runs.len() { numbers.push(i) }
+    let bins = std.tasks.par_map_dynamic(numbers, 1, { i =>
+        sort_run(mesh.ranges[i], mesh.runs[i].begin, block_of, blocks.len())
+    })
+    let solid = s.top + s.bottom > 0
+    let stack = Stack {}
     let done: u64 = 0
-    let k: u64 = 0
-    while k < report.layers {
-        // Bound queued work even for tall models. A single very dense
-        // plane is never split between workers. Several batches per worker
-        // even out layers whose walls need clipping.
-        batches.clear()
-        let hits: u64 = 0
-        while k < report.layers && batches.len() < 64 && hits < 262144 {
-            let batch = schedule(mesh, mut active, k, target)
-            k += batch.ends.len()
-            hits += batch.ids.len()
-            batches.push(move batch)
+    let b: u64 = 0
+    while b < blocks.len() {
+        // Usually all at once. The limit is for the memory of huge models.
+        numbers.clear()
+        let load: u64 = 0
+        while b < blocks.len() && load < 4194304 {
+            for k in blocks[b].begin..blocks[b].end { load += mesh.load[k] }
+            numbers.push(b)
+            b += 1
         }
-        if s.top + s.bottom > 0 {
-            let groups = std.tasks.par_map_dynamic(batches, 1, { batch => cut_batch(data, mesh.grid, s, batch) })
-            for group in move groups { sections.append_move(move group) }
-            let ready = if k == report.layers { k } else if k > s.top { std.num.max(k - s.top, done) } else { done }
-            let runs: Vec<Run> = []
-            while done < ready {
-                let end = std.num.min(done + 4, ready)
-                runs.push(Run { begin: done, end })
-                done = end
+        if !solid {
+            let parts = share_out(.Render, numbers.len(), data, mesh, s, bins, blocks, numbers, stack, [])?
+            write_parts(file, move parts, mut report)?
+            continue
+        }
+        let groups = share_out(.Cut, numbers.len(), data, mesh, s, bins, blocks, numbers, stack, [])?
+        for group in move groups {
+            match move group {
+                .Found { shapes } => pile(mut stack, move shapes),
+                .Drawn { .. } => {},
             }
-            let layers = report.layers
-            let parts = std.tasks.par_map_dynamic(runs, 1, { r => try draw_filled(sections, base, r, layers, s) })
-            for part in move parts {
-                let result = part?
-                write_batch(file, result, mut report)?
+        }
+        let k = stack.of.len()
+        let ready = if k == report.layers { k } else if k > s.top { std.num.max(k - s.top, done) } else { done }
+        let runs: Vec<Run> = []
+        let few = std.num.clamp((ready - done) / 128, 1, 4)
+        while done < ready {
+            let end = std.num.min(done + few, ready)
+            runs.push(Run { begin: done, end })
+            done = end
+        }
+        let parts = share_out(.Fill, runs.len(), data, mesh, s, bins, blocks, numbers, stack, runs)?
+        write_parts(file, move parts, mut report)?
+        // Drop the shapes that only finished layers have.
+        let past = if done > s.bottom { done - s.bottom } else { 0 }
+        if past < stack.of.len() && stack.of[past] > stack.base {
+            let base = stack.of[past]
+            let n = stack.base
+            let kept: Vec<Shape> = []
+            let old = std.mem.take(mut stack.shapes)
+            for shape in move old {
+                if n >= base { kept.push(move shape) }
+                n += 1
             }
-            let past = if done > s.bottom { done - s.bottom } else { 0 }
-            if past > base {
-                let kept: Vec<Section> = []
-                let n = base
-                for one in move sections {
-                    if n >= past { kept.push(move one) }
-                    n += 1
-                }
-                sections = move kept
-                base = past
-            }
-        } else if batches.len() == 1 {
-            write_batch(file, render(data, mesh.grid, s, batches[0])?, mut report)?
-        } else {
-            let parts = std.tasks.par_map_dynamic(batches, 1) { batch => try render(data, mesh.grid, s, batch) }
-            for part in move parts {
-                let result = part?
-                write_batch(file, result, mut report)?
-            }
+            stack.shapes = move kept
+            stack.base = base
         }
     }
     report

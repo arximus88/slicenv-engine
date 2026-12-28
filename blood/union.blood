@@ -150,40 +150,53 @@ priv fn around(e: Segment) -> Bounds {
     }
 }
 
-// Edges arrive chain by chain, so eight in a row have a small box.
-priv fn find_cuts(edges: [Segment]) -> Cuts {
+priv fn find_cuts(edges: [Segment], sieve: Sieve) -> Cuts {
     let n = edges.len()
     let boxes = Vec.with_capacity<Bounds>(n)
     for e in edges { boxes.push(around(e)) }
     let cuts = Cuts { state: Vec.filled(n, 0u8), boxes: move boxes }
-    let blocks = Vec.with_capacity<Block>(n / 8 + 1)
-    let start: u64 = 0
-    while start < n {
-        let end = std.num.min(start + 8, n)
-        let bounds = cuts.boxes[start]
-        for k in (start + 1)..end { bounds = extend(extend(bounds, cuts.boxes[k].lo), cuts.boxes[k].hi) }
-        blocks.push(Block { begin: start, end, bounds })
-        start = end
+    for pair in sieve.pairs {
+        meet(mut cuts, edges, std.num.min(pair.a, pair.b).to_u64(), std.num.max(pair.a, pair.b).to_u64())
     }
-    blocks.sort_unstable_by { a, b => a.bounds.lo.x.cmp(b.bounds.lo.x).then(a.begin.cmp(b.begin)) }
-    for l in 0..blocks.len() {
-        let left = blocks[l]
-        for r in l..blocks.len() {
-            let right = blocks[r]
-            if right.bounds.lo.x > left.bounds.hi.x { break }
-            if !overlaps(left.bounds, right.bounds) { continue }
-            for i in left.begin..left.end {
-                let box = cuts.boxes[i]
-                if l != r && !overlaps(box, right.bounds) { continue }
-                let from = if l == r { i + 1 } else { right.begin }
-                for j in from..right.end {
-                    if overlaps(box, cuts.boxes[j]) { meet(mut cuts, edges, std.num.min(i, j), std.num.max(i, j)) }
-                }
+    cuts.points = by_edge(cuts.points, n)
+    cuts
+}
+
+// Put the cuts in the order of the edges, then of the way along each. An
+// edge seldom has more than a few.
+priv fn by_edge(cuts: [Cut], n: u64) -> Vec<Cut> {
+    if cuts.is_empty() { return [] }
+    let ends = Vec.filled(n + 1, 0u64)
+    for c in cuts { ends[c.edge + 1] += 1 }
+    for i in 0..n { ends[i + 1] += ends[i] }
+    let out = Vec.filled(cuts.len(), cuts[0])
+    let at = ends.clone()
+    for c in cuts {
+        out[at[c.edge]] = c
+        at[c.edge] += 1
+    }
+    let few: Vec<Cut> = []
+    for i in 0..n {
+        let begin = ends[i]
+        let end = ends[i + 1]
+        if end - begin > 24 {
+            few.clear()
+            for k in begin..end { few.push(out[k]) }
+            few.sort_unstable_by { a, b => a.along.cmp(b.along) }
+            for k in begin..end { out[k] = few[k - begin] }
+            continue
+        }
+        for k in (begin + 1)..std.num.max(end, begin + 1) {
+            let c = out[k]
+            let j = k
+            while j > begin && out[j - 1].along > c.along {
+                out[j] = out[j - 1]
+                j -= 1
             }
+            out[j] = c
         }
     }
-    cuts.points.sort_unstable_by { a, b => a.edge.cmp(b.edge).then(a.along.cmp(b.along)) }
-    cuts
+    out
 }
 
 @inline
@@ -344,7 +357,11 @@ priv fn boundary(edges: [Segment], cuts: Cuts, nodes: [Node], rule: Fill, mut ke
 
 priv fn arrange(edges: [Segment], rule: Fill, mut g: Graph, mut path: Vec<Point>) -> Option<Contours> {
     if edges.is_empty() { return .None }
-    let cuts = find_cuts(edges)
+    g.sieve.boxes.clear()
+    for e in edges { g.sieve.boxes.push(flat(e.a, e.b)) }
+    g.crowded = !sift(mut g.sieve, g.limit)
+    if g.crowded { return .None }
+    let cuts = find_cuts(edges, g.sieve)
     let nodes: Vec<Node> = []
     let _ = grow(mut nodes, cuts.boxes, 0, edges.len())
     let kept: Vec<Segment> = []
@@ -371,7 +388,7 @@ priv fn arrange(edges: [Segment], rule: Fill, mut g: Graph, mut path: Vec<Point>
 priv fn unite(edges: [Segment], mut g: Graph, mut path: Vec<Point>, mut contours: Contours) {
     if !g.junction && !contact(contours) { return }
     let walked = Vec.with_capacity<Segment>(edges.len())
-    for id in g.order { walked.push(edges[id]) }
+    for id in g.order { walked.push(edges[id.to_u64()]) }
     if arrange(walked, .Nonzero, mut g, mut path) is .Some(merged) {
         contours = move merged
     }
