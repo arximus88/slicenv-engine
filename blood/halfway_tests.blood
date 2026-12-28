@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace slicenv
+
+priv fn square(at: f64, side: f64) -> Vec<Point> {
+    [Point { x: at, y: at }, Point { x: at + side, y: at }, Point { x: at + side, y: at + side }, Point { x: at, y: at + side }]
+}
+
+test "an offset in two steps keeps the holes" {
+    let c = Contours {}
+    add_ring(mut c, square(0.0, 10.0))
+    add_ring(mut c, square(4.0, 2.0))
+    classify(mut c)
+    let w = Bench {}
+    let found = halfway(c, 0, 0.25, 1, mut w)
+    match found {
+        .Clipped { curves } => {
+            assert curves.rings.len() == 2
+            assert (curves.rings[0].area2 - 162.0).abs() < 1.0e-6
+            assert (curves.rings[1].area2.abs() - 18.0).abs() < 1.0e-6
+            // A further step starts from this result.
+            assert curves.rings[1].hole && curves.rings[0].link == 1
+        },
+        _ => assert false,
+    }
+}

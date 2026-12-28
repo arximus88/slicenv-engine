@@ -31,7 +31,8 @@ test "a triangle cut from the STL is directed with the material on the left" {
     }
     bytes.push_u16_le(0)
     let mesh = provide { std.tasks.PoolTasks } { read_mesh(bytes, Settings { first: 1000, step: 1000 })? }
-    let ids: Vec<u32> = [mesh.heads[0]]
+    assert mesh.load.len() == 2 && mesh.load[0] == 1 && mesh.load[1] == 1
+    let ids: Vec<u32> = [0]
     let edges: Vec<Segment> = []
     section(bytes, ids, plane(mesh.grid, 0), mut edges)
     assert edges.len() == 1

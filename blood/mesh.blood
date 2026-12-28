@@ -57,18 +57,15 @@ priv fn elevation(z: f64) -> i64 {
     if (half * 0.0005).to_f32().to_f64() == z { half.to_i64() * 500 } else { nm(z) }
 }
 
-priv const END: u32 = 0xffff_ffff
-
-// One intrusive list per first intersected layer. The coordinates stay in
-// the original STL. No triangle sort, copied mesh or list per triangle/plane.
-@derive(Copy)
-priv struct Span { link: u32, stop: u32 }
-
+// The coordinates stay in the original STL. For every triangle there is only
+// the range of its layers, in runs of the file that one thread has read.
 priv struct Mesh {
     grid: Grid
-    heads: Vec<u32>
-    spans: Vec<Span>
-    hits: u64
+    triangles: u64
+    runs: Vec<Run>
+    ranges: Vec<Vec<Range>>
+    // How many triangles each layer cuts.
+    load: Vec<u64>
 }
 
 @derive(Copy)
@@ -110,7 +107,15 @@ priv fn height_range(data: [u8], r: Run) -> Heights {
 }
 
 @derive(Copy)
-priv struct Range { first: u32, stop: u32 }
+priv struct Range { first: u32, stop: u32, upright: bool }
+
+// A triangle with a vertical edge stands in a vertical plane, so its cut
+// moves only within the wall. While all the triangles are like that and
+// stay the same, so does the outline.
+@inline
+priv fn above(data: [u8], a: u64, b: u64) -> bool {
+    std.bytes.load_u64_le(data, a) == std.bytes.load_u64_le(data, b)
+}
 
 // [low, high): horizontal and entirely between-plane triangles have no section.
 priv fn layer_ranges(data: [u8], g: Grid, r: Run) -> Vec<Range> {
@@ -123,6 +128,7 @@ priv fn layer_ranges(data: [u8], g: Grid, r: Run) -> Vec<Range> {
         ranges.push(Range {
             first: before(g, elevation(a.min(b).min(c))).to_u32()
             stop: before(g, elevation(a.max(b).max(c))).to_u32()
+            upright: above(data, at - 8, at + 4) || above(data, at + 4, at + 16) || above(data, at + 16, at - 8)
         })
     }
     ranges
@@ -146,24 +152,23 @@ priv fn read_mesh(data: [u8], settings: Settings) -> Mesh needs { std.tasks.Task
     let g = grid(elevation(low), settings)
     let count = before(g, elevation(high))
     if count > 100000 { fail Invalid { reason: "over 100000 layers" } }
-    let heads = Vec.filled(count, END)
-    let spans = Vec.with_capacity<Span>(n)
-    let hits: u64 = 0
-    // Only the linking is sequential, to keep the order of the file.
-    let i: u32 = 0
-    for part in std.tasks.par_map_dynamic(runs, 1, { r => layer_ranges(data, g, r) }) {
-        for range in part {
-            if range.first < range.stop {
-                spans.push(Span { link: heads[range.first.to_u64()], stop: range.stop })
-                heads[range.first.to_u64()] = i
-                hits += (range.stop - range.first).to_u64()
-            } else {
-                spans.push(Span { link: END, stop: 0 })
-            }
-            i += 1
+    let ranges = std.tasks.par_map_dynamic(runs, 1, { r => layer_ranges(data, g, r) })
+    let load = Vec.filled(count + 1, 0u64)
+    // Differences first: they may wrap, the sums do not.
+    for part in ranges {
+        for r in part {
+            if r.first >= r.stop { continue }
+            load[r.first.to_u64()] = load[r.first.to_u64()].wrapping_add(1)
+            load[r.stop.to_u64()] = load[r.stop.to_u64()].wrapping_sub(1)
         }
     }
-    Mesh { grid: g, heads, spans, hits }
+    let sum: u64 = 0
+    for x in mut load {
+        sum = sum.wrapping_add(x)
+        x = sum
+    }
+    load.truncate(count)
+    Mesh { grid: g, triangles: n, runs: move runs, ranges: move ranges, load: move load }
 }
 
 @derive(Copy, Eq)

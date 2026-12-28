@@ -30,7 +30,10 @@ priv fn shift(p: [Point], d: f64, mut shifted: Vec<Point>, ccw: bool) -> (bool, 
             // the source corner. The backward loop is clipped at the
             // actual crossing, even when several edges have disappeared.
             shifted.push(Point { x: b.x - u.y * d, y: b.y + u.x * d })
-            shifted.push(b)
+            // Past a gentle corner go straight to the next line instead: both
+            // ways round enclose only what is nearer than d to this corner,
+            // but on a fine curve the detours would all cross each other.
+            if denom < 1.5 { shifted.push(b) }
             shifted.push(Point { x: b.x - v.y * d, y: b.y + v.x * d })
             reversed = true
         } else if bend * d < 0.0 && denom < 0.125 {
@@ -85,7 +88,7 @@ priv fn snap(p: [Point], reverse: bool, mut out: Vec<XY>) {
 priv struct Offset {
     curves: Contours = Contours {}
     shifted: Vec<Point> = []
-    blocks: Vec<Block> = []
+    sieve: Sieve = Sieve {}
 }
 
 priv fn prepare(src: Contours, first: u64, radius: f64, mut work: Offset) -> bool {
@@ -101,7 +104,7 @@ priv fn prepare(src: Contours, first: u64, radius: f64, mut work: Offset) -> boo
         let d = if reverse { -radius } else { radius }
         let (convex, reversed) = shift(p, d, mut work.shifted, ccw)
         if reverse { work.shifted.reverse() }
-        if reversed || (simple && !convex && crosses(work.shifted, mut work.blocks)) {
+        if reversed || (simple && !convex && crosses(work.shifted, mut work.sieve)) {
             simple = false
         }
         let begin = work.curves.points.len()
