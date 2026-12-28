@@ -7,8 +7,8 @@ priv struct Bounds { lo: Point, hi: Point }
 @inline
 priv fn extend(b: Bounds, p: Point) -> Bounds {
     Bounds {
-        lo: Point { x: b.lo.x.min(p.x), y: b.lo.y.min(p.y) }
-        hi: Point { x: b.hi.x.max(p.x), y: b.hi.y.max(p.y) }
+        lo: Point { x: least(b.lo.x, p.x), y: least(b.lo.y, p.y) }
+        hi: Point { x: most(b.hi.x, p.x), y: most(b.hi.y, p.y) }
     }
 }
 
@@ -23,8 +23,8 @@ priv fn next(i: u64, n: u64) -> u64 { if i + 1 == n { 0 } else { i + 1 } }
 // Segment intersection, also handling an overlap where the two sides of
 // a narrow protrusion have passed each other.
 priv fn crossing(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
-    if a.x.max(b.x) < c.x.min(d.x) || c.x.max(d.x) < a.x.min(b.x) ||
-       a.y.max(b.y) < c.y.min(d.y) || c.y.max(d.y) < a.y.min(b.y) { return .None }
+    if most(a.x, b.x) < least(c.x, d.x) || most(c.x, d.x) < least(a.x, b.x) ||
+       most(a.y, b.y) < least(c.y, d.y) || most(c.y, d.y) < least(a.y, b.y) { return .None }
     let u = sub(b, a)
     let v = sub(d, c)
     let w = sub(c, a)
@@ -49,7 +49,6 @@ priv fn crossing(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
 // to each other, so eight in a row make a block, and AVX2 compares a box
 // with eight others at once. The boxes are in f32, rounded outwards: a few
 // more pairs may come out, but none is lost.
-@derive(Copy)
 priv struct Eight { x0: simd<f32, 8>, y0: simd<f32, 8>, x1: simd<f32, 8>, y1: simd<f32, 8> }
 
 @derive(Copy)
@@ -72,10 +71,10 @@ priv fn outward(v: f64) -> f32 { (v.abs() * 1.3e-7 + 1.0e-8).to_f32() }
 
 @inline
 priv fn flat(a: Point, b: Point) -> Flat {
-    let x0 = a.x.min(b.x)
-    let y0 = a.y.min(b.y)
-    let x1 = a.x.max(b.x)
-    let y1 = a.y.max(b.y)
+    let x0 = least(a.x, b.x)
+    let y0 = least(a.y, b.y)
+    let x1 = most(a.x, b.x)
+    let y1 = most(a.y, b.y)
     Flat { x0: x0.to_f32() - outward(x0), y0: y0.to_f32() - outward(y0), x1: x1.to_f32() + outward(x1), y1: y1.to_f32() + outward(y1) }
 }
 
@@ -122,7 +121,7 @@ priv fn sift(mut s: Sieve, limit: u64) -> bool {
     while i < n {
         let all = s.boxes[i]
         for b in s.boxes.view_of()[i..std.num.min(i + 8, n)] {
-            all = Flat { x0: all.x0.min(b.x0), y0: all.y0.min(b.y0), x1: all.x1.max(b.x1), y1: all.y1.max(b.y1) }
+            all = Flat { x0: least32(all.x0, b.x0), y0: least32(all.y0, b.y0), x1: most32(all.x1, b.x1), y1: most32(all.y1, b.y1) }
         }
         around.push(all)
         // Bits of an f32 in an order that integers have.

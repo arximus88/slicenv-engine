@@ -44,8 +44,8 @@ priv fn hatch(c: Contours, width: f64, odd: bool) -> Hatch {
     let pts = Vec.with_capacity<Point>(c.points.len())
     for p in c.points {
         let q = turned(p, odd)
-        low = low.min(q.y)
-        high = high.max(q.y)
+        low = least(low, q.y)
+        high = most(high, q.y)
         pts.push(q)
     }
     out.first = line_from(low, width)
@@ -54,8 +54,8 @@ priv fn hatch(c: Contours, width: f64, odd: bool) -> Hatch {
     for ring in c.rings {
         let a = pts[ring.end - 1]
         for b in pts.view_of()[ring.begin..ring.end] {
-            let from = (line_from(a.y.min(b.y), width) - out.first).to_u64()
-            let to = (line_from(a.y.max(b.y), width) - out.first).to_u64()
+            let from = (line_from(least(a.y, b.y), width) - out.first).to_u64()
+            let to = (line_from(most(a.y, b.y), width) - out.first).to_u64()
             for i in from..to { out.starts[i] += 1 }
             a = b
         }
@@ -117,7 +117,7 @@ priv fn combine(a: [f64], b: [f64], without: bool, mut out: Vec<f64>) {
     let j: u64 = 0
     let on = false
     while i < a.len() {
-        let x = if j < b.len() { a[i].min(b[j]) } else { a[i] }
+        let x = if j < b.len() { least(a[i], b[j]) } else { a[i] }
         while i < a.len() && a[i] == x { i += 1 }
         while j < b.len() && b[j] == x { j += 1 }
         let now = i & 1 == 1 && (j & 1 == 1) != without

@@ -100,7 +100,7 @@ priv fn emit_path(mut buf: std.bytes.Bytes, p: [XY], closed: bool, width: u64, h
         buf.push_str("G1 X")
         xy(mut buf, b)
         buf.push_str(" E")
-        let value = e.round().to_u64()
+        let value = (e + 0.5).to_u64()
         if fine {
             extrusion(mut buf, value / 100)
             pair(mut buf, value % 100)

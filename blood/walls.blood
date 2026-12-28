@@ -24,7 +24,7 @@ priv fn shift(p: [Point], d: f64, mut shifted: Vec<Point>, ccw: bool) -> (bool, 
         let denom = 1.0 + dot(u, v)
         let bend = cross(u, v)
         if (bend > 0.0) != ccw { convex = false }
-        if denom <= 1.0e-12 || 2.0 * d * bend >= denom * lu.min(lv) {
+        if denom <= 1.0e-12 || 2.0 * d * bend >= denom * least(lu, lv) {
             // The intersection may lie beyond the end of a short edge.
             // Preserve both shifted lines up to their feet and connect via
             // the source corner. The backward loop is clipped at the
