@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Slicenv's experimental Blood preview. Protocol 1, for viewing only.
+// Slicenv's engine in Blood: `preview` is for viewing only, `slice` for a
+// printer, though no printer has tried it yet. Protocol 1.
 namespace slicenv
 
 priv const VERSION: str = "slicenv-engine 0.3.1 protocol 1"
-priv const USAGE: str = "usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N] [--inner-width UM] [--infill PERCENT] [--top N] [--bottom N]\n       slicenv-engine --version"
+priv const USAGE: str = "usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N] [--inner-width UM] [--infill PERCENT] [--top N] [--bottom N]\n       slicenv-engine slice MODEL.stl OUT.gcode --settings FILE\n       slicenv-engine --version"
 
 @derive(Copy, std.Json)
 priv struct Report {
@@ -56,18 +57,23 @@ priv fn options(args: [str]) -> Settings fails { Invalid } {
     s
 }
 
+// The model must not be written over, nor what is no file.
+priv fn keep_apart(input: str, output: str) needs { std.sys.Fs } fails { Invalid, std.sys.IoError } {
+    if (try std.sys.Fs.stat(output)) is .Ok(dst) {
+        let src = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(input))?
+        if !(dst.kind is .File) || (src.dev == dst.dev && src.inode == dst.inode && src.inode_hi == dst.inode_hi) {
+            fail Invalid { reason: "choose a different regular file for the G-code" }
+        }
+    }
+}
+
 priv fn preview(input: str, output: str, s: Settings) -> Report
     needs { std.sys.Fs, std.tasks.Tasks } fails { Invalid, std.sys.IoError, std.os.Errno } {
     let source = std.path.OsPath.from_str(input)
     let data = std.sys.Fs.mmap_ro_os(source)?
     defer std.ReadMap.close(move data)?
     let mesh = read_mesh(data.view_of(), s)?
-    if (try std.sys.Fs.stat(output)) is .Ok(dst) {
-        let src = std.sys.Fs.stat_follow_os(source)?
-        if !(dst.kind is .File) || (src.dev == dst.dev && src.inode == dst.inode && src.inode_hi == dst.inode_hi) {
-            fail Invalid { reason: "choose a different regular file for the G-code" }
-        }
-    }
+    keep_apart(input, output)?
     let file = std.sys.AtomicFile.create(output, 0o644)?
     let report = try {
         generate(data.view_of(), mesh, s, file)?
@@ -84,6 +90,21 @@ priv fn preview(input: str, output: str, s: Settings) -> Report
 priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { std.sys.IoError } {
     if args.len() == 1 && args[0] == "--version" {
         std.sys.Stdio.write_out("$VERSION\n")?
+        return 0
+    }
+    if args.len() == 5 && args[0] == "slice" && args[3] == "--settings" {
+        let report = try { slice(args[1], args[2], args[4])? } catch {
+            Invalid { reason } => {
+                std.sys.Stdio.eprintln(reason)
+                return 1
+            },
+            std.os.Errno { .. } => {
+                std.sys.Stdio.eprintln("cannot close the STL")
+                return 1
+            },
+            _ => ?,
+        }
+        std.sys.Stdio.write_out(report)?
         return 0
     }
     let s = try { options(args)? } catch {

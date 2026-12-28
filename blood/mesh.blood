@@ -14,6 +14,8 @@ priv struct Settings {
     bottom: u64 = 0
     // Percent of the lines that sparse places get.
     infill: u64 = 0
+    // Only the outlines of the layers are wanted.
+    bare: bool = false
 }
 
 priv struct Invalid { reason: str }
@@ -218,7 +220,7 @@ priv fn cut(data: [u8], a: u64, b: u64, c: u64, az: i64, bz: i64, cz: i64, z: i6
     }
 }
 
-@derive(Copy)
+@derive(Copy, Eq)
 priv struct Segment { a: Point, b: Point }
 
 priv fn section(data: [u8], ids: [u32], z: i64, mut edges: Vec<Segment>) {

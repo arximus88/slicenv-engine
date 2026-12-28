@@ -37,23 +37,34 @@ priv fn line_from(y: f64, width: f64) -> i64 { (y / width - 0.5).ceil().to_i64()
 priv fn line_at(i: i64, width: f64) -> f64 { (i.to_f64() + 0.5) * width }
 
 priv fn hatch(c: Contours, width: f64, odd: bool) -> Hatch {
+    let pts = Vec.with_capacity<Point>(c.points.len())
+    for p in c.points { pts.push(turned(p, odd)) }
+    crossings(c, pts, width)
+}
+
+// The same in any direction.
+priv fn scan(c: Contours, width: f64, cos: f64, sin: f64) -> Hatch {
+    let pts = Vec.with_capacity<Point>(c.points.len())
+    for p in c.points { pts.push(Point { x: p.x * cos + p.y * sin, y: p.y * cos - p.x * sin }) }
+    crossings(c, pts, width)
+}
+
+// `pts` are the points of `c`, turned so that the lines are level.
+priv fn crossings(c: Contours, pts: [Point], width: f64) -> Hatch {
     let out = Hatch {}
     if c.rings.is_empty() { return out }
     let low = std.f64.INFINITY
     let high = -std.f64.INFINITY
-    let pts = Vec.with_capacity<Point>(c.points.len())
-    for p in c.points {
-        let q = turned(p, odd)
+    for q in pts {
         low = least(low, q.y)
         high = most(high, q.y)
-        pts.push(q)
     }
     out.first = line_from(low, width)
     let lines = (line_from(high, width) - out.first).to_u64()
     out.starts = Vec.filled(lines + 1, 0u64)
     for ring in c.rings {
         let a = pts[ring.end - 1]
-        for b in pts.view_of()[ring.begin..ring.end] {
+        for b in pts[ring.begin..ring.end] {
             let from = (line_from(least(a.y, b.y), width) - out.first).to_u64()
             let to = (line_from(most(a.y, b.y), width) - out.first).to_u64()
             for i in from..to { out.starts[i] += 1 }
@@ -68,7 +79,7 @@ priv fn hatch(c: Contours, width: f64, odd: bool) -> Hatch {
     out.at = Vec.filled(sum, 0.0f64)
     for ring in c.rings {
         let a = pts[ring.end - 1]
-        for b in pts.view_of()[ring.begin..ring.end] {
+        for b in pts[ring.begin..ring.end] {
             let lo = if a.y < b.y { a } else { b }
             let hi = if a.y < b.y { b } else { a }
             let from = line_from(lo.y, width)

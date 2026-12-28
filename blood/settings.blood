@@ -1,0 +1,174 @@
+// SPDX-License-Identifier: Apache-2.0
+// Settings as OrcaSlicer writes them into its G-code: `; name = value`,
+// where text has `\n` for a new line.
+namespace slicenv
+
+priv struct Config { all: Map<str, str> }
+
+priv fn read_config(text: str) -> Config {
+    let all = Map.new<str, str>()
+    for line in text.lines() {
+        let s = if line.starts_with("; ") { line[2..line.len()].clone() } else { line.clone() }
+        let at = s.find("=") ?? NONE
+        if at == NONE { continue }
+        // The last one counts, so that a line at the end can change a setting.
+        all.insert(s[0..at].trim().clone(), s[(at + 1)..s.len()].trim().clone())
+    }
+    Config { all: move all }
+}
+
+// Without the quotes round it.
+priv fn bare(s: str) -> str {
+    let from: u64 = 0
+    let to = s.len()
+    while from < to && s.byte(from) == '"' { from += 1 }
+    while to > from && s.byte(to - 1) == '"' { to -= 1 }
+    s[from..to].clone()
+}
+
+priv fn first_of(s: str) -> str {
+    let at = s.find(",") ?? s.len()
+    bare(s[0..at].trim())
+}
+
+// What the filament says about retraction goes before what the printer says.
+priv fn setting(c: Config, name: str) -> Option<str> {
+    if c.all.lookup("filament_$name") is .Some(v) {
+        let own = first_of(v)
+        if !own.is_empty() && own != "nil" { return .Some(v.clone()) }
+    }
+    c.all.lookup(name)
+}
+
+// The value for the first extruder, or an empty string.
+priv fn first_value(c: Config, name: str) -> str {
+    match setting(c, name) {
+        .Some(v) => first_of(v),
+        .None => "",
+    }
+}
+
+// A number, or a percentage of `full`.
+priv fn part_of(c: Config, name: str, full: f64) -> f64 fails { Invalid } {
+    let text = first_value(c, name)
+    let percent = text.ends_with("%")
+    let digits = if percent { text[0..(text.len() - 1)].trim().clone() } else { text.clone() }
+    let v = std.num.parse_f64(digits) ?? std.f64.INFINITY
+    if !(v.abs() < 1.0e6) {
+        if setting(c, name) is .None { fail Invalid { reason: "the settings have no $name" } }
+        fail Invalid { reason: "$name = $text is not a number" }
+    }
+    if percent { v * full / 100.0 } else { v }
+}
+
+priv fn within(c: Config, name: str, low: f64, high: f64) -> f64 fails { Invalid } {
+    let v = part_of(c, name, 100.0)?
+    if !(v >= low && v <= high) {
+        let text = first_value(c, name)
+        fail Invalid { reason: "$name = $text is not in $low..$high" }
+    }
+    v
+}
+
+// Like `within`, for what older profiles do not have.
+priv fn within_or(c: Config, name: str, low: f64, high: f64, other: f64) -> f64 fails { Invalid } {
+    if first_value(c, name).is_empty() { other } else { within(c, name, low, high)? }
+}
+
+priv fn is_on(c: Config, name: str) -> bool {
+    let v = first_value(c, name)
+    v == "1" || v == "true"
+}
+
+// Whether the settings have another value than those in `plain`, which are
+// divided by `|`.
+priv fn asks(c: Config, name: str, plain: str) -> bool {
+    let v = first_value(c, name)
+    if v.is_empty() { return false }
+    let n = std.num.parse_f64(v.replace("%", "")) ?? std.f64.INFINITY
+    for s in plain.split("|") {
+        if s == v { return false }
+        let m = std.num.parse_f64(s.replace("%", "")) ?? -std.f64.INFINITY
+        if m == n && s.ends_with("%") == v.ends_with("%") { return false }
+    }
+    true
+}
+
+priv fn setting_text(c: Config, name: str) -> str {
+    let raw = c.all.lookup(name) ?? ""
+    let from: u64 = 0
+    let to = raw.len()
+    if to >= 2 && raw.starts_with("\"") && raw.ends_with("\"") {
+        from = 1
+        to -= 1
+    }
+    let out = std.bytes.Bytes.with_capacity(raw.len())
+    let i = from
+    while i < to {
+        let x = raw.byte(i)
+        i += 1
+        if x == '\\' && i < to {
+            let y = raw.byte(i)
+            i += 1
+            if y == 'n' { out.push_byte('\n') }
+            else if y == 't' { out.push_byte('\t') }
+            else if y != 'r' { out.push_byte(y) }
+        } else if x != '\\' { out.push_byte(x) }
+    }
+    as_text(out)
+}
+
+// One value of a list as a placeholder has it. A list that is too short
+// goes on with its first value.
+priv fn setting_value(c: Config, name: str, index: Option<u64>) -> Option<Value> {
+    let .Some(all) = setting(c, name) else { return .None }
+    if all.starts_with("\"") {
+        // Text, even if there are only digits in it.
+        return .Some(Value.Text(pick(bare(all).split("\";\""), index)))
+    }
+    let parts = all.split(",")
+    let listed = index.is_some()
+    if !listed {
+        listed = true
+        for p in parts { if !is_number(p.trim()) { listed = false } }
+    }
+    let one = if listed { pick(parts, index).trim().clone() } else { all.clone() }
+    // OrcaSlicer divides these as whole numbers, and all others not.
+    if name.contains("temperature") || name.ends_with("_layers") || name.contains("filament_flush_temp") {
+        let number: Option<i64> = try std.num.parse_i64(one)
+        if number is .Some(i) { return .Some(Value.Int(i)) }
+    }
+    if !is_number(one) { return .Some(Value.Text(one)) }
+    let v = std.num.parse_f64(one.replace("%", "")) ?? 0.0
+    .Some(Value.Num(v))
+}
+
+priv fn pick(list: Vec<str>, index: Option<u64>) -> str {
+    let i = index ?? 0
+    if i < list.len() { list[i].clone() } else if list.is_empty() { "" } else { list[0].clone() }
+}
+
+priv fn is_number(s: str) -> bool {
+    let n = s.len()
+    if n > 0 && s.byte(n - 1) == '%' { n -= 1 }
+    let v = std.num.parse_f64(s[0..n]) ?? std.f64.INFINITY
+    v.abs() < 1.0e12
+}
+
+// The box round a list of points such as `0x0,256x0,256x256,0x256`, in micrometres.
+priv fn area_of(c: Config, name: str) -> Option<[i64; 4]> fails { Invalid } {
+    let text = bare(setting(c, name) ?? "")
+    if text.is_empty() { return .None }
+    let far = 1000000000000
+    let box: [i64; 4] = [far, far, -far, -far]
+    for point in text.split(",") {
+        let p = point.trim().split("x")
+        let x = if p.len() == 2 { std.num.parse_f64(p[0]) ?? 1.0e9 } else { 1.0e9 }
+        let y = if p.len() == 2 { std.num.parse_f64(p[1]) ?? 1.0e9 } else { 1.0e9 }
+        if !(x.abs() < 1.0e6 && y.abs() < 1.0e6) { fail Invalid { reason: "$name is not a list of points" } }
+        let a = whole(x * 1000.0)
+        let b = whole(y * 1000.0)
+        box = [std.num.min(box[0], a), std.num.min(box[1], b), std.num.max(box[2], a), std.num.max(box[3], b)]
+    }
+    .Some(box)
+}

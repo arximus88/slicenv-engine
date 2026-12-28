@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: Apache-2.0
+// How long a printer takes for its G-code. Every move speeds up and slows
+// down evenly, and at a corner no axis changes its speed by more than its
+// jerk. The engine knows its own moves as numbers; only the commands of the
+// printer's own profile have to be read from text.
+namespace slicenv
+
+// Of the axes X, Y, Z and E, in mm/s and mm/s².
+@derive(Copy)
+priv struct Limits {
+    speed: [f64; 4]
+    push: [f64; 4]
+    jerk: [f64; 4]
+    // The most that M204 can ask for: with plastic, without it, and for the
+    // filament alone. 0 is no limit.
+    most: [f64; 3]
+}
+
+@derive(Copy)
+priv struct Motion {
+    length: f64
+    // The speed that it may get to.
+    speed: f64
+    push: f64
+    // The most speed at its start and at its end.
+    from: f64
+    to: f64 = 0.0
+    // Which line of the text or which step it belongs to.
+    owner: u64
+}
+
+priv struct Clock {
+    limits: Limits
+    moves: Vec<Motion> = []
+    // The direction at the end of the last move, for each millimetre.
+    last: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    push: [f64; 3]
+    at: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    relative: bool = false
+    relative_e: bool = false
+    speed: f64 = 0.0
+}
+
+priv fn new_clock(limits: Limits) -> Clock { Clock { limits, push: limits.most } }
+
+priv fn set_push(mut c: Clock, i: u64, v: f64) {
+    c.push[i] = if c.limits.most[i] > 0.0 { least(v, c.limits.most[i]) } else { v }
+}
+
+// A move whose direction at the start is `d` and at the end `e`, both as
+// long as the whole move. `radius` is 0 if it is straight.
+priv fn move_by(mut c: Clock, d: [f64; 4], e: [f64; 4], radius: f64, speed: f64, owner: u64) {
+    let across = (d[0] * d[0] + d[1] * d[1]).sqrt()
+    let space = (across * across + d[2] * d[2]).sqrt()
+    let length = if space > 0.0 { space } else { d[3].abs() }
+    if length <= 0.0 || speed <= 0.0 { return }
+    let force = c.push[if space == 0.0 { 2 } else if d[3] > 0.0 { 0 } else { 1 }]
+    if force <= 0.0 { force = 1000.0 }
+    let top = speed
+    let from = std.f64.INFINITY
+    for a in 0..4u64 {
+        // Somewhere on an arc all of the speed is along one axis.
+        let part = if a < 2 && radius > 0.0 { across / length } else { d[a].abs() / length }
+        if part > 0.0 {
+            if c.limits.speed[a] > 0.0 { top = least(top, c.limits.speed[a] / part) }
+            if c.limits.push[a] > 0.0 { force = least(force, c.limits.push[a] / part) }
+        }
+        let change = (d[a] / length - c.last[a]).abs()
+        if change > 1.0e-9 { from = least(from, c.limits.jerk[a] / change) }
+        c.last[a] = e[a] / length
+    }
+    // To turn takes acceleration as well.
+    if radius > 0.0 { top = least(top, (force * radius).sqrt()) }
+    from = least(from, top)
+    if !c.moves.is_empty() { from = least(from, c.moves[c.moves.len() - 1].speed) }
+    c.moves.push(Motion { length, speed: top, push: force, from, owner })
+}
+
+// Adds the seconds of the moves so far to their owners. After them the
+// nozzle stands still.
+priv fn stand_still(mut c: Clock, mut spent: Vec<f64>) {
+    let n = c.moves.len()
+    // Each one must be able to slow down in time for the next, and to get
+    // from one speed to the other.
+    let after = 0.0
+    for i in 0..n {
+        let m = c.moves[n - 1 - i]
+        m.to = after
+        m.from = least(m.from, (after * after + 2.0 * m.push * m.length).sqrt())
+        after = m.from
+        c.moves[n - 1 - i] = m
+    }
+    let now = after
+    for m in c.moves {
+        let from = now
+        let to = least(m.to, (from * from + 2.0 * m.push * m.length).sqrt())
+        // The highest speed, if half of the way was for speeding up and
+        // half for slowing down.
+        let top = most(most(least(((from * from + to * to) / 2.0 + m.push * m.length).sqrt(), m.speed), from), to)
+        let ramps = (2.0 * top * top - from * from - to * to) / (2.0 * m.push)
+        spent[m.owner] += (2.0 * top - from - to) / m.push + most(m.length - ramps, 0.0) / most(top, 1.0e-6)
+        now = to
+    }
+    c.moves.clear()
+    c.last = [0.0, 0.0, 0.0, 0.0]
+}
+
+// Follows commands of the printer's own. Their seconds go to `owner`.
+priv fn follow_text(mut c: Clock, text: str, owner: u64, mut spent: Vec<f64>) {
+    for whole_line in text.lines() { follow_line(mut c, whole_line, owner, mut spent) }
+}
+
+priv fn follow_line(mut c: Clock, line: str, owner: u64, mut spent: Vec<f64>) {
+    let command = line[0..(line.find(";") ?? line.len())].clone()
+    let parts = command.split(" ")
+    let code = ""
+    // X, Y, Z, E, F, I, J, S, P, R and T.
+    let names = "XYZEFIJSPRT"
+    let words: [f64; 11] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    let has: [bool; 11] = [false, false, false, false, false, false, false, false, false, false, false]
+    for raw in parts {
+        let w = raw.trim()
+        if w.is_empty() { continue }
+        if code.is_empty() { code = w.clone(); continue }
+        for i in 0..11u64 {
+            if w.byte(0) != names.byte(i) { continue }
+            let v = if w.len() == 1 { 0.0 } else { std.num.parse_f64(w[1..w.len()]) ?? 1.0e9 }
+            if v.abs() < 1.0e9 {
+                words[i] = v
+                has[i] = true
+            }
+        }
+    }
+    match code {
+        "G90" => { c.relative = false; c.relative_e = false },
+        "G91" => { c.relative = true; c.relative_e = true },
+        "M82" => c.relative_e = false,
+        "M83" => c.relative_e = true,
+        "G92" => for a in 0..4u64 { if has[a] { c.at[a] = words[a] } },
+        "G28" => {
+            let all = !has[0] && !has[1] && !has[2]
+            for a in 0..3u64 { if all || has[a] { c.at[a] = 0.0 } }
+            stand_still(mut c, mut spent)
+        },
+        "G4" | "M400" => {
+            stand_still(mut c, mut spent)
+            spent[owner] += most(words[7] + words[8] / 1000.0, 0.0)
+        },
+        "M204" => {
+            if has[7] { set_push(mut c, 0, words[7]); set_push(mut c, 1, words[7]) }
+            if has[8] { set_push(mut c, 0, words[8]) }
+            if has[10] { set_push(mut c, 1, words[10]) }
+            if has[9] { set_push(mut c, 2, words[9]) }
+        },
+        "G0" | "G1" | "G2" | "G3" => {
+            if has[4] { c.speed = words[4] / 60.0 }
+            let d: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+            for a in 0..4u64 {
+                if !has[a] { continue }
+                d[a] = if (if a == 3 { c.relative_e } else { c.relative }) { words[a] } else { words[a] - c.at[a] }
+                c.at[a] += d[a]
+            }
+            let i = words[5]
+            let j = words[6]
+            let radius = (i * i + j * j).sqrt()
+            if code == "G0" || code == "G1" || radius <= 0.0 { move_by(mut c, d, d, 0.0, c.speed, owner); return }
+            // An arc is longer than the straight way, and starts and ends
+            // in other directions.
+            let x = d[0] - i
+            let y = d[1] - j
+            let angle = std.f64.atan2(-i * y + j * x, -i * x - j * y)
+            let sign = if code == "G3" { 1.0 } else { -1.0 }
+            if angle * sign <= 1.0e-9 { angle += sign * 2.0 * std.f64.PI }
+            let across = radius * angle.abs()
+            let r = most((x * x + y * y).sqrt(), 1.0e-9)
+            let e = d
+            d[0] = j * sign / radius * across
+            d[1] = -i * sign / radius * across
+            e[0] = -y * sign / r * across
+            e[1] = x * sign / r * across
+            move_by(mut c, d, e, radius, c.speed, owner)
+        },
+        _ => {},
+    }
+}
+
+// Seconds as OrcaSlicer writes them: `1h 2m 3s`.
+priv fn duration(seconds: f64) -> str {
+    let s = whole(seconds).to_u64()
+    let out = std.bytes.Bytes.new()
+    if s >= 86400 { out.push_u64(s / 86400); out.push_str("d ") }
+    if s >= 3600 { out.push_u64(s / 3600 % 24); out.push_str("h ") }
+    if s >= 60 { out.push_u64(s / 60 % 60); out.push_str("m ") }
+    out.push_u64(s % 60)
+    out.push_str("s")
+    as_text(out)
+}
