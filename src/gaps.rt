@@ -1,0 +1,415 @@
+// Copyright 2026 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! Lines along the middle of places that are narrower than a line.
+//!
+//! The outline gets points close together, and they are joined into triangles, none of which has another
+//! point inside its circle. Such triangles go across a narrow place from side to side, so the middles of
+//! their sides are in the middle of it. A triangle with one side on the outline is as high as the place is
+//! wide there.
+
+use crate::contours::{self, Part, Point};
+use crate::infill::Path;
+
+/// A line with the width of each of its pieces, in micrometres.
+pub type Strip = (Path, Vec<f64>);
+
+const NONE: usize = usize::MAX;
+
+struct Triangle {
+    /// Counterclockwise. Side `i` is across from corner `i`.
+    at: [usize; 3],
+    beside: [usize; 3],
+    alive: bool,
+}
+
+struct Net {
+    points: Vec<Point>,
+    all: Vec<Triangle>,
+    last: usize,
+}
+
+fn turn(a: Point, b: Point, c: Point) -> i128 {
+    (b.0 - a.0) as i128 * (c.1 - a.1) as i128 - (b.1 - a.1) as i128 * (c.0 - a.0) as i128
+}
+
+/// Whether `p` is inside the circle through the corners of a triangle.
+fn rounds(a: Point, b: Point, c: Point, p: Point) -> bool {
+    let row = |q: Point| {
+        let (x, y) = ((q.0 - p.0) as i128, (q.1 - p.1) as i128);
+        (x, y, x * x + y * y)
+    };
+    let (a, b, c) = (row(a), row(b), row(c));
+    a.2 * (b.0 * c.1 - b.1 * c.0) - b.2 * (a.0 * c.1 - a.1 * c.0) + c.2 * (a.0 * b.1 - a.1 * b.0) > 0
+}
+
+impl Net {
+    /// One triangle round everything in the box. Its corners are the points 0, 1 and 2.
+    fn new(low: Point, high: Point) -> Net {
+        let d = (high.0 - low.0).max(high.1 - low.1) + 1000;
+        let points = vec![(low.0 - 4 * d, low.1 - 3 * d), (high.0 + 5 * d, low.1 - 3 * d), (low.0, high.1 + 6 * d)];
+        Net { points, all: vec![Triangle { at: [0, 1, 2], beside: [NONE; 3], alive: true }], last: 0 }
+    }
+
+    /// Adds a point. None if there is one already.
+    fn add(&mut self, p: Point) -> Option<usize> {
+        // Walk towards it.
+        let mut t = self.last;
+        let mut from = NONE;
+        let mut left = 4 * self.all.len() + 10;
+        loop {
+            let c = self.all[t].at;
+            let mut next = NONE;
+            for i in 0..3 {
+                let (a, b) = (self.points[c[(i + 1) % 3]], self.points[c[(i + 2) % 3]]);
+                let other = self.all[t].beside[i];
+                if other != from && other != NONE && turn(a, b, p) < 0 {
+                    next = other;
+                    break;
+                }
+            }
+            if next == NONE {
+                break;
+            }
+            from = t;
+            t = next;
+            left -= 1;
+            if left == 0 {
+                return None;
+            }
+        }
+        for &c in &self.all[t].at {
+            if self.points[c] == p {
+                return None;
+            }
+        }
+        let new = self.points.len();
+        self.points.push(p);
+        // All triangles with the point in their circle go, and it is joined to the edge of the hole.
+        self.all[t].alive = false;
+        let mut hole = vec![t];
+        let mut rim: Vec<(usize, usize, usize)> = Vec::new();
+        let mut at = 0;
+        while at < hole.len() {
+            let h = hole[at];
+            at += 1;
+            for i in 0..3 {
+                let other = self.all[h].beside[i];
+                let (a, b) = (self.all[h].at[(i + 1) % 3], self.all[h].at[(i + 2) % 3]);
+                if other != NONE {
+                    if !self.all[other].alive {
+                        // It is in the hole as well.
+                        if hole.contains(&other) {
+                            continue;
+                        }
+                    } else {
+                        let c = self.all[other].at;
+                        if rounds(self.points[c[0]], self.points[c[1]], self.points[c[2]], p) {
+                            self.all[other].alive = false;
+                            hole.push(other);
+                            continue;
+                        }
+                    }
+                }
+                rim.push((a, b, other));
+            }
+        }
+        // The triangle that starts at corner `a` of the rim ends where the next one starts.
+        let first = self.all.len();
+        for i in 0..rim.len() {
+            let (a, b, other) = rim[i];
+            let (mut after, mut before) = (NONE, NONE);
+            for j in 0..rim.len() {
+                if rim[j].0 == b {
+                    after = first + j;
+                }
+                if rim[j].1 == a {
+                    before = first + j;
+                }
+            }
+            if after == NONE || before == NONE {
+                return None;
+            }
+            self.all.push(Triangle { at: [new, a, b], beside: [other, after, before], alive: true });
+            if other != NONE {
+                for k in 0..3 {
+                    let c = self.all[other].at[k];
+                    if c != a && c != b {
+                        self.all[other].beside[k] = first + i;
+                    }
+                }
+            }
+        }
+        self.last = first;
+        Some(new)
+    }
+}
+
+fn far(a: Point, b: Point) -> f64 {
+    let (x, y) = ((a.0 - b.0) as f64, (a.1 - b.1) as f64);
+    (x * x + y * y).sqrt()
+}
+
+fn half(a: Point, b: Point) -> Point {
+    ((a.0 + b.0).div_euclid(2), (a.1 + b.1).div_euclid(2))
+}
+
+/// The lines along the middle of a narrow `part`. Pieces under `least` long are left out, and
+/// none is narrower than `narrow`. If the triangles do not come out right, there are none.
+pub fn middle(part: &Part, least: f64, narrow: f64) -> Vec<Strip> {
+    let mut round = 0.0;
+    let (mut low, mut high) = ((i64::MAX, i64::MAX), (i64::MIN, i64::MIN));
+    for ring in part {
+        for i in 0..ring.len() {
+            let p = ring[i];
+            round += far(p, ring[if i + 1 == ring.len() { 0 } else { i + 1 }]);
+            low = (low.0.min(p.0), low.1.min(p.1));
+            high = (high.0.max(p.0), high.1.max(p.1));
+        }
+    }
+    if round < 2.0 * least || round > 1.0e8 {
+        return Vec::new();
+    }
+    let wide = 2.0 * contours::area(part) / round;
+    let step = (0.7 * wide).max(60.0).min(250.0);
+    let mut net = Net::new(low, high);
+    // The point after each one on the outline.
+    let mut next: Vec<usize> = vec![NONE; 3];
+    for ring in part {
+        let first = net.points.len();
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }]);
+            let count = (far(a, b) / step).ceil().max(1.0) as usize;
+            for k in 0..count {
+                let t = k as f64 / count as f64;
+                let p = (a.0 + ((b.0 - a.0) as f64 * t).round() as i64, a.1 + ((b.1 - a.1) as f64 * t).round() as i64);
+                match net.add(p) {
+                    Some(n) => next.push(n + 1),
+                    None => return Vec::new(),
+                }
+            }
+        }
+        let end = next.len() - 1;
+        next[end] = first;
+    }
+    // Every piece of the outline has to be a side of a triangle. One that is not gets a point in the middle.
+    let mut sides: Vec<(usize, usize, usize)> = Vec::new();
+    for tries in 0..9 {
+        sides.clear();
+        for (t, tri) in net.all.iter().enumerate() {
+            if tri.alive {
+                for i in 0..3 {
+                    sides.push((tri.at[(i + 1) % 3], tri.at[(i + 2) % 3], t));
+                }
+            }
+        }
+        sides.sort_unstable();
+        let mut whole = true;
+        for a in 3..next.len() {
+            let b = next[a];
+            if find(&sides, a, b) == NONE {
+                whole = false;
+                if tries == 8 || far(net.points[a], net.points[b]) < 4.0 {
+                    return Vec::new();
+                }
+                match net.add(half(net.points[a], net.points[b])) {
+                    Some(n) => {
+                        next.push(b);
+                        next[a] = n;
+                    }
+                    None => return Vec::new(),
+                }
+            }
+        }
+        if whole {
+            break;
+        }
+    }
+    // The outline goes round the place counterclockwise, so what is left of it is inside.
+    let n = net.all.len();
+    let mut inside = vec![false; n];
+    let mut queue: Vec<usize> = Vec::new();
+    for a in 3..next.len() {
+        let t = find(&sides, a, next[a]);
+        if t != NONE && !inside[t] {
+            inside[t] = true;
+            queue.push(t);
+        }
+    }
+    let edge = |a: usize, b: usize| a > 2 && next[a] == b || b > 2 && next[b] == a;
+    // The triangles that can be reached through each side.
+    let mut ways: Vec<[usize; 3]> = vec![[NONE; 3]; n];
+    while let Some(t) = queue.pop() {
+        for i in 0..3 {
+            let (a, b) = (net.all[t].at[(i + 1) % 3], net.all[t].at[(i + 2) % 3]);
+            if a < 3 || b < 3 {
+                return Vec::new();
+            }
+            if edge(a, b) {
+                continue;
+            }
+            let other = net.all[t].beside[i];
+            if other == NONE {
+                return Vec::new();
+            }
+            ways[t][i] = other;
+            if !inside[other] {
+                inside[other] = true;
+                queue.push(other);
+            }
+        }
+    }
+    prune(&net, &inside, &mut ways);
+    trace(&net, &inside, &mut ways, least, narrow)
+}
+
+fn find(sides: &[(usize, usize, usize)], a: usize, b: usize) -> usize {
+    let i = sides.partition_point(|s| (s.0, s.1) < (a, b));
+    if i < sides.len() && sides[i].0 == a && sides[i].1 == b { sides[i].2 } else { NONE }
+}
+
+fn count(ways: &[usize; 3]) -> usize {
+    ways.iter().filter(|&&w| w != NONE).count()
+}
+
+/// The middle and the length of side `i`.
+fn side(net: &Net, t: usize, i: usize) -> (Point, f64) {
+    let c = net.all[t].at;
+    let (a, b) = (net.points[c[(i + 1) % 3]], net.points[c[(i + 2) % 3]]);
+    (half(a, b), far(a, b))
+}
+
+/// Takes away the short branches that go into the corners.
+fn prune(net: &Net, inside: &[bool], ways: &mut Vec<[usize; 3]>) {
+    for start in 0..ways.len() {
+        if !inside[start] || count(&ways[start]) != 1 {
+            continue;
+        }
+        let mut path = vec![start];
+        let mut long = 0.0;
+        let mut t = start;
+        let mut from = NONE;
+        let mut wide = 0.0;
+        loop {
+            let i = match (0..3).find(|&i| ways[t][i] != NONE && ways[t][i] != from) {
+                Some(i) => i,
+                None => break,
+            };
+            let (p, across) = side(net, t, i);
+            if from != NONE {
+                let back = (0..3).find(|&k| ways[t][k] == from).unwrap_or(0);
+                long += far(side(net, t, back).0, p);
+            }
+            wide = across;
+            from = t;
+            t = ways[t][i];
+            if count(&ways[t]) == 3 {
+                break;
+            }
+            path.push(t);
+            if long > wide {
+                break;
+            }
+        }
+        if count(&ways[t]) == 3 && long <= wide && path.last() != Some(&t) {
+            for i in 0..3 {
+                if ways[t][i] == from {
+                    ways[t][i] = NONE;
+                }
+            }
+            for &p in &path {
+                ways[p] = [NONE; 3];
+            }
+        }
+    }
+}
+
+/// Goes along the triangles from end to end, and from fork to fork.
+fn trace(net: &Net, inside: &[bool], ways: &mut Vec<[usize; 3]>, least: f64, narrow: f64) -> Vec<Strip> {
+    let mut out = Vec::new();
+    // Rings without an end come last.
+    for loops in [false, true] {
+        for start in 0..ways.len() {
+            if !inside[start] || !loops && count(&ways[start]) == 2 {
+                continue;
+            }
+            for way in 0..3 {
+                if ways[start][way] == NONE {
+                    continue;
+                }
+                let mut points = vec![side(net, start, way).0];
+                let mut widths: Vec<f64> = Vec::new();
+                let (mut from, mut t) = (start, ways[start][way]);
+                ways[start][way] = NONE;
+                loop {
+                    let back = match (0..3).find(|&k| ways[t][k] == from) {
+                        Some(k) => k,
+                        None => break,
+                    };
+                    let on = count(&ways[t]) == 2;
+                    ways[t][back] = NONE;
+                    if !on {
+                        if t == start && points.len() > 3 {
+                            // Round and back.
+                            widths.push(widths[0]);
+                            points.push(points[0]);
+                        }
+                        break;
+                    }
+                    let i = match (0..3).find(|&k| ways[t][k] != NONE) {
+                        Some(i) => i,
+                        None => break,
+                    };
+                    // The side that is left is on the outline, or a branch was there.
+                    let rest = 3 - back - i;
+                    let c = net.all[t].at;
+                    let twice = turn(net.points[c[0]], net.points[c[1]], net.points[c[2]]) as f64;
+                    widths.push(twice / side(net, t, rest).1.max(1.0));
+                    points.push(side(net, t, i).0);
+                    from = t;
+                    t = ways[t][i];
+                    ways[from][i] = NONE;
+                }
+                let mut strip = smooth(&points, &widths);
+                for w in strip.1.iter_mut() {
+                    *w = w.max(narrow);
+                }
+                if strip.0.len() > 1 && (1..strip.0.len()).map(|i| far(strip.0[i - 1], strip.0[i])).sum::<f64>() >= least {
+                    out.push(strip);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Joins pieces that go on almost straight and are almost as wide.
+fn smooth(points: &[Point], widths: &[f64]) -> Strip {
+    let mut out: Path = vec![points[0]];
+    let mut wide: Vec<f64> = Vec::new();
+    let mut from = 0;
+    while from + 1 < points.len() {
+        let mut to = from + 1;
+        let (mut least, mut most) = (widths[from], widths[from]);
+        while to + 1 < points.len() && to - from < 200 {
+            let (l, m) = (least.min(widths[to]), most.max(widths[to]));
+            if m - l > 40.0 || (from + 1..to + 1).any(|i| !contours::beside(points[i], points[from], points[to + 1], 12.0)) {
+                break;
+            }
+            (least, most) = (l, m);
+            to += 1;
+        }
+        let (mut long, mut place) = (0.0, 0.0);
+        for i in from..to {
+            let d = far(points[i], points[i + 1]);
+            long += d;
+            place += d * widths[i];
+        }
+        if points[to] != out[out.len() - 1] {
+            out.push(points[to]);
+            wide.push(if long > 0.0 { place / long } else { widths[from] });
+        }
+        from = to;
+    }
+    (out, wide)
+}

@@ -4,15 +4,19 @@
 from RattleGenerated.Prelude use ThisTarget
 mod proofs ⦃this_target : ThisTarget⦄ where
 
-from Prim.Native.Nat use suc, zero
-from RattleGenerated.Prelude use List, None, Some, [], ℕ, ◌*◌, ◌+◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌, take
+from Prim.Native.Nat use max, min, suc, zero
+from RattleGenerated.Prelude use Bool, List, None, Some, [], false, length, true, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌, ◌&&◌, take
 from Rattle.core.specs.Lemmas.Auto use auto
-from Rattle.slicing.crate.needs use extrusions-returns-clause-bound-goal
-from Rattle.slicing.specs use Floors, feeds, total, volume
+from Rattle.slicing.crate.needs use
+    crossing-overflow_add-b1-2-goal, crossing-overflow_add-d1-2-goal, extrusions-returns-clause-bound-goal,
+    uncrossed-loop-i-init-goal, uncrossed-loop-i-preserved-goal, uncrossed-returns-clause-sound-goal,
+    uncrossed-returns-then-low-last-clause-complete-goal
+from Rattle.slicing.specs use Floors, Segment, crossing, feeds, in_range, splits, total, turn, volume
 from native.List use get_elem?, get_or
-from native.Nat use div-mul-le_self, lt-div-mul-add
+from native.Nat use div-mul-le_self, lt-div-mul-add, mul-le-mul, mul-le-mul_left
+from std.Logic use inl, inr, ◌⊎◌
 from std.List use append-nil, append_assoc
-from std.Path use ap, subst, sym, ◌∙◌
+from std.Path use ap, refl, subst, sym, ◌∙◌
 
 -- What `get_elem?` finds, `get_or` returns.
 pub get_or-of-found {ℓ} : {A : Type ℓ} (l : List A) (n : ℕ) (d v : A) → get_elem? l n ≡ Some v → get_or l n d ≡ v
@@ -47,3 +51,145 @@ extrusions-returns-clause-bound known =
         grind (auto, append-nil, append_assoc) in
     subst (λ es. Floors known.args.start known.args.cross known.args.area known.args.lens.now es) (sym made)
         (feeds-floors known.args.start known.args.cross known.args.area known.args.lens.now known.requires.positive)
+
+-- The products of coordinates below 2^30, and so the sums of three of them, fit in 64 bits.
+product-small : {a b : ℕ} → a < 1073741824 → b < 1073741824 → a * b ≤ 1073741823 * 1073741823
+product-small {a} {b} p q = mul-le-mul {n₁ = a} {m₁ = b} {n₂ = 1073741823} {m₂ = 1073741823} (omega) (omega)
+
+ranges : (s : Segment) → in_range s ≡ true
+    → (s.0 < 1073741824) × (s.1 < 1073741824) × (s.2 < 1073741824) × (s.3 < 1073741824)
+ranges s h = grind
+
+pub crossing-overflow_add-d1-2 {𝓁} : crossing-overflow_add-d1-2-goal {𝓁}
+crossing-overflow_add-d1-2 known =
+    let s = ranges known.args.s known.requires.0 in
+    let t = ranges known.args.t known.requires.1 in
+    omega only (known.ts.is, product-small s.2 s.1, product-small s.0 t.3, product-small t.2 s.3)
+
+pub crossing-overflow_add-b1-2 {𝓁} : crossing-overflow_add-b1-2-goal {𝓁}
+crossing-overflow_add-b1-2 known =
+    let s = ranges known.args.s known.requires.0 in
+    let t = ranges known.args.t known.requires.1 in
+    omega only (known.vu.is, product-small t.2 t.1, product-small t.0 s.3, product-small s.2 t.3)
+
+-- Let `p` and `q` say how far `c` and `d` are to the left and right of the line `a b`, and `s` and
+-- `r` how far `b` and `a` are to the left and right of `c d`. Then p + q = s + r, and both
+-- p·d + q·c and s·a + r·b are that many times the point where the lines meet. So its x is an
+-- average of those of `c` and `d`, and of those of `a` and `b`, and these can't be apart.
+weigh : (a b c d : ℕ × ℕ) (p q r s x : ℕ) → 0 < p
+    → p + turn b a c ≡ turn a b c → q + turn a b d ≡ turn b a d
+    → r + turn c d a ≡ turn d c a → s + turn d c b ≡ turn c d b
+    → a.0 ≤ x → b.0 ≤ x → x < c.0 → x < d.0 → ⊥
+weigh a b c d p q r s x some ep eq er es ax bx cx dx =
+    let weight : p + q ≡ s + r = omega only (ep, eq, er, es) in
+    let point : p * d.0 + q * c.0 ≡ s * a.0 + r * b.0 =
+        omega only (ap (λ n. n * d.0) ep, ap (λ n. n * c.0) eq, ap (λ n. n * b.0) er, ap (λ n. n * a.0) es) in
+    omega only (some, weight, point, ap (λ n. n * x) weight, mul-le-mul_left p dx, mul-le-mul_left q cx,
+        mul-le-mul_left s ax, mul-le-mul_left r bx)
+
+meet : (a b c d : ℕ × ℕ) (x : ℕ) → a.0 ≤ x → b.0 ≤ x → x < c.0 → x < d.0
+    → turn b a c < turn a b c → turn a b d < turn b a d
+    → turn c d a < turn d c a → turn d c b < turn c d b → ⊥
+meet a b c d x ax bx cx dx hp hq hr hs =
+    weigh a b c d (turn a b c - turn b a c) (turn b a d - turn a b d) (turn d c a - turn c d a)
+        (turn c d b - turn d c b) x (omega only hp) (omega only hp) (omega only hq) (omega only hr) (omega only hs)
+        ax bx cx dx
+
+sides : (a b p q : ℕ × ℕ) → splits a b p q ≡ true
+    → ((turn b a p < turn a b p) × (turn a b q < turn b a q)) ⊎ ((turn a b p < turn b a p) × (turn b a q < turn a b q))
+sides a b p q h = grind
+
+both : (x y : Bool) → (x && y) ≡ true → (x ≡ true) × (y ≡ true)
+both true true h = (refl, refl)
+both true false h = absurd cc
+both false _ h = absurd cc
+
+never : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
+never false h = refl
+never true h = absurd (h refl)
+
+-- Segments that are apart in x don't cross.
+apart : (s t : Segment) → max s.0 s.2 < min t.0 t.2 → crossing s t ≡ false
+apart s t gap = never (crossing s t) (λ h.
+    let a : ℕ × ℕ = (s.0, s.1) in
+    let b : ℕ × ℕ = (s.2, s.3) in
+    let c : ℕ × ℕ = (t.0, t.1) in
+    let d : ℕ × ℕ = (t.2, t.3) in
+    let x = max s.0 s.2 in
+    let ways = both (splits a b c d) (splits c d a b) h in
+    elim (sides a b c d ways.0) [
+        inl one ↦ elim (sides c d a b ways.1) [
+            inl two ↦ omega only (one, two)
+            | inr two ↦ meet a b c d x (omega) (omega) (omega) (omega) one.0 one.1 two.0 two.1 ]
+        | inr one ↦ elim (sides c d a b ways.1) [
+            inl two ↦ meet a b d c x (omega) (omega) (omega) (omega) one.1 one.0 two.0 two.1
+            | inr two ↦ omega only (one, two) ] ])
+
+-- An index that finds something is within the list.
+within : {A : Type 0} (l : List A) (n : ℕ) (v : A) → get_elem? l n ≡ Some v → n < length l
+within [] n v found = absurd cc
+within (x ∷ xs) zero v found = omega
+within (x ∷ xs) (suc n) v found = let h = within xs n v found in omega
+
+order : (i j : ℕ) → (i < j) ⊎ (j ≤ i)
+order i j = grind
+
+-- One index finds one segment.
+at-one : (segs : List Segment) (i j : ℕ) (s t : Segment) → i ≡ j → get_elem? segs i ≡ Some s
+    → get_elem? segs j ≡ Some t → s ≡ t
+at-one segs i j s t same fs ft = grind
+
+at-same : (segs : List Segment) (i j : ℕ) (s t : Segment) → i ≡ j → get_elem? segs i ≡ Some s
+    → get_elem? segs j ≡ Some t → min s.0 s.2 ≤ min t.0 t.2
+at-same segs i j s t same fs ft =
+    subst (λ v. min s.0 s.2 ≤ min v.0 v.2) (at-one segs i j s t same fs ft) (omega)
+
+-- A segment that comes before `last` in x is out of order.
+pub uncrossed-returns-then-low-last-clause-complete {𝓁} : uncrossed-returns-then-low-last-clause-complete-goal {𝓁}
+uncrossed-returns-then-low-last-clause-complete known = λ ready _.
+    let here : min known.element-segs.value.0 known.element-segs.value.2 ≡ known.if-s-s.low = grind in
+    let bound = known.loop-k.invariant.4 known.if-s-s.low (λ i s below found.
+        subst (λ m. min s.0 s.2 ≤ m) here
+            (ready.1 i known.loop-k.k below s known.element-segs.value found known.element-segs.is)) in
+    absurd (omega only (bound, known.if-low-last.is))
+
+pub uncrossed-loop-i-init {𝓁} : uncrossed-loop-i-init-goal {𝓁}
+uncrossed-loop-i-init known =
+    let inv = known.loop-k.invariant in
+    (inv.0, omega,
+        ((λ i s found. (inv.2 i s (let h = within _ i s found in omega) found).0),
+         (λ i j order s t fs ft. inv.3 i j order (let h = within _ j t ft in omega) s t fs ft)),
+        λ i j below. absurd omega)
+
+pub uncrossed-loop-i-preserved {𝓁} : uncrossed-loop-i-preserved-goal {𝓁}
+uncrossed-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let row = known.loop-j.invariant in
+    let s = known.element-segs.value in
+    let high : max s.0 s.2 ≡ known.if-s-s-2.high = grind in
+    -- Segment `i` crosses none after it: the inner loop has met those before `j`, and the rest are apart.
+    let rest : (j : ℕ) → known.loop-i.i < j → (t : Segment) → get_elem? known.args.segs.now j ≡ Some t
+            → crossing s t ≡ false =
+        λ j after t found. elim (order j known.loop-j.j) [
+            inl before ↦ row.2 j after before t found
+            | inr past ↦ elim known.after-loop-j.branch [
+                inl way ↦ apart s t (
+                    let u = way.element-segs-2.value in
+                    let sorted : min u.0 u.2 ≤ min t.0 t.2 = elim (order known.loop-j.j j) [
+                        inl later ↦ inv.2.1 known.loop-j.j j later u t way.element-segs-2.is found
+                        | inr same ↦ at-same known.args.segs.now known.loop-j.j j u t (omega only (past, same))
+                            way.element-segs-2.is found ] in
+                    omega only (high, sorted, way.if-high-t.is, way.if-high-t-then-high-t.is))
+                | inr way ↦ absurd (let h = within known.args.segs.now j t found in
+                    omega only (h, past, way.loop-j-test.is, inv.0)) ] ] in
+    (inv.0, omega, inv.2, λ i j below after u t fu ft. elim (order i known.loop-i.i) [
+        inl before ↦ inv.3 i j before after u t fu ft
+        | inr past ↦
+            let same : i ≡ known.loop-i.i = omega only (past, below, known.i.is) in
+            let is : s ≡ u = at-one known.args.segs.now known.loop-i.i i s u (sym same) known.element-segs.is fu in
+            subst (λ v. crossing v t ≡ false) is (rest j (omega only (same, after)) t ft) ])
+
+pub uncrossed-returns-clause-sound {𝓁} : uncrossed-returns-clause-sound-goal {𝓁}
+uncrossed-returns-clause-sound known = λ _ i j order s t fs ft.
+    let inv = known.loop-i.invariant in
+    inv.3 i j (let h = within _ j t ft in omega) order s t fs ft

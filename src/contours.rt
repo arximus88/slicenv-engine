@@ -1,0 +1,696 @@
+// Copyright 2026 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! Regions of a layer: merging loops, and moving an outline by any distance.
+//!
+//! Everything goes through `resolve`: it takes directed edges that may cross, overlap and repeat,
+//! and returns the outline of the places that they wind round often enough. Its decisions are made
+//! on whole micrometres with exact arithmetic. Only the point where two edges cross, and the corners
+//! of a moved outline, are rounded.
+
+/// Micrometres.
+pub type Point = (i64, i64);
+pub type Loop = Vec<Point>;
+
+/// An outer loop, anticlockwise, and then the holes in it, clockwise. The material is on the left.
+pub type Part = Vec<Loop>;
+
+/// Which places belong to the region, by how many times the edges wind round them.
+#[derive(Clone, Copy)]
+pub enum Rule {
+    NonZero,
+    AtLeast(i64),
+}
+
+impl Rule {
+    fn holds(self, winding: i64) -> bool {
+        match self {
+            Rule::NonZero => winding != 0,
+            Rule::AtLeast(n) => winding >= n,
+        }
+    }
+}
+
+/// From `l` to `r`, where `l < r`, `turns` times. Negative turns go from `r` to `l`.
+#[derive(Clone, Copy)]
+struct Edge {
+    l: Point,
+    r: Point,
+    turns: i64,
+    /// Not yet compared with the other edges.
+    fresh: bool,
+}
+
+/// Twice the area of the triangle `a b c`: positive if `c` is to the left of the way from `a` to `b`.
+fn side(a: Point, b: Point, c: Point) -> i64 {
+    (b.0 - a.0) * (c.1 - a.1) - (b.1 - a.1) * (c.0 - a.0)
+}
+
+fn push(edges: &mut Vec<Edge>, a: Point, b: Point, turns: i64) {
+    if a < b {
+        edges.push(Edge { l: a, r: b, turns, fresh: true });
+    } else if b < a {
+        edges.push(Edge { l: b, r: a, turns: -turns, fresh: true });
+    }
+}
+
+/// Adds the edges of a closed loop `turns` times.
+fn push_loop(edges: &mut Vec<Edge>, p: &[Point], turns: i64) {
+    for i in 0..p.len() {
+        push(edges, p[i], p[if i + 1 == p.len() { 0 } else { i + 1 }], turns);
+    }
+}
+
+/// `p` is on the line through `e`. Is it strictly between the ends?
+fn between(e: &Edge, p: Point) -> bool {
+    e.l < p && p < e.r
+}
+
+fn length(e: &Edge) -> f64 {
+    let (x, y) = ((e.r.0 - e.l.0) as f64, (e.r.1 - e.l.1) as f64);
+    (x * x + y * y).sqrt()
+}
+
+/// Is the point of `e` nearest to `p` between its ends?
+fn faces(e: &Edge, p: Point) -> bool {
+    let (x, y) = (e.r.0 - e.l.0, e.r.1 - e.l.1);
+    let along = x * (p.0 - e.l.0) + y * (p.1 - e.l.1);
+    0 < along && along < x * x + y * y
+}
+
+/// Notes where `a` and `b` have to be cut so that they meet only at their ends. If they cross within
+/// `snap` of an end, they meet there: a new point next to it could cross again, and again.
+fn meet(edges: &[Edge], a: usize, b: usize, snap: i64, cuts: &mut Vec<(usize, i64, Point)>) {
+    let (ea, eb) = (edges[a], edges[b]);
+    let (a_low, a_high) = (ea.l.1.min(ea.r.1), ea.l.1.max(ea.r.1));
+    let (b_low, b_high) = (eb.l.1.min(eb.r.1), eb.l.1.max(eb.r.1));
+    if a_high < b_low || b_high < a_low {
+        return;
+    }
+    let (s0, s1) = (side(ea.l, ea.r, eb.l), side(ea.l, ea.r, eb.r));
+    if (s0 > 0 && s1 > 0) || (s0 < 0 && s1 < 0) {
+        return;
+    }
+    let (t0, t1) = (side(eb.l, eb.r, ea.l), side(eb.l, eb.r, ea.r));
+    if (t0 > 0 && t1 > 0) || (t0 < 0 && t1 < 0) {
+        return;
+    }
+    if s0 != 0 && s1 != 0 && t0 != 0 && t1 != 0 {
+        let t = s0 as f64 / (s0 as f64 - s1 as f64);
+        let x = eb.l.0 + ((eb.r.0 - eb.l.0) as f64 * t).round() as i64;
+        let y = eb.l.1 + ((eb.r.1 - eb.l.1) as f64 * t).round() as i64;
+        let mut p = (x, y);
+        let mut best = snap + 1;
+        for end in [ea.l, ea.r, eb.l, eb.r] {
+            let far = (end.0 - x).abs().max((end.1 - y).abs());
+            if far < best {
+                best = far;
+                p = end;
+            }
+        }
+        if best > snap {
+            // Edges that are almost parallel cross far from an end that is almost on the other edge.
+            let (la, lb) = (length(&ea), length(&eb));
+            let mut near = 1.5;
+            for (end, twice, other, long) in [(eb.l, s0, ea, la), (eb.r, s1, ea, la), (ea.l, t0, eb, lb), (ea.r, t1, eb, lb)] {
+                let off = (twice as f64).abs() / long;
+                if off < near && faces(&other, end) {
+                    near = off;
+                    p = end;
+                }
+            }
+        }
+        cut(&ea, a, p, cuts);
+        cut(&eb, b, p, cuts);
+        return;
+    }
+    if s0 == 0 && between(&ea, eb.l) {
+        cut(&ea, a, eb.l, cuts);
+    }
+    if s1 == 0 && between(&ea, eb.r) {
+        cut(&ea, a, eb.r, cuts);
+    }
+    if t0 == 0 && between(&eb, ea.l) {
+        cut(&eb, b, ea.l, cuts);
+    }
+    if t1 == 0 && between(&eb, ea.r) {
+        cut(&eb, b, ea.r, cuts);
+    }
+}
+
+fn cut(e: &Edge, at: usize, p: Point, cuts: &mut Vec<(usize, i64, Point)>) {
+    if p != e.l && p != e.r {
+        let along = (e.r.0 - e.l.0) * (p.0 - e.l.0) + (e.r.1 - e.l.1) * (p.1 - e.l.1);
+        cuts.push((at, along, p));
+    }
+}
+
+/// Sorts the edges and joins the equal ones. Edges that cancel out go away.
+fn merge(edges: &mut Vec<Edge>) {
+    edges.sort_unstable_by(|a, b| (a.l, a.r).cmp(&(b.l, b.r)));
+    let mut kept = 0;
+    let mut i = 0;
+    while i < edges.len() {
+        let mut e = edges[i];
+        i += 1;
+        while i < edges.len() && edges[i].l == e.l && edges[i].r == e.r {
+            e.turns += edges[i].turns;
+            e.fresh = e.fresh || edges[i].fresh;
+            i += 1;
+        }
+        if e.turns != 0 {
+            edges[kept] = e;
+            kept += 1;
+        }
+    }
+    edges.truncate(kept);
+}
+
+fn first_band(e: &Edge, low: i64, tall: i64) -> usize {
+    ((e.l.1.min(e.r.1) - low) / tall) as usize
+}
+
+/// Cuts the edges until they meet only at their ends. Rounding a cut moves the edge by up to a
+/// micrometre, which can make a new crossing, so this goes round until there is none. Returns how
+/// many cuts it took, or `None` if it gave up.
+fn separate(edges: &mut Vec<Edge>) -> Option<usize> {
+    let mut total = 0;
+    // An edge, its right end, whether this is its first band, and whether it is fresh.
+    let mut active: Vec<(usize, i64, bool, bool)> = Vec::new();
+    let mut cuts: Vec<(usize, i64, Point)> = Vec::new();
+    for round in 0..100 {
+        merge(edges);
+        cuts.clear();
+        // Only edges in the same band can meet. A pair that shares several is compared in the first.
+        let (mut low, mut high) = (i64::MAX, i64::MIN);
+        for e in edges.iter() {
+            low = low.min(e.l.1).min(e.r.1);
+            high = high.max(e.l.1).max(e.r.1);
+        }
+        let mut count = 1;
+        while count < 128 && count * count * 16 < edges.len() {
+            count *= 2;
+        }
+        let tall = if edges.is_empty() { 1 } else { (high - low) / count as i64 + 1 };
+        let mut bands: Vec<Vec<usize>> = (0..count).map(|_| Vec::new()).collect();
+        for i in 0..edges.len() {
+            let e = edges[i];
+            for b in first_band(&e, low, tall)..((e.l.1.max(e.r.1) - low) / tall) as usize + 1 {
+                bands[b].push(i);
+            }
+        }
+        for b in 0..count {
+            active.clear();
+            for &i in &bands[b] {
+                let e = edges[i];
+                let starts = first_band(&e, low, tall) == b;
+                let mut keep = 0;
+                for k in 0..active.len() {
+                    let (a, right, a_starts, a_fresh) = active[k];
+                    if right >= e.l.0 {
+                        active[keep] = active[k];
+                        keep += 1;
+                        if (e.fresh || a_fresh) && (starts || a_starts) {
+                            meet(edges, a, i, 2 + round / 10, &mut cuts);
+                        }
+                    }
+                }
+                active.truncate(keep);
+                active.push((i, e.r.0, starts, e.fresh));
+            }
+        }
+        if cuts.is_empty() {
+            return Some(total);
+        }
+        total += cuts.len();
+        cuts.sort_unstable();
+        for e in edges.iter_mut() {
+            e.fresh = false;
+        }
+        let mut c = 0;
+        while c < cuts.len() {
+            let at = cuts[c].0;
+            let e = edges[at];
+            let mut from = e.l;
+            while c < cuts.len() && cuts[c].0 == at {
+                push(edges, from, cuts[c].2, e.turns);
+                from = cuts[c].2;
+                c += 1;
+            }
+            push(edges, from, e.r, e.turns);
+            edges[at].turns = 0;
+        }
+    }
+    None
+}
+
+struct Region {
+    parts: Vec<Part>,
+    /// How many times edges had to be cut: 0 if the input did not cross itself.
+    cuts: usize,
+}
+
+const NONE: usize = usize::MAX;
+
+/// The outline of the region that `rule` picks. The loops may touch each other but never cross.
+/// `None` if the edges could not be separated, or were not closed loops.
+fn resolve(mut edges: Vec<Edge>, rule: Rule) -> Option<Region> {
+    let cuts = separate(&mut edges)?;
+    let n = edges.len();
+    let mut points: Vec<Point> = Vec::with_capacity(2 * n);
+    for e in &edges {
+        points.push(e.l);
+        points.push(e.r);
+    }
+    points.sort_unstable();
+    // The edges that the sweep line meets, from the lowest up.
+    let mut status: Vec<usize> = Vec::new();
+    // The winding above each edge; whether it is on the outline, and with the region above it.
+    let mut above = vec![0i64; n];
+    let mut kept = vec![false; n];
+    let mut region_above = vec![false; n];
+    // The nearest edge of the outline below the left end of each edge.
+    let mut under = vec![NONE; n];
+    // The edge that follows each one on the outline.
+    let mut next = vec![NONE; n];
+    let mut order: Vec<usize> = Vec::new();
+    let mut fan: Vec<usize> = Vec::new();
+    let mut ring: Vec<(usize, bool)> = Vec::new();
+    let mut start = 0;
+    let mut p = 0;
+    while p < points.len() {
+        let v = points[p];
+        while p < points.len() && points[p] == v {
+            p += 1;
+        }
+        let at = status.partition_point(|&e| side(edges[e].l, edges[e].r, v) > 0);
+        let mut end = at;
+        while end < status.len() && edges[status[end]].r == v {
+            end += 1;
+        }
+        fan.clear();
+        while start < n && edges[start].l == v {
+            fan.push(start);
+            start += 1;
+        }
+        if fan.len() > 1 {
+            fan.sort_unstable_by(|&a, &b| 0.cmp(&side(v, edges[a].r, edges[b].r)));
+        }
+        let mut winding = if at > 0 { above[status[at - 1]] } else { 0 };
+        let mut below = NONE;
+        let mut i = at;
+        while i > 0 {
+            i -= 1;
+            if kept[status[i]] {
+                below = status[i];
+                break;
+            }
+        }
+        ring.clear();
+        for &e in &fan {
+            let was = rule.holds(winding);
+            winding += edges[e].turns;
+            above[e] = winding;
+            under[e] = below;
+            region_above[e] = rule.holds(winding);
+            if was != region_above[e] {
+                kept[e] = true;
+                below = e;
+                order.push(e);
+                ring.push((e, region_above[e]));
+            }
+        }
+        for i in 0..end - at {
+            let e = status[end - 1 - i];
+            if kept[e] {
+                ring.push((e, !region_above[e]));
+            }
+        }
+        // Anticlockwise round `v`, the region lies between an edge that leaves and one that arrives.
+        for i in 0..ring.len() {
+            let (leaves, out) = ring[i];
+            let (arrives, other) = ring[if i + 1 == ring.len() { 0 } else { i + 1 }];
+            if out == other {
+                return None;
+            }
+            if out {
+                next[arrives] = leaves;
+            }
+        }
+        if fan.len() == end - at {
+            for i in 0..fan.len() {
+                status[at + i] = fan[i];
+            }
+        } else {
+            let tail: Vec<usize> = status[end..].to_vec();
+            status.truncate(at);
+            status.extend_from_slice(&fan);
+            status.extend_from_slice(&tail);
+        }
+    }
+    if !status.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<Part> = Vec::new();
+    // The part that the loop through each edge belongs to.
+    let mut part_of = vec![NONE; n];
+    for &first in &order {
+        if part_of[first] != NONE {
+            continue;
+        }
+        // The first edge starts at the lowest corner of its loop. The part round a hole comes earlier.
+        let outer = region_above[first];
+        let part = if outer {
+            parts.push(Vec::new());
+            parts.len() - 1
+        } else if under[first] != NONE {
+            part_of[under[first]]
+        } else {
+            return None;
+        };
+        let mut ends = Vec::new();
+        let mut e = first;
+        loop {
+            if e == NONE || part_of[e] != NONE {
+                return None;
+            }
+            part_of[e] = part;
+            ends.push(if outer == region_above[e] { edges[e].l } else { edges[e].r });
+            e = next[e];
+            if e == first {
+                break;
+            }
+        }
+        parts[part].push(straighten(&ends));
+    }
+    let mut solid: Vec<Part> = Vec::with_capacity(parts.len());
+    for part in parts {
+        if !hair(&part[0]) {
+            solid.push(part.into_iter().filter(|p| !hair(p)).collect());
+        }
+    }
+    Some(Region { parts: solid, cuts })
+}
+
+/// Rounding leaves loops that are long but under 3 micrometres wide. There is nothing in them.
+fn hair(p: &[Point]) -> bool {
+    let (mut area, mut length) = (0.0, 0.0);
+    for i in 0..p.len() {
+        let (a, b) = (p[i], p[if i + 1 == p.len() { 0 } else { i + 1 }]);
+        let (ax, ay) = ((a.0 - p[0].0) as f64, (a.1 - p[0].1) as f64);
+        let (bx, by) = ((b.0 - p[0].0) as f64, (b.1 - p[0].1) as f64);
+        area += ax * by - ay * bx;
+        length += ((bx - ax) * (bx - ax) + (by - ay) * (by - ay)).sqrt();
+    }
+    area.abs() < 3.0 * length
+}
+
+/// Drops the points that are exactly on the line between their neighbours, never the first one.
+fn straighten(p: &[Point]) -> Loop {
+    let mut out: Loop = Vec::with_capacity(p.len());
+    for i in 0..p.len() {
+        let next = p[if i + 1 == p.len() { 0 } else { i + 1 }];
+        if i == 0 || side(out[out.len() - 1], p[i], next) != 0 {
+            out.push(p[i]);
+        }
+    }
+    out
+}
+
+/// Joins loops into parts. Where they overlap, the loops of holes cancel out the others. Slits under
+/// 0.1 mm wide are closed, as in OrcaSlicer: they are only rounding between parts that touch.
+pub fn unite(loops: &[Loop]) -> Option<Vec<Part>> {
+    let mut edges = Vec::new();
+    for p in loops {
+        push_loop(&mut edges, p, 1);
+    }
+    let parts = resolve(edges, Rule::NonZero)?.parts;
+    if loops.len() < 2 {
+        return Some(parts);
+    }
+    let mut closed = Vec::new();
+    for part in &grow(&parts, 49.0)?.parts {
+        closed.append(&mut shrink(part, 49.0)?.0);
+    }
+    Some(closed)
+}
+
+/// Edges shorter than this, in micrometres, are mostly what is left where two parts meet.
+const SMALL: f64 = 100.0;
+
+/// Adds the outline of `part` moved by `d` into the material, or out of it if `d` is negative.
+///
+/// It is the outline of `part` less a strip `d` wide along each edge (or with the strip added), so
+/// it may cross itself, and `resolve` with `AtLeast(1)` leaves what is really there. Returns whether
+/// an edge is too short for its corners, or a corner is very sharp.
+fn strips(part: &Part, d: f64, edges: &mut Vec<Edge>) -> bool {
+    let mut tight = false;
+    let far = d.abs();
+    for p in part {
+        let n = p.len();
+        let mut out: Loop = Vec::with_capacity(n + 4);
+        for i in 0..n {
+            let (a, b, c) = (p[if i == 0 { n - 1 } else { i - 1 }], p[i], p[if i + 1 == n { 0 } else { i + 1 }]);
+            let (bx, by) = (b.0 as f64, b.1 as f64);
+            let (ux, uy) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+            let (vx, vy) = ((c.0 - b.0) as f64, (c.1 - b.1) as f64);
+            let (lu, lv) = ((ux * ux + uy * uy).sqrt(), (vx * vx + vy * vy).sqrt());
+            if lu == 0.0 || lv == 0.0 {
+                continue;
+            }
+            let (ux, uy, vx, vy) = (ux / lu, uy / lu, vx / lv, vy / lv);
+            let (cross, dot) = (ux * vy - uy * vx, ux * vx + uy * vy);
+            let point = |x: f64, y: f64| (x.round() as i64, y.round() as i64);
+            // Where the two moved edges meet.
+            let corner = |s: f64| point(bx - (uy + vy) * s, by + (ux + vx) * s);
+            if cross * d >= 0.0 {
+                // The strips overlap: their edges get shorter.
+                let shorter = far * cross.abs();
+                if dot > -1.0 && shorter <= (1.0 + dot) * lu.min(lv) / 2.0 {
+                    out.push(corner(d / (1.0 + dot)));
+                    // The line does not reach into the tip.
+                    tight = tight || 1.0 + dot < 2.0 / 9.0;
+                    // Hardly anything is left of the edge, so the sides next to it may be a hair apart.
+                    tight = tight || shorter > (1.0 + dot) * (lu.min(lv) / 2.0 - 10.0);
+                } else {
+                    tight = true;
+                    out.push(point(bx - uy * d, by + ux * d));
+                    out.push(b);
+                    out.push(point(bx - vy * d, by + vx * d));
+                }
+            } else if 1.0 + dot >= if lu.min(lv) < SMALL { 1.7 } else { 2.0 / 9.0 } {
+                out.push(corner(d / (1.0 + dot)));
+            } else if lu.min(lv) < SMALL {
+                // The corner of a tiny edge is round, or a dent between two parts would grow into a step in
+                // every wall. The sides of this arc touch the circle. Near the edge two are enough.
+                let whole = cross.abs().atan2(dot);
+                let count = if far < 300.0 { 2.0 } else { (whole / 0.45).ceil() };
+                let half = whole / count / 2.0;
+                let (wide, turned) = (d / half.cos(), if cross > 0.0 { 1.0 } else { -1.0 });
+                for k in 0..count as usize {
+                    let (sin, cos) = (half * (2 * k + 1) as f64 * turned).sin_cos();
+                    let (x, y) = (ux * cos - uy * sin, ux * sin + uy * cos);
+                    out.push(point(bx - y * wide, by + x * wide));
+                }
+            } else {
+                // A corner over three times as far as the edges is cut off square.
+                let s = ((1.0 - dot) / 2.0).max(0.0).sqrt();
+                let t = far * s / (1.0 + ((1.0 + dot) / 2.0).max(0.0).sqrt());
+                out.push(point(bx - uy * d + ux * t, by + ux * d + uy * t));
+                out.push(point(bx - vy * d - vx * t, by + vx * d - vy * t));
+            }
+        }
+        push_loop(edges, &out, 1);
+    }
+    tight
+}
+
+/// `parts` moved by `d` out of the material, joined where they meet.
+fn grow(parts: &[Part], d: f64) -> Option<Region> {
+    let mut edges = Vec::new();
+    for part in parts {
+        strips(part, -d, &mut edges);
+    }
+    resolve(edges, Rule::AtLeast(1))
+}
+
+/// What is left of `part` further than `d` from its outline, and whether it may have lost a place
+/// that was too thin.
+fn shrink(part: &Part, d: f64) -> Option<(Vec<Part>, bool)> {
+    let mut edges = Vec::new();
+    let tight = strips(part, d, &mut edges);
+    let left = resolve(edges, Rule::AtLeast(1))?;
+    let lost = tight || left.cuts > 0 || left.parts.len() != 1 || left.parts[0].len() != part.len();
+    Some((left.parts, lost))
+}
+
+/// `shrink` without the hairs, where what is left is under 20 micrometres wide.
+pub fn inside(part: &Part, d: f64) -> Option<(Vec<Part>, bool)> {
+    let (left, lost) = shrink(part, d)?;
+    if !lost {
+        return Some((left, false));
+    }
+    let clean = grow(&shrink(part, d + 10.0)?.0, 10.0)?.parts;
+    // Growing back may go too far at a sharp corner, so only what was there before stays.
+    Some((common(&left, &clean)?, true))
+}
+
+/// The places of `part` that a line `width` wide does not reach, when its middle keeps to `middle`.
+/// Those thinner than `least` are left out.
+pub fn thin(part: &Part, middle: &[Part], width: f64, least: f64) -> Option<Vec<Part>> {
+    let mut edges = Vec::new();
+    for p in part {
+        push_loop(&mut edges, p, 1);
+    }
+    // Two micrometres more hide the rounding.
+    for reached in &grow(middle, width / 2.0 + 2.0)?.parts {
+        for p in reached {
+            push_loop(&mut edges, p, -1);
+        }
+    }
+    let rest = resolve(edges, Rule::AtLeast(1))?.parts;
+    let mut core = Vec::new();
+    for r in &rest {
+        core.append(&mut shrink(r, least / 2.0)?.0);
+    }
+    if core.is_empty() {
+        return Some(core);
+    }
+    common(&rest, &grow(&core, least / 2.0)?.parts)
+}
+
+fn push_parts(edges: &mut Vec<Edge>, parts: &[Part], turns: i64) {
+    for part in parts {
+        for p in part {
+            push_loop(edges, p, turns);
+        }
+    }
+}
+
+/// The places that are in both.
+fn common(a: &[Part], b: &[Part]) -> Option<Vec<Part>> {
+    let mut edges = Vec::new();
+    push_parts(&mut edges, a, 1);
+    push_parts(&mut edges, b, 1);
+    Some(resolve(edges, Rule::AtLeast(2))?.parts)
+}
+
+/// The places of `a` that every one of `others` covers.
+pub fn covered(a: &[Part], others: &[&[Part]]) -> Option<Vec<Part>> {
+    let mut edges = Vec::new();
+    push_parts(&mut edges, a, 1);
+    for parts in others {
+        push_parts(&mut edges, parts, 1);
+    }
+    Some(resolve(edges, Rule::AtLeast(others.len() as i64 + 1))?.parts)
+}
+
+/// The places of `a` that are not in `b`.
+pub fn without(a: &[Part], b: &[Part]) -> Option<Vec<Part>> {
+    if a.is_empty() || b.is_empty() {
+        return Some(a.to_vec());
+    }
+    let mut edges = Vec::new();
+    push_parts(&mut edges, a, 1);
+    push_parts(&mut edges, b, -1);
+    Some(resolve(edges, Rule::AtLeast(1))?.parts)
+}
+
+/// Parts that may overlap or touch, as parts that do not.
+pub fn joined(parts: &[Part]) -> Option<Vec<Part>> {
+    let mut edges = Vec::new();
+    push_parts(&mut edges, parts, 1);
+    Some(resolve(edges, Rule::AtLeast(1))?.parts)
+}
+
+/// `parts` without the places that are less than `2 * d` wide. A part without any stays exactly as it is.
+pub fn opened(parts: &[Part], d: f64) -> Option<Vec<Part>> {
+    let mut out = Vec::new();
+    for part in parts {
+        let (core, lost) = shrink(part, d)?;
+        if !lost {
+            out.push(part.clone());
+        } else if !core.is_empty() {
+            out.append(&mut common(&[part.clone()], &grow(&core, d)?.parts)?);
+        }
+    }
+    Some(out)
+}
+
+/// What is left of `part` further than `d` from its outline.
+pub fn inset(part: &Part, d: f64) -> Option<Vec<Part>> {
+    Some(shrink(part, d)?.0)
+}
+
+/// `parts` and everything less than `d` from them.
+pub fn outset(parts: &[Part], d: f64) -> Option<Vec<Part>> {
+    Some(grow(parts, d)?.parts)
+}
+
+/// The box round a part.
+pub fn frame(part: &Part) -> [i64; 4] {
+    let mut b = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+    for p in part.iter().flatten() {
+        b = [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)];
+    }
+    b
+}
+
+/// Whether two boxes are no more than `far` apart.
+pub fn overlap(a: [i64; 4], b: [i64; 4], far: i64) -> bool {
+    a[0] <= b[2] + far && b[0] <= a[2] + far && a[1] <= b[3] + far && b[1] <= a[3] + far
+}
+
+/// Whether `p` is inside `part`.
+pub fn holds(part: &Part, p: Point) -> bool {
+    let mut inside = false;
+    for ring in part {
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }]);
+            let (a, b) = if a.1 <= b.1 { (a, b) } else { (b, a) };
+            if a.1 <= p.1 && p.1 < b.1 && side(a, b, p) > 0 {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+/// Whether `part` and one of `others` have a place in common.
+pub fn shares(part: &Part, others: &[Part]) -> Option<bool> {
+    let a = frame(part);
+    for other in others {
+        let b = frame(other);
+        if !overlap(a, b, 0) {
+            continue;
+        }
+        // Mostly a few corners are enough to tell.
+        let some = |p: &Part, q: &Part| p.iter().flatten().take(4).any(|&c| holds(q, c));
+        if some(part, other) || some(other, part) || !common(std::slice::from_ref(part), std::slice::from_ref(other))?.is_empty() {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
+/// In square micrometres.
+pub fn area(part: &Part) -> f64 {
+    let mut twice = 0.0;
+    for p in part {
+        for i in 0..p.len() {
+            let (a, b) = (p[i], p[if i + 1 == p.len() { 0 } else { i + 1 }]);
+            twice += a.0 as f64 * b.1 as f64 - a.1 as f64 * b.0 as f64;
+        }
+    }
+    twice / 2.0
+}
+
+/// Whether `p` is within `far` of the edge from `a` to `b`.
+pub fn beside(p: Point, a: Point, b: Point, far: f64) -> bool {
+    let (x, y) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+    let (px, py) = ((p.0 - a.0) as f64, (p.1 - a.1) as f64);
+    let long = x * x + y * y;
+    let t = if long > 0.0 { ((px * x + py * y) / long).max(0.0).min(1.0) } else { 0.0 };
+    let (dx, dy) = (px - x * t, py - y * t);
+    dx * dx + dy * dy <= far * far
+}

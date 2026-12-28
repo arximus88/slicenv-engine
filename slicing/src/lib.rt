@@ -198,3 +198,72 @@ pub fn closed(segs: &[(u64, u64, u64, u64)], chain: &[usize]) -> bool
     }
     true
 }
+
+/// Whether the segments `s` and `t` cross: the ends of each lie strictly on opposite sides of the
+/// line through the other. Segments that only touch, or overlap along a line, do not cross.
+fn crossing(s: (u64, u64, u64, u64), t: (u64, u64, u64, u64)) -> bool
+    requires { specs.in_range s ≡ true × specs.in_range t ≡ true }
+    ensures { result ≡ specs.crossing s t }
+{
+    // Each sum is three products below 2^60. The order of a pair says which side a point is on.
+    let st = s.0 * s.3;
+    let ts = s.2 * s.1;
+    let c0 = st + s.2 * t.1 + t.0 * s.1;
+    let c1 = ts + s.0 * t.1 + t.0 * s.3;
+    let d0 = st + s.2 * t.3 + t.2 * s.1;
+    let d1 = ts + s.0 * t.3 + t.2 * s.3;
+    if !((c1 < c0 && d0 < d1) || (c0 < c1 && d1 < d0)) {
+        return false;
+    }
+    let uv = t.0 * t.3;
+    let vu = t.2 * t.1;
+    let a0 = uv + t.2 * s.1 + s.0 * t.1;
+    let a1 = vu + t.0 * s.1 + s.0 * t.3;
+    let b0 = uv + t.2 * s.3 + s.2 * t.1;
+    let b1 = vu + t.0 * s.3 + s.2 * t.3;
+    (a1 < a0 && b0 < b1) || (a0 < a1 && b1 < b0)
+}
+
+/// Whether no two of the segments cross. They may touch or overlap.
+///
+/// The segments have to be sorted by their smallest x, with every coordinate below 2^30; if they
+/// are not, the answer is `false`. Each one is compared only with those after it that start before
+/// it ends in x, so the time is the number of segments times their neighbours in x.
+pub fn uncrossed(segs: &[(u64, u64, u64, u64)]) -> bool
+    ensures sound { result ≡ true → specs.Uncrossed segs.now }
+    ensures complete { specs.Ready segs.now → specs.Uncrossed segs.now → result ≡ true }
+{
+    let n = segs.len();
+    let mut k = 0;
+    let mut last: u64 = 0;
+    while k < n {
+        let s = segs[k];
+        if s.0 >= 1073741824 || s.1 >= 1073741824 || s.2 >= 1073741824 || s.3 >= 1073741824 {
+            return false;
+        }
+        let low = if s.0 <= s.2 { s.0 } else { s.2 };
+        if low < last {
+            return false;
+        }
+        last = low;
+        k += 1;
+    }
+    let mut i = 0;
+    while i < n {
+        let s = segs[i];
+        let high = if s.0 <= s.2 { s.2 } else { s.0 };
+        let mut j = i + 1;
+        while j < n {
+            let t = segs[j];
+            if high < t.0 && high < t.2 {
+                break;
+            }
+            if crossing(s, t) {
+                return false;
+            }
+            j += 1;
+        }
+        i += 1;
+    }
+    true
+}

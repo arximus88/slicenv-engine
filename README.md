@@ -2,14 +2,17 @@
 
 The slicing engine of [Slicenv](https://github.com/arximus88/slicenv), written in [Rattle](https://github.com/openrattleorg/rattle), a Rust-like language whose compiler checks proofs about the code.
 
-**It cannot print yet.** Version 0.1 draws a fast preview: the outer wall of every layer, in milliseconds, for Slicenv to show while OrcaSlicer or Bambu Studio is still slicing. The goal is a full engine.
+**It is an experiment: so far a Bambu Lab A1 has printed a cube and a small table on tree supports with it, both in PLA.** `preview` draws the walls and the infill of every layer in milliseconds, for Slicenv to show while OrcaSlicer or Bambu Studio is still slicing. `slice` writes G-code for a printer. The goal is a full engine.
 
 ```sh
-slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM]
-slicenv-engine --version    # slicenv-engine 0.1.1 protocol 1
+slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]
+                 [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]
+slicenv-engine slice MODEL.stl OUT.gcode --settings FILE
+slicenv-engine capabilities # {"preview":1,"slice":1}
+slicenv-engine --version    # slicenv-engine 0.2.0 protocol 1
 ```
 
-`MODEL.stl` is a binary STL in millimetres, already placed on the plate. Options are in micrometres. `OUT.gcode` has Bambu Studio's comments (`CHANGE_LAYER`, `Z_HEIGHT`, `FEATURE`, `LINE_WIDTH`) and is **for viewing only**. A one-line JSON report goes to stdout; `open_chains` above 0 means that the mesh has holes. The exit code is 0 on success, 1 for a bad file and 2 for bad options.
+`MODEL.stl` is a binary STL in millimetres, already placed on the plate. Lengths are in micrometres. By default there is one wall and no infill; `--inner-width`, for everything but the outer wall, is the same as `--width`, `--top` is 4 and `--bottom` is 3. `OUT.gcode` has Bambu Studio's comments (`CHANGE_LAYER`, `Z_HEIGHT`, `FEATURE`, `LINE_WIDTH`) and is **for viewing only**. A one-line JSON report goes to stdout; `open_chains` above 0 means that the mesh has holes. `capabilities` lists the commands, each with the version of its options and output; 0.1.1 and older do not have it. The exit code is 0 on success, 1 for a bad file and 2 for bad options.
 
 ## What is proved
 
@@ -17,9 +20,44 @@ The kernel in [`slicing`](slicing) works on whole micrometres and is proved, for
 
 - each triangle that crosses a layer gives exactly one segment, inside the triangle's bounding box;
 - a contour is drawn only after a proved check that it is closed;
+- a layer is written only after a proved check that no two lines of its walls and infill cross (they may touch);
 - each E value is the exact volume of the path so far, rounded down.
 
-The command line around it is proved memory safe and nothing more. Reading the STL, joining segments into contours, simplifying them and moving the wall half a line inwards are only tested. Overlapping parts are not merged.
+The command line around it is proved memory safe and nothing more. Reading the STL, joining segments into contours, simplifying them, merging parts that overlap, moving the walls inwards and choosing the infill are only tested.
+
+## Walls and infill
+
+Parts that overlap or touch are merged, and slits under 0.1 mm are closed. The outer wall keeps half a line from the contour, the second one is a whole line further, and the next ones overlap a little, as in OrcaSlicer. Where a detail is thinner than a line, its contour is drawn instead, down to 0.1 mm.
+
+A place is solid if one of the next `--top` layers does not cover it, or one of the last `--bottom` layers is not under it; the rest gets lines at 45 degrees, turned on every layer and joined along the walls. E is the volume of a line with round sides, so a cube with 100 % infill weighs what it should, within 2 %.
+
+A bridge reaches 3 lines over what it lies on. Its lines go in the direction in which the most of them lie on something at both ends, and of such directions in the one with the shortest lines.
+
+With `monotonicline` for `top_surface_pattern` or `bottom_surface_pattern`, `slice` draws single lines there, one after another in the same direction. With `only_one_wall_top`, a part of a layer with nothing at all above it has one wall; a step with more on top of it keeps them all.
+
+Places too narrow for a line, down to 0.12 mm, get one along their middle that is as wide as they are.
+
+## G-code for a printer
+
+`slice` is an experiment. It writes a whole file for one filament: machine limits, temperatures, speed and acceleration of each feature, retraction with a wipe and a lift, the fan, and slower lines on layers that would not have time to cool.
+
+`FILE` has the settings under OrcaSlicer's names, one `name = value` on a line, as in the `CONFIG_BLOCK` of its G-code. A missing setting, a value out of range or a model that does not fit on the plate is an error. So are vase mode, rafts, more than one nozzle and G-code flavours other than Marlin and Klipper. Settings that are left out without harm to the printer, such as ironing, are listed under `ignored` in the report.
+
+The start, end and layer change G-code come from the settings too, with OrcaSlicer's placeholders: `[name]`, `{expression}` and `{if}` with `{elsif}`, `{else}` and `{endif}`. A name that the engine does not know is an error, so nothing unfinished gets to a printer. For nine Bambu Lab printers with one nozzle (the A2L is not supported yet) the result is the same as OrcaSlicer 2.5.0 writes, give or take 0.002 mm.
+
+What the start G-code does not heat, the bed or the nozzle, is heated before it, and both are turned off at the end in any case.
+
+A skirt goes round everything, and a brim outside, inside holes or both. A wall that hangs over the layer below slows down gradually between the `overhang_*_speed` settings, and gets the fan of a bridge from `overhang_fan_threshold` on; one with nothing under it goes as fast as a bridge.
+
+The time comes from the speeds, accelerations and jerks of the printer. `M73` tells the printer how much is done and how many minutes are left. The print itself takes about as long as OrcaSlicer 2.5.0 says. Small layers take longer on an A1, because the time for a picture does not count as cooling here.
+
+With `enable_support`, what hangs over further than `support_threshold_angle` allows gets an upright support, down to the plate or to the part: lines far apart, closer ones in the top layers, and gaps of whole layers above and below. Tree supports have the same roof on thin branches, which lean round the part, meet and get thicker on the way down. They stand on the part only where they cannot reach the plate.
+
+With `auto_brim`, only things that are over 6 times as high as their foot is wide, or that stand on less than 50 mm², get a brim. This rule is ours, so its width is not the same as in OrcaSlicer.
+
+With `enable_arc_fitting`, at least four lines in a row that stay within 0.012 mm of a circle are written as one arc (`G2`, `G3`).
+
+The commands for a timelapse go after the walls of each layer, as in OrcaSlicer. The smooth one, which needs a wipe tower, is not there yet.
 
 ## Building
 
@@ -30,6 +68,7 @@ On x86-64 Linux with [Bazel](https://bazel.build), or Bazelisk. `toolchain.sh` d
 ./build.sh              # checks the proofs and builds for Linux
 ./build-windows.sh      # cross-compiles for Windows
 python3 tools/test.py   # tests
+uv run --script tools/fuzz.py   # compares the walls with Shapely on random scenes
 ./pack.sh               # dist/ for a release
 ```
 

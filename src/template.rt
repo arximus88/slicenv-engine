@@ -1,0 +1,469 @@
+// Copyright 2026 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! The placeholders of OrcaSlicer's start, end and layer change G-code: `[name]`, `{expression}` and
+//! `{if condition}` ... `{elsif condition}` ... `{else}` ... `{endif}`.
+//!
+//! What is not known is an error and never text for the printer.
+
+/// How deep brackets may go.
+const DEEPEST: usize = 100;
+
+#[derive(Clone, PartialEq)]
+pub enum Value {
+    Int(i64),
+    Num(f64),
+    Text(String),
+    Bool(bool),
+}
+
+impl Value {
+    fn number(&self) -> Result<f64, String> {
+        match self {
+            Value::Int(i) => Ok(*i as f64),
+            Value::Num(v) => Ok(*v),
+            Value::Text(t) => Err(format!("\"{}\" is not a number", t)),
+            Value::Bool(b) => Ok(if *b { 1.0 } else { 0.0 }),
+        }
+    }
+
+    fn yes(&self) -> Result<bool, String> {
+        Ok(self.number()? != 0.0)
+    }
+
+    fn show(&self) -> String {
+        match self {
+            Value::Int(i) => format!("{}", i),
+            Value::Num(v) => six(*v),
+            Value::Text(t) => t.clone(),
+            Value::Bool(b) => (if *b { "true" } else { "false" }).to_string(),
+        }
+    }
+}
+
+/// A number with six digits, as OrcaSlicer writes it, but never with an exponent.
+fn six(v: f64) -> String {
+    let mut digits = 5;
+    let mut size = v.abs();
+    while size >= 10.0 && digits > 0 {
+        size /= 10.0;
+        digits -= 1;
+    }
+    while size < 1.0 && digits < 9 {
+        size *= 10.0;
+        digits += 1;
+    }
+    let text = format!("{:.*}", digits, v);
+    let text = if text.contains('.') { text.trim_end_matches('0').trim_end_matches('.') } else { text.as_str() };
+    if text == "-0" { "0".to_string() } else { text.to_string() }
+}
+
+/// What the names stand for. The number is the index, if there is one.
+pub trait Names {
+    fn get(&self, name: &str, index: Option<usize>) -> Option<Value>;
+}
+
+struct Expression<'a> {
+    text: &'a [char],
+    at: usize,
+    names: &'a dyn Names,
+    /// Whether the value matters. What is skipped only has to be well formed.
+    live: bool,
+    deep: usize,
+}
+
+impl<'a> Expression<'a> {
+    fn new(text: &'a [char], names: &'a dyn Names, live: bool) -> Expression<'a> {
+        Expression { text, at: 0, names, live, deep: 0 }
+    }
+
+    fn space(&mut self) {
+        while self.at < self.text.len() && self.text[self.at].is_whitespace() {
+            self.at += 1;
+        }
+    }
+
+    fn take(&mut self, sign: &str) -> bool {
+        self.space();
+        let mut at = self.at;
+        for c in sign.chars() {
+            if at >= self.text.len() || self.text[at] != c {
+                return false;
+            }
+            at += 1;
+        }
+        self.at = at;
+        true
+    }
+
+    fn need(&mut self, sign: &str) -> Result<(), String> {
+        if self.take(sign) { Ok(()) } else { Err(format!("{} is missing", sign)) }
+    }
+
+    /// The word that comes next, without taking it.
+    fn word(&mut self) -> String {
+        self.space();
+        let mut out = String::new();
+        let mut at = self.at;
+        while at < self.text.len() && (self.text[at].is_ascii_alphanumeric() || self.text[at] == '_') {
+            out.push(self.text[at]);
+            at += 1;
+        }
+        out
+    }
+
+    fn take_word(&mut self, word: &str) -> bool {
+        if self.word() == word {
+            self.at += word.len();
+            return true;
+        }
+        false
+    }
+
+    fn whole(&mut self) -> Result<Value, String> {
+        let v = self.choice()?;
+        self.nothing()?;
+        Ok(v)
+    }
+
+    /// Whether this is the end.
+    fn nothing(&mut self) -> Result<(), String> {
+        self.space();
+        if self.at < self.text.len() { Err("the end is not clear".to_string()) } else { Ok(()) }
+    }
+
+    fn choice(&mut self) -> Result<Value, String> {
+        self.deep += 1;
+        if self.deep > DEEPEST {
+            return Err("too many brackets".to_string());
+        }
+        let test = self.either()?;
+        let out = if self.take("?") {
+            let live = self.live;
+            let first = live && test.yes()?;
+            self.live = first;
+            let a = self.choice()?;
+            self.need(":")?;
+            self.live = live && !first;
+            let b = self.choice()?;
+            self.live = live;
+            if first { a } else { b }
+        } else {
+            test
+        };
+        self.deep -= 1;
+        Ok(out)
+    }
+
+    fn either(&mut self) -> Result<Value, String> {
+        let mut a = self.both()?;
+        while self.take("||") || self.take_word("or") {
+            let live = self.live;
+            let known = live && a.yes()?;
+            self.live = live && !known;
+            let b = self.both()?;
+            a = Value::Bool(known || self.live && b.yes()?);
+            self.live = live;
+        }
+        Ok(a)
+    }
+
+    fn both(&mut self) -> Result<Value, String> {
+        let mut a = self.compared()?;
+        while self.take("&&") || self.take_word("and") {
+            let live = self.live;
+            let open = live && a.yes()?;
+            self.live = open;
+            let b = self.compared()?;
+            a = Value::Bool(open && b.yes()?);
+            self.live = live;
+        }
+        Ok(a)
+    }
+
+    fn compared(&mut self) -> Result<Value, String> {
+        let a = self.sum()?;
+        for sign in ["==", "!=", "<>", "<=", ">=", "<", ">"] {
+            if !self.take(sign) {
+                continue;
+            }
+            let b = self.sum()?;
+            if !self.live {
+                return Ok(Value::Bool(false));
+            }
+            let order = match (&a, &b) {
+                (Value::Text(x), Value::Text(y)) => x.as_str().cmp(y.as_str()),
+                _ => match a.number()?.partial_cmp(&b.number()?) {
+                    Some(o) => o,
+                    None => return Err("a number is not a number".to_string()),
+                },
+            };
+            return Ok(Value::Bool(match sign {
+                "==" => order.is_eq(),
+                "!=" | "<>" => order.is_ne(),
+                "<=" => order.is_le(),
+                ">=" => order.is_ge(),
+                "<" => order.is_lt(),
+                _ => order.is_gt(),
+            }));
+        }
+        Ok(a)
+    }
+
+    fn sum(&mut self) -> Result<Value, String> {
+        let mut a = self.product()?;
+        loop {
+            let sign = if self.take("+") { '+' } else if self.take("-") { '-' } else { return Ok(a) };
+            let b = self.product()?;
+            a = self.count(sign, a, b)?;
+        }
+    }
+
+    fn product(&mut self) -> Result<Value, String> {
+        let mut a = self.single()?;
+        loop {
+            let sign = if self.take("*") { '*' } else if self.take("/") { '/' } else if self.take("%") { '%' } else { return Ok(a) };
+            let b = self.single()?;
+            a = self.count(sign, a, b)?;
+        }
+    }
+
+    fn count(&self, sign: char, a: Value, b: Value) -> Result<Value, String> {
+        if !self.live {
+            return Ok(Value::Int(0));
+        }
+        if let (Value::Int(x), Value::Int(y)) = (&a, &b) {
+            // Two whole numbers stay whole, also when divided.
+            let v = match sign {
+                '+' => x.checked_add(*y),
+                '-' => x.checked_sub(*y),
+                '*' => x.checked_mul(*y),
+                '/' => x.checked_div(*y),
+                _ => x.checked_rem(*y),
+            };
+            return v.map(Value::Int).ok_or("the result is out of range".to_string());
+        }
+        if let (Value::Text(x), '+') = (&a, sign) {
+            return Ok(Value::Text(format!("{}{}", x, b.show())));
+        }
+        let (x, y) = (a.number()?, b.number()?);
+        let v = match sign {
+            '+' => x + y,
+            '-' => x - y,
+            '*' => x * y,
+            '/' => x / y,
+            _ => x % y,
+        };
+        if v.abs() < 1.0e12 { Ok(Value::Num(v)) } else { Err("the result is out of range".to_string()) }
+    }
+
+    fn single(&mut self) -> Result<Value, String> {
+        self.deep += 1;
+        if self.deep > DEEPEST {
+            return Err("too many brackets".to_string());
+        }
+        let v = self.atom()?;
+        self.deep -= 1;
+        Ok(v)
+    }
+
+    fn atom(&mut self) -> Result<Value, String> {
+        if self.take("(") {
+            let v = self.choice()?;
+            self.need(")")?;
+            return Ok(v);
+        }
+        if self.take("-") {
+            let v = self.single()?;
+            return self.count('-', Value::Int(0), v);
+        }
+        if self.take("+") {
+            return self.single();
+        }
+        if self.take("!") || self.take_word("not") {
+            let v = self.single()?;
+            return Ok(Value::Bool(self.live && !v.yes()?));
+        }
+        if self.take("\"") {
+            let mut out = String::new();
+            while self.at < self.text.len() && self.text[self.at] != '"' {
+                if self.text[self.at] == '\\' && self.at + 1 < self.text.len() {
+                    self.at += 1;
+                }
+                out.push(self.text[self.at]);
+                self.at += 1;
+            }
+            self.need("\"")?;
+            return Ok(Value::Text(out));
+        }
+        self.space();
+        let start = self.at;
+        while self.at < self.text.len() && (self.text[self.at].is_ascii_digit() || self.text[self.at] == '.') {
+            self.at += 1;
+        }
+        if self.at > start {
+            let digits: String = self.text[start..self.at].iter().collect();
+            if let Ok(i) = digits.parse::<i64>() {
+                return Ok(Value::Int(i));
+            }
+            return match digits.parse::<f64>() {
+                Ok(v) if v < 1.0e12 => Ok(Value::Num(v)),
+                _ => Err(format!("{} is not a number", digits)),
+            };
+        }
+        let name = self.word();
+        if name.is_empty() {
+            return Err("a value is missing".to_string());
+        }
+        self.at += name.len();
+        if self.take("(") {
+            return self.function(&name);
+        }
+        match name.as_str() {
+            "true" => return Ok(Value::Bool(true)),
+            "false" => return Ok(Value::Bool(false)),
+            _ => {}
+        }
+        let mut index = None;
+        if self.take("[") {
+            let i = self.choice()?;
+            self.need("]")?;
+            if self.live {
+                match i {
+                    Value::Int(i) if i >= 0 && i < 1000 => index = Some(i as usize),
+                    Value::Num(v) if v >= 0.0 && v < 1000.0 && v.fract() == 0.0 => index = Some(v as usize),
+                    _ => return Err(format!("{} has no such place", name)),
+                }
+            }
+        }
+        if !self.live {
+            return Ok(Value::Int(0));
+        }
+        self.names.get(&name, index).ok_or(format!("{} is not known", name))
+    }
+
+    fn function(&mut self, name: &str) -> Result<Value, String> {
+        let mut values = vec![self.choice()?];
+        while self.take(",") {
+            values.push(self.choice()?);
+        }
+        self.need(")")?;
+        if !self.live {
+            return Ok(Value::Int(0));
+        }
+        let first = values[0].number()?;
+        match (name, values.len()) {
+            ("max", 2) => Ok(values[if values[1].number()? > first { 1 } else { 0 }].clone()),
+            ("min", 2) => Ok(values[if values[1].number()? < first { 1 } else { 0 }].clone()),
+            ("int", 1) => Ok(Value::Int(first as i64)),
+            ("round", 1) => Ok(Value::Int(first.round() as i64)),
+            _ => Err(format!("{}() is not supported yet", name)),
+        }
+    }
+}
+
+/// One `{if}` that is still open.
+struct Branch {
+    /// Whether the text round it is written.
+    outside: bool,
+    /// Whether one of its branches has been chosen.
+    done: bool,
+    now: bool,
+    last: bool,
+}
+
+pub fn expand(text: &str, names: &dyn Names) -> Result<String, String> {
+    let all: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut open: Vec<Branch> = Vec::new();
+    let mut i = 0;
+    let mut line = 1;
+    while i < all.len() {
+        let live = open.last().map(|b| b.now).unwrap_or(true);
+        let c = all[i];
+        if c != '{' && c != '[' {
+            if c == '}' && live {
+                return Err(format!("line {}: a }} too many", line));
+            }
+            if c == '\n' {
+                line += 1;
+            }
+            if live {
+                out.push(c);
+            }
+            i += 1;
+            continue;
+        }
+        let end = match close(&all, i) {
+            Some(e) => e,
+            None => return Err(format!("line {}: {} is not closed", line, c)),
+        };
+        let inside = &all[i + 1..end];
+        let wrong = |e: String| format!("line {}: {}: {}", line, inside.iter().collect::<String>(), e);
+        i = end + 1;
+        if c == '[' {
+            if live {
+                let name: String = inside.iter().collect();
+                match names.get(name.trim(), None) {
+                    Some(v) => out.push_str(&v.show()),
+                    None => return Err(wrong("not known".to_string())),
+                }
+            }
+            continue;
+        }
+        let mut e = Expression::new(inside, names, live);
+        if e.take_word("if") {
+            let now = e.whole().and_then(|v| if live { v.yes() } else { Ok(false) }).map_err(wrong)?;
+            open.push(Branch { outside: live, done: now, now, last: false });
+        } else if e.take_word("elsif") {
+            let b = match open.last_mut() {
+                Some(b) if !b.last => b,
+                _ => return Err(wrong("there is no if".to_string())),
+            };
+            e.live = b.outside && !b.done;
+            let test = e.live;
+            b.now = e.whole().and_then(|v| if test { v.yes() } else { Ok(false) }).map_err(wrong)?;
+            b.done = b.done || b.now;
+        } else if e.take_word("else") {
+            e.nothing().map_err(wrong)?;
+            let b = match open.last_mut() {
+                Some(b) if !b.last => b,
+                _ => return Err(wrong("there is no if".to_string())),
+            };
+            b.now = b.outside && !b.done;
+            b.last = true;
+        } else if e.take_word("endif") {
+            e.nothing().map_err(wrong)?;
+            if open.pop().is_none() {
+                return Err(wrong("there is no if".to_string()));
+            }
+        } else {
+            let v = e.whole().map_err(wrong)?;
+            if live {
+                out.push_str(&v.show());
+            }
+        }
+    }
+    if open.is_empty() { Ok(out) } else { Err("an if has no endif".to_string()) }
+}
+
+/// Where the bracket at `start` is closed.
+fn close(all: &[char], start: usize) -> Option<usize> {
+    let curly = all[start] == '{';
+    let (mut quoted, mut escaped) = (false, false);
+    for i in start + 1..all.len() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match all[i] {
+            '\\' if quoted => escaped = true,
+            '\n' if !curly => return None,
+            '"' if curly => quoted = !quoted,
+            '}' if curly && !quoted => return Some(i),
+            ']' if !curly => return Some(i),
+            _ => {}
+        }
+    }
+    None
+}

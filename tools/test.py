@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Runs the built engine on small models and reads its G-code back: `tools/test.py [ENGINE]`."""
+"""Runs the built engine on small models and reads its G-code back: `tools/test.py [ENGINE [PART/PARTS]]`,
+for example `1/4` for the first of four parts to run at the same time."""
 import json, math, re, struct, subprocess, sys, tempfile
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from gcode import Print, area, layers, stl
 
 ENGINE = sys.argv[1] if len(sys.argv) > 1 else str(Path(__file__).parent.parent / "bazel-bin/slicenv_engine")
 FACES = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4),
@@ -15,13 +19,6 @@ def box(x0, y0, z0, x1, y1, z1, hole=False):
     return [tuple(v[i] for i in (f[::-1] if hole else f)) for f in FACES]
 
 
-def stl(tris):
-    out = bytes(80) + struct.pack("<I", len(tris))
-    for t in tris:
-        out += struct.pack("<12fH", 0, 0, 0, *(c for p in t for c in p), 0)
-    return out
-
-
 def run(data, *options):
     with tempfile.TemporaryDirectory() as d:
         model, out = Path(d, "m.stl"), Path(d, "o.gcode")
@@ -30,37 +27,552 @@ def run(data, *options):
         return r, layers(out.read_text()) if out.exists() else None
 
 
-def layers(text):
-    """[(z, height, [closed polygons])]; also checks each E against the path."""
-    out, at, e = [], None, 0.0
-    width = 0.42
-    for line in text.splitlines():
-        if line.startswith("; Z_HEIGHT:"):
-            out.append([float(line.split(":")[1]), None, []])
-        elif line.startswith("; LAYER_HEIGHT:"):
-            out[-1][1] = float(line.split(":")[1])
-        elif line.startswith("; LINE_WIDTH:"):
-            width = float(line.split(":")[1])
-        elif line == "G92 E0":
-            e = 0.0
-        elif line.startswith(("G0 X", "G1 X")):
-            w = {k: float(v) for k, v in re.findall(r"([XYE])(-?[0-9.]+)", line)}
-            p = (w["X"], w["Y"])
-            if line.startswith("G0"):
-                out[-1][2].append([p])
-            else:
-                step = (w["E"] - e) * math.pi * 0.875 ** 2 / (width * out[-1][1])
-                assert abs(step - math.dist(at, p)) < 0.002, line
-                e = w["E"]
-                out[-1][2][-1].append(p)
-            at = p
-    for layer in out:
-        assert all(p[0] == p[-1] for p in layer[2]), "a wall is not closed"
+def prism(points, z1=1.0):
+    """The sides are enough: a layer never meets a flat top."""
+    out = []
+    for (ax, ay), (bx, by) in zip(points, points[1:] + points[:1]):
+        out += [((ax, ay, 0), (bx, by, 0), (bx, by, z1)), ((ax, ay, 0), (bx, by, z1), (ax, ay, z1))]
     return out
 
 
-def area(p):
-    return sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(p, p[1:])) / 2
+def areas(layer, feature="Outer wall"):
+    return sorted(round(area(p), 2) for p in layer.walls.get(feature, []))
+
+
+PRINTER = {
+    "gcode_flavor": "marlin", "nozzle_diameter": "0.4", "printable_area": "0x0,256x0,256x256,0x256", "printable_height": "256",
+    "layer_height": "0.2", "initial_layer_print_height": "0.2", "wall_loops": "2", "sparse_infill_density": "15%",
+    "top_shell_layers": "4", "bottom_shell_layers": "3", "line_width": "0.42", "outer_wall_line_width": "0.42",
+    "inner_wall_line_width": "0.45", "sparse_infill_line_width": "0.45", "internal_solid_infill_line_width": "0.42",
+    "top_surface_line_width": "0", "initial_layer_line_width": "125%", "elefant_foot_compensation": "0.1",
+    "default_acceleration": "6000", "outer_wall_acceleration": "5000", "inner_wall_acceleration": "0", "bridge_acceleration": "50%",
+    "initial_layer_acceleration": "500", "travel_acceleration": "10000", "travel_speed": "500", "outer_wall_speed": "200",
+    "inner_wall_speed": "300", "sparse_infill_speed": "270", "internal_solid_infill_speed": "250", "top_surface_speed": "180",
+    "bridge_speed": "50", "initial_layer_speed": "50", "initial_layer_infill_speed": "105", "filament_diameter": "1.75",
+    "filament_flow_ratio": "0.98", "filament_density": "1.24", "filament_max_volumetric_speed": "12", "retraction_length": "0.8",
+    "retraction_speed": "30", "retraction_minimum_travel": "1", "z_hop": "0.4", "wipe": "1", "wipe_distance": "2",
+    "fan_min_speed": "60", "fan_max_speed": "80", "overhang_fan_speed": "100", "enable_overhang_bridge_fan": "1",
+    "close_fan_the_first_x_layers": "1", "reduce_fan_stop_start_freq": "1", "slow_down_layer_time": "6",
+    "fan_cooling_layer_time": "80", "slow_down_for_layer_cooling": "1", "slow_down_min_speed": "20",
+    "nozzle_temperature_initial_layer": "225", "nozzle_temperature": "215", "curr_bed_type": "Textured PEI Plate",
+    "textured_plate_temp_initial_layer": "65", "textured_plate_temp": "60", "seam_gap": "10%", "wall_sequence": "inner wall/outer wall",
+    "machine_start_gcode": "G28 ; home\\nG1 Z5 F600", "machine_end_gcode": "G1 Z{max_layer_z} F600\\nM84",
+    "layer_change_gcode": "M73 L{layer_num+1}",
+}
+
+
+def sliced(data, **changes):
+    """Runs `slice` with some settings changed, or left out if they are None."""
+    with tempfile.TemporaryDirectory() as d:
+        model, out, conf = Path(d, "m.stl"), Path(d, "o.gcode"), Path(d, "s.txt")
+        model.write_bytes(data)
+        conf.write_text("".join(f"; {k} = {v}\n" for k, v in {**PRINTER, **changes}.items() if v is not None), encoding="utf-8")
+        r = subprocess.run([ENGINE, "slice", str(model), str(out), "--settings", str(conf)], capture_output=True, text=True, encoding="utf-8", timeout=60)
+        return r, out.read_text() if out.exists() else None
+
+
+def table(at=100):
+    """A plate on two legs, so that there is a bridge."""
+    a = at
+    return stl(box(a, a, 0, a + 8, a + 20, 4) + box(a + 16, a, 0, a + 24, a + 20, 4) + box(a, a, 4, a + 24, a + 20, 8))
+
+
+def test_slice_is_safe_to_follow():
+    for data in (table(), stl(box(100, 100, 0, 120, 120, 6)), stl(prism([(128 + 9 * math.cos(i / 32 * math.pi), 128 + 9 * math.sin(i / 32 * math.pi)) for i in range(64)], 5.0))):
+        for flavor in ("marlin", "klipper"):
+            r, text = sliced(data, gcode_flavor=flavor)
+            assert r.returncode == 0, r.stderr
+            Print(text)
+            assert json.loads(r.stdout)["ignored"] == []
+
+
+def test_slice_top_has_one_wall_and_single_lines():
+    seen = {"top_surface_pattern": "monotonicline", "only_one_wall_top": "1"}
+    def layer(tris, k, **c):
+        r, text = sliced(stl(tris), **{**seen, **c})
+        assert r.returncode == 0, r
+        out = {}
+        for l in Print(text).lines:
+            if l[0] == k:
+                out.setdefault(l[1], []).append(l[2:4])
+        return out
+    cube = box(100, 100, 0, 120, 120, 6)
+    top, under, old = layer(cube, 29), layer(cube, 28), layer(cube, 29, top_surface_pattern="monotonic", only_one_wall_top="0")
+    assert "Inner wall" not in top and "Inner wall" in under and "Inner wall" in old
+    # Nothing goes along the wall, and the lines come one after another, also round a hole.
+    along = lambda ls: [l for l in ls if abs(abs(l[0][0] - l[1][0]) - abs(l[0][1] - l[1][1])) > 0.01]
+    assert along(old["Top surface"]) and not along(top["Top surface"])
+    for tris in (cube, cube + box(106, 106, 0, 112, 112, 6, hole=True)):
+        lines = layer(tris, 29)["Top surface"]
+        side = 1 if (lines[9][1][0] - lines[9][0][0]) * (lines[9][1][1] - lines[9][0][1]) < 0 else -1
+        place = lambda l: (l[0][0] + side * l[0][1], sorted(p[0] for p in l))
+        way = [place(l) for l in lines]
+        for i, (u, (a, b)) in enumerate(way):
+            for v, (c, d) in way[:i]:
+                assert not 0.1 < v - u < 0.8 or min(b, d) - max(a, c) < 0.5, (u, v)
+    # What has something on it keeps its walls, and next to it there may be a part that has not.
+    step = layer(cube + box(105, 105, 6, 115, 115, 8) + box(130, 100, 0, 140, 120, 6), 29)
+    assert {p[0] < 125 for l in step["Inner wall"] for p in l} == {True} and step["Top surface"]
+
+
+def test_slice_odd_corners():
+    # A sharp one at the very edge of the model, where rounding goes a micrometre too far.
+    for points in ([(119.5, 100), (123.5, 101), (123, 100)], [(96, 102), (107, 106), (105, 102)]):
+        r, _ = sliced(stl(prism(points[::-1], 0.6)))
+        assert r.returncode == 0, r.stderr
+    # Parts that are not quite the same for the walls and for what is inside them.
+    seen = dict(top_surface_pattern="monotonicline", only_one_wall_top="1", sparse_infill_density="100", elefant_foot_compensation="0")
+    for two in ([[(108.42, 111.57), (118.27, 104.7), (106.14, 108.29)], [(111.5, 109.5), (111.5, 110.5), (111, 111), (115, 110.5), (115.5, 109.5)]],
+                [[(110.64, 117.14), (111, 117.5), (111, 117.08), (111.5, 117), (113, 112), (110, 115.67)], [(111, 117.5), (113, 118), (113, 117.5)]]):
+        r, _ = sliced(stl([q for points in two for q in prism(points[::-1], 0.6)]), **seen)
+        assert r.returncode == 0, r.stderr
+
+
+def test_capabilities():
+    ask = lambda *a: subprocess.run([ENGINE, *a], capture_output=True, text=True, timeout=60)
+    r = ask("capabilities")
+    assert r.returncode == 0 and r.stdout.count("\n") == 1 and json.loads(r.stdout) == {"preview": 1, "slice": 1}, r
+    # Slicenv 0.2.0 looks for this end of the line.
+    assert ask("--version").stdout.strip().endswith("protocol 1") and ask("capabilities", "more").returncode == 2
+
+
+def test_slice_draws_what_the_preview_draws():
+    data = stl(box(100, 100, 0, 120, 120, 6))
+    _, text = sliced(data)
+    _, seen = run(data, "--walls", "2", "--inner-width", "450", "--infill", "15")
+    p = Print(text)
+    length = lambda k, f: sum(math.dist(l[2], l[3]) for l in p.lines if l[0] == k and l[1] == f)
+    for k in (5, 29):
+        for f, walls in seen[k].walls.items():
+            # Each wall stops 0.04 mm before its start.
+            want = sum(math.dist(a, b) for w in walls for a, b in zip(w, w[1:])) - 0.04 * len(walls)
+            assert abs(length(k, f) - want) < 0.005 * len(walls), (k, f)
+    # The first layer has lines of 0.5 mm and is pulled in by 0.1.
+    xs = [l[2][0] for l in p.lines if l[0] == 0 and l[1] == "Outer wall"]
+    assert (min(xs), max(xs)) == (100.35, 119.65)
+    used = sum(l[4] for l in p.lines)
+    assert abs(used - json.loads(sliced(data)[0].stdout)["filament_mm"]) < 0.02
+
+
+def test_slice_plastic_and_speed():
+    _, text = sliced(stl(box(60, 60, 0, 160, 160, 2)))
+    p = Print(text)
+    for layer, feature, a, b, feed, speed, push, fan in p.lines:
+        d = math.dist(a, b)
+        if d < 5:
+            continue
+        width = 0.5 if layer == 0 else {"Outer wall": 0.42, "Inner wall": 0.45, "Sparse infill": 0.45}.get(feature, 0.42)
+        area = (width - 0.2 * (1 - math.pi / 4)) * 0.2 * 0.98
+        assert abs(feed * math.pi * 0.875 ** 2 - d * area) < 0.002 * d * area
+        want = (50 if feature.endswith("wall") else 105) if layer == 0 else {"Outer wall": 200, "Inner wall": 300, "Sparse infill": 270, "Top surface": 180}.get(feature, 250)
+        assert abs(speed - min(want, 12 / area)) < 0.02, (layer, feature, speed)
+        assert push == (500 if layer == 0 else {"Outer wall": 5000}.get(feature, 6000)), (layer, feature, push)
+
+
+def test_slice_cools_small_layers():
+    small = stl(box(100, 100, 0, 112, 112, 4))
+    p = Print(sliced(small)[1])
+    assert all(t > 5.9 for t in p.times[1:-1]), p.times
+    assert p.fans[-2][1] == 204 and all(f == 0 for k, f in p.fans if k == 0), p.fans
+    # A tiny layer stops at the slowest speed.
+    assert abs(min(l[5] for l in Print(sliced(stl(box(100, 100, 0, 104, 104, 4)))[1]).lines) - 20) < 0.02
+    fast = Print(sliced(small, slow_down_for_layer_cooling="0")[1])
+    assert fast.times[5] < 5
+    # Only the bridge and the walls over nothing get the full fan.
+    bridge = Print(sliced(table())[1])
+    assert {l[1] for l in bridge.lines if l[7] == 255} == {"Bridge", "Outer wall", "Inner wall"} and {l[0] for l in bridge.lines if l[7] == 255} == {20}
+
+
+def test_slice_temperatures():
+    data = stl(box(100, 100, 0, 120, 120, 2))
+    steps = Print(sliced(data)[1]).steps
+    assert steps == [(-1, "M140 S65"), (-1, "M190 S65"), (-1, "M104 S225"), (-1, "M109 S225"), (1, "M104 S215"), (1, "M140 S60"), (9, "M104 S0"), (9, "M140 S0")], steps
+    # A start G-code that heats does it alone.
+    steps = Print(sliced(data, machine_start_gcode="M190 S65\\nM109 S225")[1]).steps
+    assert steps[:3] == [(-1, "M190 S65"), (-1, "M109 S225"), (1, "M104 S215")], steps
+
+
+def test_slice_start_gcode():
+    data = stl(box(100, 100, 0, 120, 120, 2))
+    # What the start G-code does not heat is heated before it.
+    for start, want in [("M190 S65", ["M104 S225", "M109 S225", "M190 S65"]), ("M109 S225", ["M140 S65", "M190 S65", "M109 S225"]),
+                        ("M190 S65\\nM104 S150", ["M190 S65", "M104 S150", "M109 S225"])]:
+        steps = [c for k, c in Print(sliced(data, machine_start_gcode=start)[1]).steps if k < 0]
+        assert steps == want, steps
+    # The nozzle comes down only over the part.
+    text = sliced(data, z_hop="0")[1]
+    moves = [l for l in text[text.index("use relative"):].splitlines() if l.startswith(("G1 X", "G1 Z"))]
+    assert moves[0].startswith("G1 X") and moves[1].startswith("G1 Z0.200"), moves[:2]
+
+
+def test_slice_filament_goes_first():
+    data = stl(box(100, 100, 0, 120, 120, 2))
+    plain = sliced(data)[1]
+    for empty in ('""', '"nil"', "nil", ""):
+        assert sliced(data, filament_retraction_length=empty, filament_z_hop=empty, filament_wipe=empty)[1] == plain, empty
+    assert "E-1.20000" in sliced(data, filament_retraction_length="1.2", wipe="0")[1]
+
+
+def test_slice_fan():
+    small = stl(box(100, 100, 0, 112, 112, 2))
+    p = Print(sliced(small, slow_down_layer_time="10", fan_cooling_layer_time="10", reduce_fan_stop_start_freq="0")[1])
+    assert {l[7] for l in p.lines if l[0] > 0} == {204}
+    # The fan comes back after a layer change that turns it off.
+    p = Print(sliced(small, layer_change_gcode="M106 S0")[1])
+    assert {l[7] for l in p.lines if l[0] > 0} == {204}
+
+
+def test_slice_pulls_back_over_what_is_seen():
+    # Two towers on a plate, with a top surface between them.
+    data = stl(box(100, 100, 0, 150, 120, 4) + box(102, 102, 3.9, 114, 118, 8) + box(136, 102, 3.9, 148, 118, 8))
+    Print(sliced(data)[1])
+    lazy = sliced(data, reduce_infill_retraction="1")[1]
+    Print(lazy, lazy=True)
+    # Under the top surface the way between the towers is free, across it is not.
+    def bare(text, z):
+        """The long ways with the filament not pulled back."""
+        out, at, back = [], None, True
+        for line in text[text.index(f"; Z_HEIGHT: {z}"):].split("; CHANGE_LAYER")[0].splitlines():
+            m = re.match(r"G1 X([0-9.]+) Y([0-9.]+)( E)?", line)
+            to = (float(m[1]), float(m[2])) if m else at
+            if m and not m[3] and not back and at and math.dist(at, to) > 15:
+                out.append(line)
+            at, back = to, True if " E-" in line else False if re.match("G1 E", line) else back
+        return out
+    assert bare(lazy, "3.400") and not bare(lazy, "4.000")
+
+
+def expanded(template, **changes):
+    """What the start G-code makes of a template, or None if it is refused."""
+    r, text = sliced(stl(box(100, 100, 0, 120, 120, 1)), machine_start_gcode="M109 S225\\n@" + template.replace("\\", "\\\\").replace("\n", "\\n") + "@", skirt_distance="2", **changes)
+    assert r.returncode in (0, 1) and (r.returncode == 0) == (text is not None) and "panic" not in r.stderr, (template, r)
+    return text and text.split("@")[1]
+
+
+def test_slice_expands_placeholders():
+    for template, want in [
+        ("[layer_num]/[total_layer_count] {layer_num+1}", "0/5 1"), ("{max_layer_z + 0.4}", "1.4"), ("{-0.02}", "-0.02"),
+        ("{nozzle_temperature_initial_layer[initial_extruder]-50}", "175"), ("[nozzle_diameter]", "0.4"),
+        ("{12.0/2.4053*60}", "299.339"), ("{100.0/3}", "33.3333"), ("{7/2} {7/2.0} {7%4}", "3 3.5 3"), ("{100000*60}", "6000000"), ("{1.0/3000}", "0.000333333"),
+        ("{outer_wall_volumetric_speed/2.4*60}", "300"), ("{(1+2)*3-4/2}", "7"), ("{max(3, 5.5)}", "5.5"), ("{min(3, 5.5)}", "3"),
+        ('{if curr_bed_type=="Textured PEI Plate"}A{else}B{endif}', "A"), ('{if curr_bed_type!="Textured PEI Plate"}A{else}B{endif}', "B"),
+        ("{if layer_num > 3}A{elsif layer_num == 0}B{elsif 1}C{else}D{endif}", "B"),
+        ("{if 0}{if 1}A{else}B{endif}{else}{if 0}C{else}D{endif}{endif}", "D"),
+        ("{if 0}{no_such_thing}[nor_this]{endif}E", "E"), ("{if 1 || no_such_thing}A{endif}", "A"), ("{1 == 2 ? no_such_thing : 5}", "5"),
+        ("{if !(1 > 2) && 2 <= 2}A{endif}", "A"), ("X{first_layer_print_min[0]} I{first_layer_print_size[1]}", "X98 I24"),
+        ("{nozzle_temperature[5]}", "215"), ("{nozzle_temperature[wall_loops]}", "215"), ('{"a\\\\"}', "a\\"),
+        ('{if filament_ids[0] == "123"}A{endif}', "A"), ('{filament_type[0]}{"}"}', "PLA}"),
+    ]:
+        got = expanded(template, filament_type="PLA", filament_ids='"123"')
+        assert got == want, (template, got, want)
+    for bad in ("{", "}", "[", "[layer_num", "{layer_num", "{}", "{1+}", "{(1}", "{1/0}", "{1.0/0}", "{1 2}", "{no_such_thing}", "[no_such_thing]", "{if 1}", "{endif}", "{else}",
+                "{if 1}A{else}B{else}C{endif}", "{if}A{endif}", "{if 0}A{else if 0}B{endif}", "{if 1}A{endif 1}", '{"a}', '{"a" * 2}', "{nozzle_temperature[-1]}", "{sqrt(2)}", "{" + "(" * 5000 + "1" + ")" * 5000 + "}", "{" + "-" * 5000 + "1}",
+                "{9223372036854775807 + 1}", "{99999999999999999999999999999999999}"):
+        assert expanded(bad) is None, bad
+
+
+def test_slice_other_fans():
+    cube = stl(box(100, 100, 0, 120, 120, 2))
+    fans = lambda **c: [l for l in sliced(cube, **c)[1].splitlines() if re.match("M106 P", l)]
+    assert fans() == []
+    assert fans(auxiliary_fan="1", additional_cooling_fan_speed="70", close_additional_fan_first_x_layers="1") == ["M106 P2 S0", "M106 P2 S178", "M106 P2 S0"]
+    assert fans(support_air_filtration="1", activate_air_filtration="1", during_print_exhaust_fan_speed="70", complete_print_exhaust_fan_speed="80") == ["M106 P3 S178", "M106 P3 S204"]
+
+
+def first_layer(p, feature):
+    return [l for l in p.lines if l[0] == 0 and l[1] == feature]
+
+
+def test_slice_skirt():
+    cube = stl(box(100, 100, 0, 120, 120, 2))
+    line = 0.5 - 0.2 * (1 - math.pi / 4)
+    p = Print(sliced(cube, skirt_loops="2", skirt_distance="3", skirt_height="2", skirt_speed="70")[1])
+    skirt = first_layer(p, "Skirt")
+    assert abs(min(l[2][0] for l in skirt) - (97 - 1.5 * line)) < 0.003 and p.lines[0][1] == "Skirt"
+    assert {l[0] for l in p.lines if l[1] == "Skirt"} == {0, 1} and {round(l[5]) for l in p.lines if l[1] == "Skirt" and l[0]} == {70}
+    # Corners are round: nothing is further away than the lines are.
+    away = lambda q: math.hypot(max(100 - q[0], q[0] - 120, 0), max(100 - q[1], q[1] - 120, 0))
+    assert all(3 + line / 2 - 0.05 < away(l[2]) < 3 + 1.5 * line + 0.003 for l in skirt)
+    # As many loops as the filament needs.
+    long = first_layer(Print(sliced(cube, skirt_loops="1", skirt_distance="3", min_skirt_length="20")[1]), "Skirt")
+    assert 20 < sum(l[4] for l in long) < 25
+    assert sliced(stl(box(1, 100, 0, 20, 120, 2)), skirt_loops="1", skirt_distance="3")[1] is None
+    assert sliced(stl(box(1, 100, 0, 20, 120, 2)))[1]
+
+
+def test_slice_skirt_keeps_away():
+    # A block that is wider from the third layer on: a high skirt goes round all of it.
+    step = stl(box(100, 100, 0, 110, 110, 0.4) + box(90, 90, 0.4, 120, 120, 2))
+    p = Print(sliced(step, skirt_loops="2", skirt_distance="2", skirt_height="5")[1])
+    assert all(not (89 < x < 121 and 89 < y < 121) for l in p.lines if l[1] == "Skirt" for x, y in l[2:4])
+    # The place that is left out is between two corners of the skirt or the brim.
+    long = stl(box(10, 30, 0, 110, 50, 2))
+    out = "40x20,60x20,60x29,40x29"
+    for extra in (dict(skirt_loops="1", skirt_distance="5"), dict(brim_type="outer_only", brim_width="5"), dict(skirt_loops="1", skirt_distance="3", brim_type="outer_only", brim_width="5")):
+        assert sliced(long, bed_exclude_area=out, **extra)[1] is None and sliced(long, **extra)[1], extra
+    assert sliced(long, bed_exclude_area=out)[1]
+    # What the printer measures stays on the plate.
+    text = sliced(stl(box(0, 0, 0, 20, 20, 1)), skirt_distance="2", machine_start_gcode="M109 S225\\nG29 X{first_layer_print_min[0]} I{first_layer_print_size[0]}")[1]
+    assert "G29 X0 I22\n" in text
+
+
+def test_slice_brim():
+    # A frame with a hole.
+    frame = stl(box(100, 100, 0, 130, 130, 2) + box(108, 108, 0, 122, 122, 2, hole=True))
+    line = 0.5 - 0.2 * (1 - math.pi / 4)
+    for kind, outer, inner in (("outer_only", 1, 0), ("inner_only", 0, 1), ("outer_and_inner", 1, 1), ("no_brim", 0, 0)):
+        p = Print(sliced(frame, brim_type=kind, brim_width="3", brim_object_gap="0.1")[1])
+        xs = [l[2][0] for l in first_layer(p, "Brim")]
+        assert any(x < 100 for x in xs) == bool(outer) and any(108 < x < 122 for x in xs) == bool(inner), kind
+        if outer:
+            assert abs(max(x for x in xs if x < 100) - (99.9 - line / 2)) < 0.003 and abs(min(xs) - (99.9 - 5.5 * line)) < 0.003
+        assert not any(l[1] == "Brim" for l in p.lines if l[0])
+    # The skirt goes round the brim.
+    p = Print(sliced(frame, brim_type="outer_only", brim_width="3", skirt_loops="1", skirt_distance="2")[1])
+    assert abs(min(l[2][0] for l in first_layer(p, "Skirt")) - (100 - 6 * line - 2 - line / 2)) < 0.003
+
+
+def test_slice_brim_only_where_it_is_needed():
+    def edge(tris):
+        r, text = sliced(stl(tris), brim_type="auto_brim")
+        assert r.returncode == 0, r.stderr
+        return [l[2] for l in first_layer(Print(text), "Brim")], json.loads(r.stdout)["ignored"]
+    at = lambda x, y, a, b, h: box(x, y, 0, x + a, y + b, h)
+    for size in ((20, 20, 20), (10, 10, 50), (150, 150, 3), (3, 3, 1)):
+        assert edge(at(50, 50, *size)) == ([], []), size
+    for size, want in (((3, 3, 10), 3), ((5, 5, 20), 4), ((10, 10, 120), 7), ((2, 40, 80), 7)):
+        got, ignored = edge(at(100, 100, *size))
+        # An even number of lines, so up to two more.
+        assert want - 0.6 < 100 - min(x for x, y in got) < want + 0.9 and not ignored, (size, min(got))
+    # Only the thin one of two, but a neighbour in the way gets it too.
+    assert max(x for x, y in edge(at(100, 100, 5, 5, 20) + at(150, 100, 20, 20, 20))[0]) < 111
+    assert max(x for x, y in edge(at(100, 100, 5, 5, 20) + at(110, 100, 20, 20, 20))[0]) > 133
+    # Four thin legs under one table stand well.
+    legs = [t for x in (100, 140) for y in (100, 140) for t in at(x, y, 4, 4, 30)]
+    assert edge(legs + box(100, 100, 30, 144, 144, 33))[0] == []
+    # With a wide gap as well, and something thin in the corner of an L is not a part of it.
+    text = sliced(stl(at(100, 100, 3, 3, 10) + at(112, 95, 20, 20, 20)), brim_type="auto_brim", brim_object_gap="7")[1]
+    assert not any(112 < x < 132 and 95 < y < 115 for l in first_layer(Print(text), "Brim") for x, y in l[2:4])
+    assert edge(at(100, 100, 50, 10, 10) + at(100, 100, 10, 50, 10) + at(130, 130, 4, 4, 60))[0]
+    # A skirt round it may not fit either.
+    for x, c in ((4.5, {}), (6, dict(skirt_loops="2", skirt_distance="3"))):
+        r, text = sliced(stl(at(x, 100, 5, 5, 20)), brim_type="auto_brim", **c)
+        assert r.returncode == 0 and json.loads(r.stdout)["ignored"] == ["brim_type"] and not first_layer(Print(text), "Brim"), r
+    # At the side of the plate there is no room for it, and the report says so.
+    assert edge(at(0, 100, 5, 5, 20)) == ([], ["brim_type"])
+
+
+HANG = dict(enable_overhang_speed="1", overhang_1_4_speed="0", overhang_2_4_speed="50", overhang_3_4_speed="30", overhang_4_4_speed="10",
+            overhang_fan_threshold="50%", slow_down_for_layer_cooling="0", filament_max_volumetric_speed="30")
+
+
+def test_slice_slows_down_on_overhangs():
+    # One side of a block leans out, the others are straight.
+    def lean(shift):
+        a, b = [(100, 100), (120, 100), (120, 120), (100, 120)], [(100, 100), (120 + shift * 20, 100), (120 + shift * 20, 120), (100, 120)]
+        v = [(*p, 0) for p in a] + [(*p, 4) for p in b]
+        return stl([tuple(v[i] for i in f) for f in FACES])
+    for shift, want, fan in ((0.05, 200, 0), (0.14, 150, 0), (0.238, 45, 1), (0.376, 18, 1), (0.5, 50, 1)):
+        p = Print(sliced(lean(shift), **HANG)[1])
+        for layer in (5, 12):
+            right = 120 + shift * (layer + 0.5) - 0.21
+            for l in p.lines:
+                if l[0] == layer and l[1] == "Outer wall" and math.dist(l[2], l[3]) > 1:
+                    if min(l[2][0], l[3][0]) > right - 0.01:
+                        assert abs(l[5] - want) < 1 and (l[7] == 255) == bool(fan), (shift, l)
+                    elif max(l[2][0], l[3][0]) < 110:
+                        assert l[5] == 200 and l[7] < 255, (shift, l)
+
+
+def test_slice_hanging_wall_only_where_it_hangs():
+    # The front of the upper block reaches over the lower one.
+    data = stl(box(100, 100, 0, 130, 120, 2) + box(100, 98, 2, 110, 120, 4))
+    p = Print(sliced(data, **HANG)[1])
+    slow = [l for l in p.lines if l[0] == 10 and l[1].endswith("wall") and l[5] < 100]
+    assert slow and all(max(l[2][1], l[3][1]) < 100.2 and l[5] < 51 and l[7] == 255 for l in slow) and sum(math.dist(l[2], l[3]) for l in slow if round(l[5]) == 50) > 20
+    assert not [l for l in p.lines if l[0] == 12 and l[1].endswith("wall") and l[5] < 100]
+    # A thin wall is drawn on its outline, but it does not hang.
+    thin = stl(box(100, 100, 0, 120, 100.3, 2) + box(110, 90, 1, 118, 95, 2))
+    p = Print(sliced(thin, **HANG)[1])
+    assert all(l[5] == 200 for l in p.lines if l[0] == 5 and l[1] == "Outer wall" and l[2][1] > 99)
+
+
+def turned(tris, angle):
+    s, c = math.sin(math.radians(angle)), math.cos(math.radians(angle))
+    return [tuple((128 + x * c - y * s, 128 + x * s + y * c, z) for x, y, z in t) for t in tris]
+
+
+def test_bridge_takes_the_short_way():
+    # Two walls 6 mm apart and 40 long, with a roof: the lines go from one to the other and lie on both.
+    room = box(-20, -5, 0, 20, -3, 4) + box(-20, 3, 0, 20, 5, 4) + box(-20, -5, 4, 20, 5, 6)
+    for angle in (0, 20, 45, 63, 117):
+        for option, want in ((None, angle + 90), ("30", 30)):
+            p = Print(sliced(stl(turned(room, angle)), bridge_angle=option)[1])
+            lines = [l for l in p.lines if l[1] == "Bridge"]
+            assert {l[0] for l in lines} == {20}
+            long = [l for l in lines if math.dist(l[2], l[3]) > 6]
+            off = [abs((math.degrees(math.atan2(l[3][1] - l[2][1], l[3][0] - l[2][0])) - want + 90) % 180 - 90) for l in long]
+            assert len(long) > (0 if option else 40) and max(off) < 0.1, (angle, option, max(off))
+    # A bridge does not go on behind a narrow top surface.
+    parts = box(100, 100, 0, 120, 120, 4) + box(130, 100, 0, 140, 120, 4) + box(100, 100, 4, 140, 120, 4.2)
+    p = Print(sliced(stl(parts + box(100, 100, 4.2, 119.2, 120, 6.2) + box(120, 100, 4.2, 140, 120, 6.2)))[1])
+    assert min(x for l in p.lines if l[1] == "Bridge" for x, y in l[2:4]) > 119
+    plastic = lambda **c: sum(l[4] for l in Print(sliced(stl(turned(room, 0)), **c)[1]).lines if l[1] == "Bridge")
+    assert abs(plastic(bridge_flow="0.8") / plastic() - 0.8) < 0.001
+
+
+def test_slice_tells_the_time():
+    data = stl(box(100, 100, 0, 140, 140, 6))
+    r, text = sliced(data)
+    told = [tuple(map(int, m)) for m in re.findall(r"^M73 P(\d+) R(\d+)$", text, re.M)]
+    assert told[0][0] == 0 and told[-1] == (100, 0) and told == sorted(told, key=lambda t: (t[0], -t[1])) and len(told) > 90
+    seconds = json.loads(r.stdout)["seconds"]
+    assert abs(told[0][1] * 60 - seconds) <= 31
+    h, m, s = re.search(r"total estimated time: (?:(\d+)h )?(?:(\d+)m )?(\d+)s$", text, re.M).groups()
+    assert int(h or 0) * 3600 + int(m or 0) * 60 + int(s) == seconds
+    # Speeding up takes time, so it is more than the length over the speed.
+    plain = sum(Print(text).times)
+    assert plain < seconds < 2 * plain, (plain, seconds)
+    assert "M73 P" not in sliced(data, disable_m73="1")[1]
+    # A move of 100 mm at 100 mm/s with 1000 mm/s² takes 1.1 s from stop to stop, and waiting takes as long as it says.
+    limits = {f"machine_max_jerk_{a}": "0" for a in "xyze"}
+    more = "\\nM204 S1000\\nG90\\nG1 X0 Y0 F6000" + "\\nG1 X100\\nG1 X0" * 50 + "\\nG4 S7\\nM400 P3000\\nG3 X0 Y0 I50 J0 F600"
+    base, longer = (json.loads(sliced(data, machine_start_gcode="G28" + m, **limits)[0].stdout)["seconds"] for m in ("", more))
+    assert abs(longer - base - (110 + 10 + 0.1 * math.pi * 100)) < 2, longer - base
+    # A slow Y does not matter to a move along X.
+    for axis, want in (("Y", 0), ("X", 90)):
+        start = "G28\\nG90\\nG1 X0 Y0 F6000" + f"\\nG1 {'X' if axis == 'Y' else 'Y'}100\\nG1 X0 Y0" * 5
+        times = [json.loads(sliced(data, machine_start_gcode=start, machine_max_speed_y=v, **limits)[0].stdout)["seconds"] for v in ("500", "10")]
+        plain = [json.loads(sliced(data, machine_start_gcode="G28", machine_max_speed_y=v, **limits)[0].stdout)["seconds"] for v in ("500", "10")]
+        assert abs(times[1] - plain[1] - (times[0] - plain[0]) - want) < 3, (axis, times, plain)
+    # Nothing is told where the printer may not read it.
+    start = "M622 J1\\nG4 S200\\nG4 S200\\nM623\\nM620 S0A\\nG4 S200\\nG4 S200\\nM621 S0A"
+    text = sliced(table(), machine_start_gcode=start, wipe_distance="5")[1]
+    for a, b in (("M622 J1", "M623"), ("M620 S0A", "M621 S0A"), ("; WIPE_START", "; WIPE_END")):
+        assert text.count(a) and not any("M73 P" in piece.split(b + "\n")[0] for piece in text.split(a + "\n")[1:]), a
+    assert text.count("M73 P100") == 1
+
+
+SUPPORT = dict(enable_support="1", support_type="normal(auto)", support_line_width="0.42", support_speed="150", support_interface_speed="80",
+               slow_down_for_layer_cooling="0", filament_max_volumetric_speed="30")
+
+
+def test_slice_support():
+    def held(tris, **c):
+        r, text = sliced(stl(tris), **{**SUPPORT, **c})
+        assert r.returncode == 0, r.stderr
+        p = Print(text)
+        layers = {}
+        for l in p.lines:
+            if l[1].startswith("Support"):
+                layers.setdefault(l[0], []).append(l)
+        return layers, json.loads(r.stdout)["ignored"]
+    tee = box(120, 120, 0, 130, 140, 6) + box(105, 120, 6, 145, 140, 8)
+    layers, ignored = held(tee)
+    # One layer of air under what is held, and before that two with lines close together.
+    assert sorted(layers) == list(range(29)) and ignored == []
+    assert [{l[1] for l in layers[k]} for k in (26, 27, 28)] == [{"Support"}, {"Support interface"}, {"Support interface"}]
+    assert {round(l[5]) for l in layers[10]} == {150} and {round(l[5]) for l in layers[28]} == {80}
+    # Beside the part there are 0.35 mm, and half a line.
+    assert all(min(abs(l[2][0] - 120), abs(l[2][0] - 130)) > 0.53 and not 120 < l[2][0] < 130 for ls in layers.values() for l in ls if 120.5 < l[2][1] < 139.5)
+    assert min(l[2][0] for l in layers[0]) < 103.5 and 104 < min(l[2][0] for l in layers[1]) < 105.5
+    assert sorted(held(tee, support_top_z_distance="0.4")[0]) == list(range(28))
+    # On the part there is a gap as well, and nothing at all if it may only stand on the plate.
+    cee = box(120, 120, 0, 140, 140, 2) + box(120, 120, 2, 125, 140, 6) + box(120, 120, 6, 140, 140, 8)
+    assert sorted(held(cee)[0]) == list(range(11, 29))
+    assert held(cee, support_on_build_plate_only="1")[0] == {}
+    assert sorted(held(tee, support_on_build_plate_only="1")[0]) == list(range(29))
+    # Things that hold themselves, and types that are not done like that.
+    assert held(box(120, 120, 0, 130, 140, 6))[0] == {} and held(tee, support_type="normal(manual)") == ({}, ["support_type"])
+    # A side that leans out by 50 degrees stands, and one by 65 does not.
+    def lean(angle):
+        a, b, d = [(120, 120), (130, 120), (130, 130), (120, 130)], [], 6 * math.tan(math.radians(angle))
+        v = [(x, y, 0) for x, y in a] + [(120, 120, 6), (130 + d, 120, 6), (130 + d, 130, 6), (120, 130, 6)]
+        return [tuple(v[i] for i in f) for f in FACES]
+    assert held(lean(50))[0] == {} and len(held(lean(65))[0]) > 25
+    # On the plate it keeps a layer of air as well, where the part is wider just above.
+    flare = box(120, 120, 0, 130, 130, 0.2) + box(116, 116, 0.2, 134, 134, 0.4) + box(100, 100, 0.4, 150, 150, 2)
+    assert not any(116 < x < 134 and 116 < y < 134 for l in held(flare)[0].get(0, []) for x, y in l[2:4])
+    # Where walls leave no room for it further down, it stands on them, a layer above.
+    for gap in (0.025, 0.05):
+        tight = box(120, 120, 0, 130, 121, 8) + box(130, 120, 6, 132, 121, 8) + box(120, 118, 0, 134, 120 - gap, 3) + box(120, 121 + gap, 0, 134, 123, 3)
+        got = held(tight, line_width="0.42", initial_layer_line_width="0.5")[0]
+        assert not got or min(got) in (0, 16), (gap, sorted(got))
+    # A brim outside leaves alone what stands in a hole.
+    ring = box(100, 100, 0, 140, 140, 8) + box(110, 110, 0, 130, 130, 6, hole=True)
+    ring = [q for q in ring] + box(110, 110, 6, 130, 130, 8)
+    assert 0 in held(ring, brim_type="outer_only", brim_width="10")[0]
+    # The brim and the skirt go round it.
+    for c in (dict(brim_type="outer_only", brim_width="3"), dict(skirt_loops="2", skirt_distance="2")):
+        layers, _ = held(tee, **c)
+        assert len(layers) == 29
+
+
+def test_slice_tree_support():
+    def held(tris, **c):
+        r, text = sliced(stl(tris), **{**SUPPORT, "support_type": "tree(auto)", **c})
+        assert r.returncode == 0 and json.loads(r.stdout)["ignored"] == [], r
+        layers = {}
+        for l in Print(text).lines:
+            if l[1].startswith("Support"):
+                layers.setdefault(l[0], []).append(l)
+        return layers
+    spots = lambda ls: {(round(p[0]), round(p[1])) for l in ls for p in l[2:4]}
+    tee = box(120, 120, 0, 130, 140, 16) + box(105, 120, 16, 145, 140, 18)
+    layers = held(tee)
+    assert sorted(layers) == list(range(79))
+    # The same roof with the same gap as over upright ones, on thin branches that become a few thick ones.
+    roof = held(tee, support_type="normal(auto)")
+    assert {l[1] for k in (77, 78) for l in layers[k]} == {"Support interface"} and len(layers[78]) == len(roof[78])
+    assert len(spots(layers[1])) < len(spots(layers[70])) and sum(l[4] for k in range(1, 77) for l in layers[k]) < 0.8 * sum(l[4] for k in range(1, 77) for l in roof[k])
+    assert all(not (119.5 < x < 130.5 and 119.5 < y < 140.5) for ls in layers.values() for l in ls for x, y in l[2:4])
+    # Over a wide foot the branches lean out to the plate, if they are high enough, and a low one stands on it.
+    foot = lambda z: box(120, 120, 0, 140, 140, 2) + box(120, 120, 2, 125, 140, z) + box(120, 120, z, 140, 140, z + 2)
+    over = lambda ls: any(126 < x < 138 and 122 < y < 138 for x, y in spots(ls))
+    high, low = held(foot(20)), held(foot(5))
+    assert not over(high[11]) and 0 in high and over(low[11]) and not over(low.get(10, []))
+    # On the plate only, what no branch can hold stays bare.
+    closed = box(100, 100, 0, 140, 140, 2) + box(118, 118, 2, 122, 122, 5) + box(110, 110, 5, 130, 130, 7)
+    assert held(closed, support_on_build_plate_only="1") == {} and min(held(closed)) == 11
+    # A branch that does get to the plate is not cut where it passes over the part's foot, and no roof goes further than the branches.
+    post = box(120, 120, 0, 140, 140, 1) + box(120, 120, 1, 124, 140, 16) + box(120, 120, 16, 140, 140, 18)
+    assert len(held(post, support_on_build_plate_only="1")[78]) == len(held(post)[78])
+    # One that cannot go on in a narrow hole does not take what it holds with it.
+    ring = lambda a, b, *hole: box(100, 100, a, 112, 112, b) + box(*hole[:2], a, *hole[2:], b, hole=True)
+    wide = (102, 102, 110, 110)
+    for m in (0, 0.2):
+        pit = box(100, 100, 0, 112, 112, 1) + ring(1, 6, 103.8 - m, 104.1 - m, 108.6 + m, 109.4 + m) + ring(6, 12, *wide) + box(100, 100, 12, 112, 112, 13.2)
+        layers = held(pit)
+        assert len(layers.get(58, [])) > 5 and 31 in layers, sorted(layers)
+    # At the edge of the plate there is room for branches as well.
+    beam = box(0.6, 20, 0, 3.6, 23, 12) + box(0.6, 50, 0, 3.6, 53, 12) + box(0.6, 20, 12, 3.6, 53, 13.6)
+    layers = held(beam)
+    assert {round(y / 5) for l in layers[56] for _, y in l[2:4]} >= set(range(5, 10)) and 0 in layers
+    # The roof ends where the part does. Under a thin fin it may be wider.
+    for kind in ("tree(auto)", "normal(auto)"):
+        ends = [p for l in held(tee, support_type=kind)[78] for p in l[2:4]]
+        assert abs(min(x for x, _ in ends) - 105.21) < 0.03 and abs(max(y for _, y in ends) - 139.79) < 0.03, kind
+        fin = held(box(120, 120, 0, 130, 140, 16) + box(105, 120, 16, 120, 120.5, 18) + box(120, 120, 16, 130, 140, 18), support_type=kind)
+        assert min(p[0] for l in fin[78] for p in l[2:4]) < 106, kind
+    # Lower than a branch is, or narrower.
+    assert held(box(120, 120, 0, 130, 130, 0.6) + box(110, 120, 0.6, 130, 130, 2)) != {}
+
+
+def test_slice_refuses_what_it_cannot_do():
+    cube = stl(box(100, 100, 0, 120, 120, 2))
+    for name, value in [("spiral_mode", "1"), ("raft_layers", "2"), ("z_offset", "0.1"), ("gcode_flavor", "reprapfirmware"),
+                        ("nozzle_diameter", "0.4,0.4"), ("nozzle_temperature", "20"), ("nozzle_temperature", None), ("nozzle_temperature", "nan"),
+                        ("outer_wall_speed", "0"), ("layer_height", "0.5"), ("printable_area", None), ("printable_height", "1"),
+                        ("curr_bed_type", "Glass"), ("bed_exclude_area", "0x0,110x0,110x110,0x110"), ("textured_plate_temp", "500"),
+                        ("machine_start_gcode", "M104 S{no_such_setting}"), ("layer_change_gcode", "{if layer_num > 3}M1"),
+                        ("machine_end_gcode", "G1 X[first_layer_center]")]:
+        r, text = sliced(cube, **{name: value})
+        assert r.returncode == 1 and r.stderr.strip() and text is None, (name, value, r)
+    for data in (stl(box(-5, 0, 0, 15, 20, 2)), stl(box(250, 0, 0, 260, 20, 2)), stl(box(100, 100, 0, 120, 120, 2)[:-1]), stl(box(100, 100, 0, 120, 120, 0.05))):
+        r, text = sliced(data)
+        assert r.returncode == 1 and r.stderr.strip() and text is None, r
+    r, _ = sliced(cube, fuzzy_skin="all", brim_type="brim_ears")
+    assert json.loads(r.stdout)["ignored"] == ["fuzzy_skin", "brim_type"]
 
 
 def test_version():
@@ -71,15 +583,16 @@ def test_version():
 def test_cube_keeps_its_place():
     r, got = run(stl(box(-5, 100, 0, 15, 120, 20)))
     assert r.returncode == 0 and len(got) == 100
-    for k, (z, h, walls) in enumerate(got):
-        assert abs(z - 0.2 * (k + 1)) < 1e-9 and h == 0.2 and len(walls) == 1
+    for k, layer in enumerate(got):
+        walls = layer.walls["Outer wall"]
+        assert abs(layer.z - 0.2 * (k + 1)) < 1e-9 and layer.height == 0.2 and len(walls) == 1
         assert abs(area(walls[0]) - 19.58 ** 2) < 0.01
         assert {min(p[0] for p in walls[0]), max(p[0] for p in walls[0])} == {-4.79, 14.79}
 
 
 def test_first_layer_and_heights():
     _, got = run(stl(box(0, 0, 0, 10, 10, 1)), "--first-layer", "300", "--layer", "100")
-    assert [round(g[0], 3) for g in got] == [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
+    assert [round(g.z, 3) for g in got] == [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0]
     # A layer exists only if its middle is inside the model.
     assert len(run(stl(box(0, 0, 0, 10, 10, 0.29)))[1]) == 1
     assert len(run(stl(box(0, 0, 0, 10, 10, 0.31)))[1]) == 2
@@ -88,14 +601,265 @@ def test_first_layer_and_heights():
 
 def test_hole_grows():
     _, got = run(stl(box(0, 0, 0, 20, 20, 2) + box(5, 5, -0.0, 15, 15, 2, hole=True)))
-    for _, _, walls in got:
+    for layer in got:
+        walls = layer.walls["Outer wall"]
         a = sorted(area(p) for p in walls)
         assert len(a) == 2 and abs(a[0] + 10.42 ** 2) < 0.01 and abs(a[1] - 19.58 ** 2) < 0.01
 
 
 def test_thin_detail_is_still_drawn():
     _, got = run(stl(box(0, 0, 0, 10, 0.3, 1)))
-    assert all(len(w) == 1 and abs(area(w[0]) - 3.0) < 0.01 for _, _, w in got)
+    assert all(areas(g) == [3.0] for g in got)
+
+
+def test_overlapping_and_touching_parts_join():
+    # A cross of two bars, 20 x 4 each: its wall has 12 corners.
+    _, got = run(stl(box(0, 8, 0, 20, 12, 1) + box(8, 0, 0, 12, 20, 1)))
+    assert all(len(g.walls["Outer wall"]) == 1 and len(g.walls["Outer wall"][0]) == 13 for g in got)
+    # Two halves of a 20 x 10 plate, with nothing, a micrometre or 0.09 mm between them, are one.
+    for gap in (0, 0.001, 0.09):
+        _, got = run(stl(box(0, 0, 0, 10, 10, 1) + box(10 + gap, 0, 0, 20, 10, 1)))
+        assert all(areas(g) == [round(19.58 * 9.58, 2)] for g in got), gap
+    _, got = run(stl(box(0, 0, 0, 10, 10, 1) + box(10.12, 0, 0, 20.12, 10, 1)))
+    assert all(len(areas(g)) == 2 for g in got)
+    # The same part twice is one part. A part inside another does not show.
+    _, got = run(stl(box(0, 0, 0, 10, 10, 1) * 2 + box(3, 3, 0, 6, 6, 1)))
+    assert all(areas(g) == [round(9.58 ** 2, 2)] for g in got)
+
+
+def test_part_in_a_hole():
+    ring = box(0, 0, 0, 20, 20, 1) + box(5, 5, 0, 15, 15, 1, hole=True)
+    _, got = run(stl(ring + box(8, 8, 0, 12, 12, 1)))
+    assert all(areas(g) == [round(-(10.42 ** 2), 2), round(3.58 ** 2, 2), round(19.58 ** 2, 2)] for g in got)
+    # A part that fills the hole leaves none.
+    _, got = run(stl(ring + box(4, 4, 0, 16, 16, 1)))
+    assert all(areas(g) == [round(19.58 ** 2, 2)] for g in got)
+
+
+def test_neck_between_two_plates():
+    def plates(neck):
+        a, b = 5 - neck / 2, 5 + neck / 2
+        return stl(prism([(0, 0), (10, 0), (10, a), (20, a), (20, 0), (30, 0), (30, 10), (20, 10), (20, b), (10, b), (10, 10), (0, 10)]))
+    # Wide enough for a wall on each side: one loop.
+    _, got = run(plates(1.0))
+    assert all(len(areas(g)) == 1 for g in got)
+    # Thinner than a line: the neck is drawn round its own contour, and does not leave the model.
+    _, got = run(plates(0.3))
+    assert all(areas(g) == [3.0, round(9.58 ** 2, 2), round(9.58 ** 2, 2)] for g in got)
+
+
+def test_inner_walls():
+    _, got = run(stl(box(0, 0, 0, 10, 10, 1)), "--walls", "3")
+    # The second wall is a whole line from the outer one, the next ones overlap a little.
+    for g in got:
+        assert areas(g) == [round(9.58 ** 2, 2)]
+        want = [(9.58 - 2 * d) ** 2 for d in (0.42 + 0.42 - 0.2 * (1 - math.pi / 4), 0.42)]
+        assert all(abs(a - b) < 0.02 for a, b in zip(areas(g, "Inner wall"), want, strict=True))
+    _, got = run(stl(box(0, 0, 0, 10, 10, 1)), "--walls", "2", "--inner-width", "450")
+    assert all(abs(areas(g, "Inner wall")[0] - (9.58 - 0.87) ** 2) < 0.02 for g in got)
+    # Only as many as fit.
+    _, got = run(stl(box(0, 0, 0, 10, 2, 1)), "--walls", "50")
+    assert all(len(areas(g, "Inner wall")) == 1 for g in got)
+    # One wall by default.
+    assert all("Inner wall" not in g.walls for g in run(stl(box(0, 0, 0, 10, 10, 1)))[1])
+
+
+def test_edges_that_are_almost_parallel():
+    # They cross many times within a few micrometres of height, over 100 mm.
+    tops = [(466, 4, 99599, 9), (186, 5, 99522, 10), (407, 10, 99709, 6), (456, 7, 99747, 9),
+            (950, 7, 99093, 9), (510, 8, 99351, 9), (831, 3, 99071, 9)]
+    r, got = run(stl([t for a, b, c, d in tops for t in prism([(50, -5), (c / 1000, d / 1000), (a / 1000, b / 1000)])]))
+    assert r.returncode == 0 and all(len(areas(g)) == 3 for g in got), r.stderr
+
+
+def test_wall_stays_inside_at_a_blunt_tip():
+    tip = [(4.986, 0), (5.014, 0), (5.734, 2), (5.734, 3), (5.007, 3), (5.007, 3.2), (4.993, 3.2), (4.993, 3), (4.266, 3), (4.266, 2)]
+    r, got = run(stl(prism(tip) + box(0, -2, 0, 1, -1, 1)), "--width", "60")
+    assert r.returncode == 0 and all(min(y for w in g.walls["Outer wall"] for x, y in w if x > 2) >= 0 for g in got), r.stderr
+
+
+def features(layer):
+    return sorted(layer.lines)
+
+
+def length(layer, feature):
+    return sum(math.dist(a, b) for p in layer.lines.get(feature, []) for a, b in zip(p, p[1:]))
+
+
+def test_no_step_at_a_dent():
+    # Two plates that meet at 23 degrees, with a dent of 0.07 mm: the second wall has no step there.
+    _, got = run(stl(prism([(0, 0), (12, 0), (12, 10), (-11, 10), (-11, -4.75), (-0.03, -0.065)])), "--walls", "3")
+    for wall in got[0].walls["Inner wall"]:
+        for a, b, c in zip(wall, wall[1:], wall[2:]):
+            turn = math.atan2((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]), (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]))
+            assert turn > math.radians(-50), (a, b, c)
+
+
+def test_arm_as_wide_as_three_lines():
+    # The second wall would go into the arm and back on the same line.
+    for turn, wide in [(t, w) for t in (0, 12, 40, 77) for w in (1.26, 1.262, 1.265, 1.268)]:
+        s, c = math.sin(math.radians(turn)), math.cos(math.radians(turn))
+        shape = [(0, 0), (10, 0), (10, 10 - wide), (20, 10 - wide), (20, 10), (0, 10)]
+        _, got = run(stl(prism([(x * c - y * s, x * s + y * c) for x, y in shape])), "--walls", "2")
+        assert max(x * c + y * s for w in got[0].walls["Inner wall"] for x, y in w) < 10.5, (turn, wide)
+
+
+def test_solid_cube_weighs_what_it_should():
+    r, got = run(stl(box(0, 0, 0, 20, 20, 4)), "--walls", "2", "--inner-width", "450", "--infill", "100")
+    assert r.returncode == 0, r.stderr
+    for g in got:
+        assert abs(g.plastic / (20 * 20 * 0.2) - 1) < 0.02, g.plastic
+
+
+def test_solid_bottom_and_top():
+    _, got = run(stl(box(0, 0, 0, 20, 20, 4)), "--walls", "2", "--infill", "15", "--top", "4", "--bottom", "3")
+    solid, sparse = ["Internal solid infill"], ["Sparse infill"]
+    assert [features(g) for g in got] == [["Bottom surface"]] + [solid] * 2 + [sparse] * 13 + [solid] * 3 + [["Top surface"]]
+    # Three layers of 20 need as much plastic as the density says.
+    inside = 20 - 2 * (0.42 + 0.42 + 0.0)
+    want = 0.15 * inside ** 2 / (0.42 - 0.2 * (1 - math.pi / 4))
+    # The way along the wall from one line to the next comes on top of that.
+    across = lambda g: sum(math.dist(a, b) for p in g.lines["Sparse infill"] for a, b in zip(p, p[1:]) if min(abs(a[0] - b[0]), abs(a[1] - b[1])) > 0.01)
+    assert all(abs(across(g) / want - 1) < 0.05 for g in got[3:16])
+    # Nothing without --infill, and only the skin with --infill 0.
+    assert not any(g.lines for g in run(stl(box(0, 0, 0, 20, 20, 4)))[1])
+    _, got = run(stl(box(0, 0, 0, 20, 20, 4)), "--infill", "0")
+    assert features(got[0]) == ["Bottom surface"] and features(got[10]) == []
+
+
+def test_solid_only_where_nothing_covers():
+    # A tower 10 wide on a plate 30 wide: the plate is solid round the tower, sparse under it.
+    _, got = run(stl(box(0, 0, 0, 30, 30, 4) + box(10, 10, 3.9, 20, 20, 8)), "--walls", "2", "--infill", "15")
+    last = got[19]
+    assert "Top surface" in features(last) and "Sparse infill" in features(last)
+    assert all(9 < x < 21 and 9 < y < 21 for p in last.lines["Sparse infill"] for x, y in p)
+    assert not any(10.5 < x < 19.5 and 10.5 < y < 19.5 for p in last.lines["Top surface"] for x, y in p)
+    # A roof wider than its stem: a bridge round the stem.
+    _, got = run(stl(box(10, 10, 0, 20, 20, 4) + box(0, 0, 4, 30, 30, 8)), "--walls", "2", "--infill", "15")
+    assert "Bridge" in features(got[20]) and "Bridge" not in features(got[21])
+
+
+def test_fine_circle_stays_round():
+    # However many sides it has, no point of the wall is over 0.01 mm off, corners and middles alike.
+    for sides in (200, 1000, 5000):
+        ring = [(19 * math.cos(2 * math.pi * i / sides), 19 * math.sin(2 * math.pi * i / sides)) for i in range(sides)]
+        _, got = run(stl(prism(ring)))
+        for g in got:
+            (wall,) = g.walls["Outer wall"]
+            points = wall + [((a[0] + b[0]) / 2, (a[1] + b[1]) / 2) for a, b in zip(wall, wall[1:])]
+            assert max(abs(math.hypot(*p) - 18.79) for p in points) < 0.01, sides
+
+
+def at(tris, z):
+    return [tuple((x, y, h + z) for x, y, h in t) for t in tris]
+
+
+def test_shapes_that_share_their_corners_are_not_alike():
+    # Every corner of the second one is next to an edge of the square, but half of the square is missing.
+    square, half = [(0, 0), (20, 0), (20, 20), (0, 20)], [(0, 0), (20, 0), (20, 20), (19, 20), (0.01, 0.5), (0, 20)]
+    for low, high in ((square, half), (half, square)):
+        r, got = run(stl(prism(low, 2.0) + at(prism(high, 2.0), 2)), "--walls", "2", "--infill", "15")
+        assert r.returncode == 0, r.stderr
+        assert ("Bridge" in features(got[10])) == (high is square)
+
+
+def test_hollow_when_asked():
+    for size in (4, 20):
+        _, got = run(stl(box(0, 0, 0, size, size, 2)), "--walls", "2", "--infill", "0", "--top", "0", "--bottom", "0")
+        assert not any(g.lines for g in got)
+    # One wall much thinner than the infill: the infill stays inside.
+    r, got = run(stl(box(0, 0, 0, 20, 20, 1)), "--width", "100", "--inner-width", "800", "--infill", "15")
+    assert r.returncode == 0 and all(0.1 < c < 19.9 for g in got for ps in g.lines.values() for p in ps for q in p for c in q), r.stderr
+
+
+def test_corner_next_to_the_first_point():
+    # The contour ends 0.02 mm from where it began.
+    _, got = run(stl(prism([(0, 0), (10, 0), (10, 10), (0.019, 10), (0.019, 0.05), (0.019, 0.001)])), "--width", "200")
+    # The wall is 0.1 mm inside the side that is at 0.019.
+    assert all(abs(min(x for x, y in g.walls["Outer wall"][0] if y > 5) - 0.119) < 0.007 for g in got)
+
+
+def test_gaps_are_filled():
+    # Between the two sides of a wall 1.1 mm thick there are 0.3 mm.
+    def fill(data, *options):
+        r, got = run(data, "--walls", "2", "--infill", "15", *options)
+        assert r.returncode == 0, r.stderr
+        return got
+    for thick in (1.0, 1.1, 1.2):
+        for g in fill(stl(box(0, 0, 0, 30, thick, 1))):
+            lines = g.lines["Gap infill"]
+            assert all(abs(y - thick / 2) < 0.002 for p in lines for x, y in p[1:-1]) and length(g, "Gap infill") > 28.5
+            assert abs(g.plastic / (30 * thick * 0.2) - 1) < 0.05, (thick, g.plastic)
+    # Round a tube it is one line, as long as the middle of its side.
+    ring = lambda r, way: [(20 + r * math.cos(way * i * math.pi / 90), 20 + r * math.sin(way * i * math.pi / 90)) for i in range(180)]
+    got = fill(stl(prism(ring(10, 1)) + prism(ring(8.9, -1))))
+    assert all(p[0] == p[-1] for g in got for p in g.lines["Gap infill"][-1:] if len(g.lines["Gap infill"]) == 1)
+    assert all(abs(length(g, "Gap infill") - 2 * math.pi * 9.45) < 0.6 for g in got)
+    # It gets narrower with the wall, and ends where it is too narrow.
+    r, got = run(stl(prism([(0, 0), (30, 0), (30, 0.8), (0, 1.3)])), "--walls", "2", "--infill", "15")
+    assert max(x for p in got[1].lines["Gap infill"] for x, y in p) < 27.5
+    # No gaps, no lines. Nor without infill, where only walls were asked for.
+    assert not any("Gap infill" in g.lines for g in fill(stl(box(0, 0, 0, 20, 20, 1))) + run(stl(box(0, 0, 0, 30, 1.1, 1)), "--walls", "2")[1])
+
+
+def test_slice_fills_gaps():
+    p = Print(sliced(stl(box(100, 100, 0, 130, 101.1, 2)), gap_infill_speed="77", slow_down_for_layer_cooling="0")[1])
+    gap = [l for l in p.lines if l[1] == "Gap infill" and l[0]]
+    assert gap and {round(l[5]) for l in gap} == {77}
+    assert sliced(stl(box(100, 100, 0, 130, 101.1, 2)), gap_infill_speed="0.0")[1]
+    # A bar at 45 degrees where the infill only just fits, and does not on some layers: each has one or the other.
+    s = math.sqrt(0.5)
+    for thick in (1.9, 1.94, 1.96, 1.98, 2.0, 2.04):
+        bar = [(100 + (x - y) * s, 100 + (x + y) * s) for x, y in ((0, 0), (60, 0), (60, thick), (0, thick))]
+        p = Print(sliced(stl(prism(bar, 1.4)), bottom_shell_layers="7", elefant_foot_compensation="0", initial_layer_line_width="0.42")[1])
+        for k in range(1, 7):
+            used = sum(l[4] for l in p.lines if l[0] == k) * math.pi * 0.875 ** 2 / 0.98
+            assert 0.93 < used / (60 * thick * 0.2) < 1.04, (thick, k, used / (60 * thick * 0.2))
+    # 0.3 mm of plastic between the walls.
+    assert all(abs(l[4] * math.pi * 0.875 ** 2 / math.dist(l[2], l[3]) - (1.1 - 0.84 + 0.2 * (1 - math.pi / 4)) * 0.2 * 0.98) < 0.002 for l in gap if math.dist(l[2], l[3]) > 5)
+
+
+def test_slice_draws_arcs():
+    ring = lambda r, way, n: [(120 + r * math.cos(way * i * 2 * math.pi / n), 120 + r * math.sin(way * i * 2 * math.pi / n)) for i in range(n)]
+    tube = stl(prism(ring(12, 1, 200), 2) + prism(ring(9, -1, 200), 2))
+    (plain, a), (short, b) = (sliced(tube, enable_arc_fitting=v) for v in ("0", "enabled"))
+    assert "\nG3 " in b and "\nG2 " in b and "\nG3 " not in a and "\nG2 " not in a
+    p, q = Print(a), Print(b)
+    assert abs(sum(l[4] for l in p.lines) - sum(l[4] for l in q.lines)) < 1e-3 * sum(l[4] for l in p.lines)
+    assert abs(json.loads(plain.stdout)["seconds"] - json.loads(short.stdout)["seconds"]) <= 5
+    # The walls are round, and there are far fewer commands.
+    for l in q.lines:
+        if l[1] == "Outer wall" and l[0]:
+            assert min(abs(math.dist(l[2], (120, 120)) - r) for r in (11.79, 9.21)) < 0.013, l
+    walls = lambda text: len(re.findall(r"^G[123] X.* E", text.split("; CHANGE_LAYER")[5].split("FEATURE: Outer wall")[1].split("; FEATURE")[0], re.M))
+    assert walls(b) < walls(a) / 5, (walls(a), walls(b))
+    # The time is about the same, whatever limits the acceleration. On an arc there are no corners to slow down at.
+    for c in ({k: "0" for k in PRINTER if k.endswith("_acceleration")}, {"machine_max_acceleration_x": "200", "machine_max_acceleration_y": "200", "machine_max_jerk_x": "1", "machine_max_jerk_y": "1"}):
+        x, y = (json.loads(sliced(tube, enable_arc_fitting=v, slow_down_for_layer_cooling="0", **c)[0].stdout)["seconds"] for v in ("0", "1"))
+        assert abs(x - y) < 0.2 * x, (x, y)
+    # What has corners keeps them.
+    for shape in (ring(12, 1, 12), ring(3, 1, 16), [(100, 100), (120, 100), (120, 120), (100, 120)]):
+        assert not Print(sliced(stl(prism(shape, 2)), enable_arc_fitting="1")[1]).arcs
+
+
+def test_slice_timelapse():
+    cube = stl(box(100, 100, 0, 120, 120, 2))
+    away = "M622 J1\\nG92 E0\\nG1 Z{max_layer_z + 0.4}\\nG1 X0 F18000\\nM400 P300\\nM971 S11 ; {layer_num} {if in_head_wrap_detect_zone}in{else}out{endif}\\nG1 X30\\nM623"
+    r, text = sliced(cube, time_lapse_gcode=away)
+    assert json.loads(r.stdout)["ignored"] == []
+    # After the walls, before the infill, with the height of this layer. It has to work with and without pictures.
+    for k, layer in enumerate(text.split("; CHANGE_LAYER")[1:]):
+        before, after = layer.split("M622 J1\n")
+        assert "FEATURE: Outer wall" in before and "surface" not in before and "infill" not in before and "wall" not in after
+        assert f"G1 Z{round(0.2 * (k + 1) + 0.4, 6):g}\n" in after and f"M971 S11 ; {k} out\n" in after, after[:200]
+    a, b = Print(text), Print(text, skip=True)
+    assert a.lines == b.lines and len(a.lines) == len(Print(sliced(cube)[1]).lines)
+    assert "0 in\n" in sliced(cube, time_lapse_gcode=away, head_wrap_detect_zone="110x110,130x110,130x130,110x130")[1]
+    # Without moves the nozzle goes straight on.
+    still = Print(sliced(cube, time_lapse_gcode="M971 S11 C10 O0")[1])
+    assert still.lines == Print(sliced(cube)[1]).lines
+    r, text = sliced(cube, time_lapse_gcode=away, timelapse_type="1")
+    assert json.loads(r.stdout)["ignored"] == ["timelapse_type"] and "M971" not in text
 
 
 def test_open_mesh_is_counted():
@@ -122,15 +886,16 @@ def test_bad_input_is_an_error():
     for data in (b"", b"solid x\n", good[:-1], bytes(84), bytes(80) + b"\xff" * 4, bytes(nan)):
         r, got = run(data)
         assert r.returncode == 1 and r.stderr and got is None, data[:20]
-    for options in (["--layer", "0"], ["--layer"], ["--width", "x"], ["--what", "5"]):
+    for options in (["--layer", "0"], ["--layer"], ["--width", "x"], ["--what", "5"], ["--infill", "101"], ["--infill", "-1"]):
         assert run(good, *options)[0].returncode == 2
 
 
 failed = 0
-for name, test in [(n, t) for n, t in globals().items() if n.startswith("test_")]:
+part, parts = map(int, sys.argv[2].split("/")) if len(sys.argv) > 2 else (1, 1)
+for name, test in [(n, t) for n, t in globals().items() if n.startswith("test_")][part - 1::parts]:
     try:
         test()
-        print("ok    ", name)
+        print("ok    ", name, flush=True)
     except Exception as e:
         failed += 1
         print("FAILED", name, type(e).__name__, e)
