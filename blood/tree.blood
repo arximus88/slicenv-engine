@@ -1,0 +1,466 @@
+// SPDX-License-Identifier: Apache-2.0
+// Supports like trees. Branches start under what hangs over, and on the way
+// down they lean round the part, meet and get thicker.
+namespace slicenv
+
+// Lengths are in millimetres.
+@derive(Copy)
+priv struct Growth {
+    // How far a branch may go sideways in one layer.
+    lean: f32
+    // How far apart the branches start.
+    apart: f64
+    // The radius at the top, and how much it grows in one layer: at first,
+    // and then. And where the first of these ends.
+    tip: f64
+    swell: f32
+    taper: f32
+    thin: f32
+    // The gap beside the part.
+    beside: f32
+    // Empty layers under what is held, and layers of the roof on the branches.
+    above: u32
+    below: u32
+    roof: u64
+    plate_only: bool
+}
+
+// A branch keeps away from the part as if it had the next of these radii.
+priv const SIZES: [f64; 4] = [0.5, 1.0, 2.0, 3.5]
+
+// Branches this far apart lean towards each other.
+priv const REACH: f64 = 20.0
+
+@derive(Copy)
+priv struct Limb {
+    at: Point
+    radius: f64
+    // How many started.
+    weight: f64
+    // Which list says what it holds.
+    list: u64
+    // Whether there is a way down to the plate.
+    down: bool
+    gone: bool = false
+}
+
+// A place that is held: its layer and its island.
+@derive(Copy)
+priv struct Hold { layer: u64, part: u64 }
+
+@inline
+priv fn size_of(radius: f64) -> u64 {
+    for i in 0..4u64 { if radius <= SIZES[i] { return i } }
+    3
+}
+
+@inline
+priv fn way_to_point(a: Point, b: Point) -> f64 { dot(sub(a, b), sub(a, b)).sqrt() }
+
+// Whether `p` is in one of the islands.
+priv fn covers(c: Contours, p: Point) -> bool {
+    let within = false
+    for ring in c.rings {
+        if p.x < ring.lo.x || p.x > ring.hi.x || p.y < ring.lo.y || p.y > ring.hi.y { continue }
+        if inside(p, c.points.view_of()[ring.begin..ring.end]) { within = !within }
+    }
+    within
+}
+
+// The nearest point on the outline of `c`, and a little further out.
+priv fn way_out(c: Contours, p: Point) -> Option<Point> {
+    let best = std.f64.INFINITY
+    let out = p
+    for ring in c.rings {
+        let dx = most(most(ring.lo.x - p.x, p.x - ring.hi.x), 0.0)
+        let dy = most(most(ring.lo.y - p.y, p.y - ring.hi.y), 0.0)
+        if dx * dx + dy * dy >= best { continue }
+        let a = c.points[ring.end - 1]
+        for b in c.points.view_of()[ring.begin..ring.end] {
+            let d = sub(b, a)
+            let long = dot(d, d)
+            if long > 0.0 {
+                let t = least(most(dot(sub(p, a), d) / long, 0.0), 1.0)
+                let q = Point { x: a.x + d.x * t, y: a.y + d.y * t }
+                let far = dot(sub(p, q), sub(p, q))
+                if far < best {
+                    best = far
+                    // The outside is on the right of an edge.
+                    let l = 0.003 / long.sqrt()
+                    out = Point { x: q.x + d.y * l, y: q.y - d.x * l }
+                }
+            }
+            a = b
+        }
+    }
+    if best == std.f64.INFINITY { .None } else { .Some(out) }
+}
+
+// Adds a place where a branch starts under `part`, if it is not too close to
+// another one.
+priv fn add_start(part: Contours, g: Growth, shut: Contours, p: Point, least_way: f64, mut out: Vec<Point>) {
+    // Too close to the part it moves away, but stays under what it holds.
+    let q = p
+    if covers(shut, p) {
+        q = way_out(shut, p) ?? p
+        if way_to_point(p, q) >= 0.5 * g.apart || covers(shut, q) || !covers(part, q) { return }
+    }
+    for o in out { if way_to_point(q, o) < least_way { return } }
+    out.push(q)
+}
+
+// The places where branches start under `part`, at least one for each that
+// has room for it.
+priv fn find_starts(part: Contours, g: Growth, shut: Contours, mut w: Bench) -> Vec<Point> {
+    let out: Vec<Point> = []
+    // A branch that is all under the part is best, but a narrow one gets one
+    // as well.
+    let inner = inset(part, g.tip, mut w)
+    if inner.rings.is_empty() { inner = inset(part, 0.5 * g.tip, mut w) }
+    if inner.rings.is_empty() { inner = inset(part, 0.125 * g.tip, mut w) }
+    for i in 0..inner.rings.len() {
+        if inner.rings[i].hole { continue }
+        // Along the edge first: the roof must not hang down there.
+        let j = i
+        while j != NONE {
+            let ring = inner.rings[j]
+            let ahead = 0.0
+            let gone = 0.0
+            for e in ring.begin..ring.end {
+                let a = inner.points[e]
+                let b = inner.points[if e + 1 == ring.end { ring.begin } else { e + 1 }]
+                let long = way_to_point(a, b)
+                while ahead < gone + long {
+                    let t = (ahead - gone) / long
+                    add_start(part, g, shut, Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }, 0.6 * g.apart, mut out)
+                    ahead += 0.25 * g.apart
+                }
+                gone += long
+            }
+            j = ring.link
+        }
+        // The same places for all parts.
+        let row = (inner.rings[i].lo.y / g.apart).ceil()
+        let cuts: Vec<f64> = []
+        while row * g.apart < inner.rings[i].hi.y {
+            // Only the crossings of this row are looked at, or a big plate
+            // would take too long.
+            let y = row * g.apart + 0.0005
+            cuts.clear()
+            j = i
+            while j != NONE {
+                let ring = inner.rings[j]
+                let a = inner.points[ring.end - 1]
+                for b in inner.points.view_of()[ring.begin..ring.end] {
+                    if (a.y < y) != (b.y < y) { cuts.push(a.x + (b.x - a.x) * (y - a.y) / (b.y - a.y)) }
+                    a = b
+                }
+                j = ring.link
+            }
+            cuts.sort_unstable_by { a, b => a.cmp(b) }
+            for k in 0..cuts.len() / 2 {
+                let column = (cuts[2 * k] / g.apart).ceil()
+                while column * g.apart < cuts[2 * k + 1] {
+                    add_start(part, g, shut, Point { x: column * g.apart, y }, 0.6 * g.apart, mut out)
+                    column += 1.0
+                }
+            }
+            row += 1.0
+        }
+    }
+    out
+}
+
+// Where branches of radius `size` touch something on layer `k`.
+priv fn find_touch(stack: Stack, k: u64, g: Growth, size: f64, never: Contours, mut w: Bench) -> Contours fails { Invalid } {
+    let own = outset(rough_shape(stack, k), size + g.beside.to_f64(), mut w)?
+    let edges: Vec<Link> = []
+    add_edges(own, 1, mut edges)
+    let done: Vec<u64> = [stack.of[k]]
+    for i in (k + 1)..=std.num.min(k + g.above.to_u64(), stack.of.len() - 1) {
+        if done.contains(stack.of[i]) { continue }
+        done.push(stack.of[i])
+        // What is just above needs a gap below it only.
+        let more = outset(rough_shape(stack, i), size, mut w)?
+        add_edges(more, 1, mut edges)
+    }
+    if !never.rings.is_empty() {
+        let more = outset(never, size, mut w)?
+        add_edges(more, 1, mut edges)
+    }
+    resolve(move edges, .Positive, mut w)?
+}
+
+// From where branches cannot get to the plate, if they touch something at
+// `touch`. From the middle of what is shut below there is no way out in one
+// layer.
+priv fn find_stuck(touch: Sheets, high: u64, lean: f64) -> Sheets fails { Invalid } {
+    let out = Sheets {}
+    let w = Bench {}
+    let still = false
+    for k in 0..high {
+        let alike = k > 0 && touch.at[k] == touch.at[k - 1]
+        if alike && still { out.at.push(out.list.len() - 1); continue }
+        if k == 0 { out.list.push(sheet(touch, 0).to_owned()) } else {
+            let core = inset(out.list[out.list.len() - 1], lean, mut w)
+            let all = if core.rings.is_empty() { sheet(touch, k).to_owned() } else { together(sheet(touch, k), core, mut w)? }
+            still = alike && same(all, out.list[out.list.len() - 1])
+            if !still { out.list.push(move all) }
+        }
+        out.at.push(out.list.len() - 1)
+    }
+    out
+}
+
+priv fn add_circle(b: Limb, mut out: Contours) {
+    let begin = out.points.len()
+    for i in 0..24u64 {
+        let (s, c) = std.f64.sin_cos(i.to_f64() / 12.0 * std.f64.PI)
+        out.points.push(Point { x: b.at.x + b.radius * c, y: b.at.y + b.radius * s })
+    }
+    let area2 = twice_area(out.points.view_of()[begin..begin + 24])
+    out.rings.push(Ring {
+        begin, end: begin + 24, area2
+        lo: Point { x: b.at.x - b.radius, y: b.at.y - b.radius }, hi: Point { x: b.at.x + b.radius, y: b.at.y + b.radius }
+    })
+}
+
+@inline
+priv fn on_plate(plate: Contours, p: Point, r: f64) -> Point {
+    let lo = plate.rings[0].lo
+    let hi = plate.rings[0].hi
+    Point {
+        x: if hi.x - lo.x > 2.0 * r { least(most(p.x, lo.x + r), hi.x - r) } else { p.x }
+        y: if hi.y - lo.y > 2.0 * r { least(most(p.y, lo.y + r), hi.y - r) } else { p.y }
+    }
+}
+
+// The nearest branch to `now[i]` that goes to the same place, and only of
+// those without a partner if `partners` has them. They are sorted by x.
+priv fn neighbour_of(now: [Limb], partners: [u64], i: u64) -> (u64, f64) {
+    let b = now[i]
+    let best = NONE
+    let nearest = REACH
+    for up in 0..2u64 {
+        let k = i
+        while if up == 0 { k + 1 < now.len() } else { k > 0 } {
+            k = if up == 0 { k + 1 } else { k - 1 }
+            let o = now[k]
+            if (o.at.x - b.at.x).abs() > nearest { break }
+            if o.gone || o.down != b.down || (!partners.is_empty() && partners[k] != NONE) { continue }
+            let d = way_to_point(o.at, b.at)
+            if d < nearest { nearest = d; best = k }
+        }
+    }
+    (best, nearest)
+}
+
+// Whom each branch goes to. Two that are close go to each other. Under an
+// even roof all of them have a neighbour just as far away on both sides, and
+// if each one followed the next they would never meet.
+priv fn pair_up(now: [Limb]) -> Vec<u64> {
+    let out = Vec.filled(now.len(), NONE)
+    for i in 0..now.len() {
+        if out[i] != NONE { continue }
+        let (any, d) = neighbour_of(now, [], i)
+        let (free, far) = neighbour_of(now, out, i)
+        if free != NONE && far <= 1.2 * d {
+            out[i] = free
+            out[free] = i
+        } else { out[i] = any }
+    }
+    out
+}
+
+// The part of `s` that branches of a size have to stay out of.
+priv struct Shut { touch: Sheets, stuck: Sheets }
+
+@inline
+priv fn walls_of(s: Shut, down: bool, j: u64) -> view Contours from { s } { if down { sheet(s.stuck, j) } else { sheet(s.touch, j) } }
+
+// Whether so little of a branch is over the part that what it held needs
+// something else.
+priv fn hangs_free(stack: Stack, b: Limb, j: u64, below: u64) -> bool {
+    let on: u64 = 0
+    for k in 0..9u64 {
+        let (s, c) = std.f64.sin_cos(k.to_f64() * std.f64.PI / 4.0)
+        let r = if k == 8 { 0.0 } else { 0.7 * b.radius }
+        let p = Point { x: b.at.x + r * c, y: b.at.y + r * s }
+        for i in (if j > below { j - below } else { 0 })..=j { if covers(rough_shape(stack, i), p) { on += 1; break } }
+    }
+    on < 4
+}
+
+// Puts the branches in each layer under `held` into `out`, and gives back
+// what no branch can hold.
+priv fn grow_branches(stack: Stack, held: Sheets, g: Growth, yard: Yard, high: u64, mut out: Sheets) -> Sheets needs { std.tasks.Tasks } fails { Invalid } {
+    let lean = g.lean.to_f64()
+    let rest = blank(stack.of.len())
+    // Where each size of them may not be.
+    let which: Vec<u64> = []
+    let numbers: Vec<u64> = []
+    for k in 0..high {
+        let alike = k > 0
+        for i in k..=(k + g.above.to_u64()) {
+            if !alike { break }
+            let a = if i < stack.of.len() { stack.of[i] } else { NONE }
+            if a != stack.of[i - 1] { alike = false }
+        }
+        if !alike { which.push(k) }
+        numbers.push(which.len() - 1)
+    }
+    let tasks: Vec<u64> = []
+    for s in 0..4u64 { for k in which { tasks.push(4 * k + s) } }
+    let shut: Vec<Shut> = []
+    for _ in 0..4u64 { shut.push(Shut { touch: Sheets { at: numbers.clone() }, stuck: Sheets {} }) }
+    let i: u64 = 0
+    let touches = gather(std.tasks.par_map_dynamic(tasks, 1, { t =>
+        let w = Bench {}
+        try { find_touch(stack, t / 4, g, SIZES[t % 4], yard.closed, mut w)? }
+    }))?
+    for c in move touches {
+        shut[tasks[i] % 4].touch.list.push(move c)
+        i += 1
+    }
+    let sizes: Vec<u64> = [0, 1, 2, 3]
+    i = 0
+    let stuck = std.tasks.par_map_dynamic(sizes, 1, { s => try { find_stuck(shut[s].touch, high, lean)? } })
+    for s in move stuck {
+        shut[i].stuck = (move s)?
+        i += 1
+    }
+
+    // Where they start does not depend on the others.
+    which.clear()
+    for k in g.roof..high { if has(held, k) { which.push(k) } }
+    let seeds = std.tasks.par_map_dynamic(which, 1, { k =>
+        let w = Bench {}
+        let c = sheet(held, k)
+        let found: Vec<Vec<Point>> = []
+        if k >= g.roof + 2 {
+            for i in 0..c.rings.len() {
+                found.push(if c.rings[i].hole { [] } else { find_starts(island(c, i), g, sheet(shut[0].touch, k - g.roof), mut w) })
+            }
+        }
+        found
+    })
+    let seed_of = Vec.filled(high, NONE)
+    for i in 0..which.len() { seed_of[which[i]] = i }
+
+    let now: Vec<Limb> = []
+    let holds: Vec<Vec<Hold>> = []
+    let lost: Vec<Hold> = []
+    for step in 0..high {
+        let j = high - 1 - step
+        // Those from the layer above, a little further down.
+        let below: Vec<Limb> = []
+        now.sort_unstable_by { a, b => a.at.x.cmp(b.at.x).then(a.at.y.cmp(b.at.y)).then(a.list.cmp(b.list)) }
+        let partners = pair_up(now)
+        for i in 0..now.len() {
+            if now[i].gone { continue }
+            let b = now[i]
+            let old = b.radius
+            let from = b.at
+            let wish = b.at
+            let k = partners[i]
+            let d = if k == NONE { 0.0 } else { way_to_point(now[k].at, from) }
+            // It has just become one with another.
+            if k != NONE && now[k].gone {
+                let (other, far) = neighbour_of(now, [], i)
+                k = other
+                d = far
+            }
+            if k != NONE {
+                let o = now[k]
+                if d <= 2.0 * lean {
+                    // They are one from here on. Without a way to the plate
+                    // it goes to the part.
+                    let all = b.weight + o.weight
+                    let at = Point { x: (b.at.x * b.weight + o.at.x * o.weight) / all, y: (b.at.y * b.weight + o.at.y * o.weight) / all }
+                    if way_to_point(at, b.at) <= 1.5 * lean && way_to_point(at, o.at) <= 1.5 * lean && !covers(walls_of(shut[size_of(old)], b.down, j), at) {
+                        now[k].gone = true
+                        wish = at
+                        let thicker = most(old, o.radius)
+                        b.radius = most(thicker, least((old * old + o.radius * o.radius).sqrt(), 1.15 * thicker))
+                        b.weight = all
+                        for m in 0..holds[o.list].len() { holds[b.list].push(holds[o.list][m]) }
+                    }
+                } else if 0.5 * d < j.to_f64() * lean {
+                    let t = least(lean, 0.5 * d) / d
+                    wish = Point { x: b.at.x + (o.at.x - b.at.x) * t, y: b.at.y + (o.at.y - b.at.y) * t }
+                }
+            }
+            // Thicker, if there is room for it. Then as it was, then without
+            // a way to the plate, and at last thinner.
+            let more = least(b.radius + (if b.radius < g.thin.to_f64() { g.swell } else { g.taper }).to_f64(), SIZES[3])
+            let limit = most(way_to_point(wish, from), lean) * 1.05 + 0.003
+            let thin = least(old, SIZES[0])
+            let radii: [f64; 6] = [more, old, thin, old, 0.7 * old, thin]
+            let placed = false
+            for t in 0..(if g.plate_only { 3u64 } else { 6u64 }) {
+                let down = b.down && t < 3
+                let r = radii[t]
+                let walls = walls_of(shut[size_of(r)], down, j)
+                for turn in 0..2u64 {
+                    let p = on_plate(yard.plate, if turn == 0 { wish } else { from }, r)
+                    if covers(walls, p) { p = way_out(walls, p) ?? p }
+                    if way_to_point(p, from) > limit || covers(walls, p) || way_to_point(on_plate(yard.plate, p, r), p) >= 0.001 { continue }
+                    below.push(Limb { at: p, radius: r, weight: b.weight, list: b.list, down })
+                    placed = true
+                    break
+                }
+                if placed { break }
+            }
+            // Or it ends here.
+            if !placed && hangs_free(stack, now[i], j, g.below.to_u64()) { for h in holds[b.list] { lost.push(h) } }
+        }
+        now = move below
+        // New ones, under the roof over this layer.
+        let top = j + g.roof
+        if top < high && has(held, top) {
+            let c = sheet(held, top)
+            let missing = Contours {}
+            let found = seeds[seed_of[top]]
+            for n in 0..c.rings.len() {
+                if c.rings[n].hole { continue }
+                let some = false
+                if n < found.len() {
+                    for p in found[n] {
+                        let down = !covers(sheet(shut[0].stuck, j), p)
+                        if !down && g.plate_only { continue }
+                        some = true
+                        let hold = Hold { layer: top, part: n }
+                        let near = for b in now { if way_to_point(b.at, p) <= most(0.5 * g.apart, b.radius) { break b.list } } else { NONE }
+                        if near == NONE {
+                            now.push(Limb { at: p, radius: g.tip, weight: 1.0, list: holds.len(), down })
+                            holds.push([hold])
+                        } else { holds[near].push(hold) }
+                    }
+                }
+                if !some { append_curves(mut missing, island(c, n)) }
+            }
+            if !missing.rings.is_empty() {
+                relink(mut missing)
+                put(mut rest, top, move missing)
+            }
+        }
+        if now.is_empty() { continue }
+        let round = Contours {}
+        // They may lie on each other, so none of them is a hole.
+        for b in now { add_circle(b, mut round) }
+        put(mut out, j, move round)
+    }
+    // Too low for a branch.
+    for k in 0..std.num.min(g.roof, high) { if has(held, k) { put(mut rest, k, sheet(held, k).to_owned()) } }
+    // What branches lost.
+    lost.sort_unstable_by { a, b => a.layer.cmp(b.layer).then(a.part.cmp(b.part)) }
+    for i in 0..lost.len() {
+        let h = lost[i]
+        if i > 0 && lost[i - 1].layer == h.layer && lost[i - 1].part == h.part { continue }
+        let more = sheet(rest, h.layer).to_owned()
+        append_curves(mut more, island(sheet(held, h.layer), h.part))
+        relink(mut more)
+        put(mut rest, h.layer, move more)
+    }
+    rest
+}

@@ -145,12 +145,43 @@ priv fn draw_lines(c: Contours, step: f64, cos: f64, sin: f64, joined: bool, ful
     sorted.sort_unstable_by { a, b => hits[a].line.cmp(hits[b].line).then(hits[a].u.cmp(hits[b].u)) }
     let place = Vec.filled(n, 0u64)
     for i in 0..n { place[sorted[i]] = i }
+    // Where the outline leaves a line and comes back to it, there is a cap
+    // beyond the last line, or the tip of a hole before the next one. If the
+    // gap there is over half a line, the outline is drawn from that hit on.
+    let caps = Vec.filled(n, false)
+    if joined {
+        for i in 0..n {
+            let to = next_hit[i]
+            if to == i || hits[i].line != hits[to].line { continue }
+            let ring = c.rings[hits[i].ring.to_u64()]
+            let size = ring.end - ring.begin
+            let steps = (hits[to].edge.to_u64() + size - hits[i].edge.to_u64()) % size
+            if steps == 0 && hits[i].t > hits[to].t { steps = size }
+            let deep = 0.0
+            for k in 1..=steps {
+                let p = c.points[ring.begin + (hits[i].edge.to_u64() + k) % size]
+                deep = most(deep, (p.y * cos - p.x * sin - line_at(hits[i].line, step)).abs())
+            }
+            caps[i] = steps > 0 && (if place[i] ^ 1 == place[to] { deep } else { step - deep }) > 0.5 * step
+        }
+    }
     let used = Vec.filled(n, false)
     let back = false
     for first in 0..(n / 2) {
         if used[sorted[2 * first]] { continue }
         // Single lines go there and back in turn.
         let from = sorted[2 * first + (if back { 1u64 } else { 0u64 })]
+        let start = from
+        if caps[start] {
+            // The way begins with a cap that ends here.
+            caps[start] = false
+            add_printed(mut out, hits[next_hit[start]].at)
+            follow_outline(c, hits[next_hit[start]], hits[start], false, mut out)
+        } else if caps[last_hit[start]] {
+            caps[last_hit[start]] = false
+            add_printed(mut out, hits[last_hit[start]].at)
+            follow_outline(c, hits[last_hit[start]], hits[start], true, mut out)
+        }
         while from != NONE {
             let to = sorted[place[from] ^ 1]
             used[from] = true
@@ -165,32 +196,24 @@ priv fn draw_lines(c: Contours, step: f64, cos: f64, sin: f64, joined: bool, ful
             from = NONE
             if !used[a] && (hits[a].line - hits[to].line).abs() == 1 { from = a }
             else if !used[b] && (hits[b].line - hits[to].line).abs() == 1 { from = b }
-            if from != NONE { follow_outline(c, hits[to], hits[from], from == a, mut out) }
+            if from != NONE { follow_outline(c, hits[to], hits[from], from == a, mut out); continue }
+            // Or a cap, and on from where that comes back.
+            let ahead = caps[to]
+            if !ahead && !caps[b] { continue }
+            caps[if ahead { to } else { b }] = false
+            let end = if ahead { a } else { b }
+            follow_outline(c, hits[to], hits[end], ahead, mut out)
+            if used[end] { add_printed(mut out, hits[end].at) } else { from = end }
         }
         end_path(mut out, least)
     }
     if !joined { return }
-    // Where the outline leaves a line and comes back to it, there is a cap
-    // beyond the last line, or the tip of a hole before the next one. If the
-    // gap there is over half a line, the outline is drawn.
+    // The caps that no way led to.
     for i in 0..n {
-        let to = next_hit[i]
-        if to == i || hits[i].line != hits[to].line { continue }
-        let begin = out.points.len()
+        if !caps[i] { continue }
         add_printed(mut out, hits[i].at)
-        let ring = c.rings[hits[i].ring.to_u64()]
-        let size = ring.end - ring.begin
-        let steps = (hits[to].edge.to_u64() + size - hits[i].edge.to_u64()) % size
-        if steps == 0 && hits[i].t > hits[to].t { steps = size }
-        let deep = 0.0
-        for k in 1..=steps {
-            let p = c.points[ring.begin + (hits[i].edge.to_u64() + k) % size]
-            deep = most(deep, (p.y * cos - p.x * sin - line_at(hits[i].line, step)).abs())
-            add_printed(mut out, p)
-        }
-        let gap = if place[i] ^ 1 == place[to] { deep } else { step - deep }
-        if steps == 0 || gap <= 0.5 * step { out.points.truncate(begin); continue }
-        add_printed(mut out, hits[to].at)
+        follow_outline(c, hits[i], hits[next_hit[i]], true, mut out)
+        add_printed(mut out, hits[next_hit[i]].at)
         end_path(mut out, least)
     }
 }

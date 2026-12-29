@@ -525,6 +525,14 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
     } else { Outline {} }
     if k < p.skirt.layers { draw_group(mut n, d, SKIRT, job.rim.skirt, starts, mut below, p) }
     if k == 0 { draw_group(mut n, d, BRIM, job.rim.brim, starts, mut below, p) }
+    if k < job.support.of.len() && job.support.of[k] != NONE {
+        if p.support is .Some(need) {
+            let place = job.support.places[job.support.of[k]]
+            let w = Bench {}
+            draw_group(mut n, d, PROP, draw_body(place, need, k == 0, mut w), starts, mut below, p)
+            draw_group(mut n, d, PROP_SKIN, draw_skin(place, need, mut w), starts, mut below, p)
+        }
+    }
     // From a brim the way goes inwards.
     let inwards = !p.inner_first || (k == 0 && !job.rim.brim.ends.is_empty())
     for turn in 0..2u64 {

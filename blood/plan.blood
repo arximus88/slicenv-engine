@@ -28,6 +28,8 @@ priv const SPARSE: u64 = 6
 priv const GAP: u64 = 7
 priv const SKIRT: u64 = 8
 priv const BRIM: u64 = 9
+priv const PROP: u64 = 10
+priv const PROP_SKIN: u64 = 11
 
 priv fn feature_name(f: u64) -> str {
     match f {
@@ -40,12 +42,14 @@ priv fn feature_name(f: u64) -> str {
         6 => "Sparse infill",
         7 => "Gap infill",
         8 => "Skirt",
-        _ => "Brim",
+        9 => "Brim",
+        10 => "Support",
+        _ => "Support interface",
     }
 }
 
 @inline
-priv fn paces_of(p: Printer, k: u64) -> [Pace; 10] { if k == 0 { p.first_paces } else { p.paces } }
+priv fn paces_of(p: Printer, k: u64) -> [Pace; 12] { if k == 0 { p.first_paces } else { p.paces } }
 
 @inline
 priv fn height_of(s: Shell, k: u64) -> u64 { if k == 0 { s.first } else { s.step } }

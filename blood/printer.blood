@@ -35,6 +35,17 @@ priv fn plain_values() -> Vec<(str, str)> {
     ]
 }
 
+// The same for those that only matter with supports.
+priv fn plain_support_values() -> Vec<(str, str)> {
+    [
+        ("support_style", "default|organic"), ("support_base_pattern", "default|rectilinear"), ("support_interface_pattern", "auto|rectilinear"),
+        ("support_angle", "0"), ("support_interface_loop_pattern", "0"), ("support_ironing", "0"), ("support_flow_ratio", "1"),
+        ("support_interface_flow_ratio", "1"), ("enforce_support_layers", "0"), ("tree_support_wall_count", "0|1"),
+        ("support_material_interface_fan_speed", "-1"), ("support_interface_bottom_layers", "0"), ("bridge_no_support", "0"),
+        ("support_critical_regions_only", "0"), ("support_expansion", "0"),
+    ]
+}
+
 // Of each feature: the width in micrometres, mm/s, mm/s² and how much
 // plastic compared with the plain volume of the line.
 @derive(Copy)
@@ -71,9 +82,9 @@ priv struct Shell {
 priv struct Printer {
     config: Config
     shell: Shell
-    paces: [Pace; 10]
+    paces: [Pace; 12]
     // The same for the first layer.
-    first_paces: [Pace; 10]
+    first_paces: [Pace; 12]
     travel: Pace
     first_travel: Pace
     lift_speed: f64
@@ -101,6 +112,7 @@ priv struct Printer {
     hop: u64
     skirt: Skirt
     brim: Brim
+    support: Option<Need>
     // The speeds of walls that hang over by up to 1, 2, 3 and 4 quarters of
     // their width, 0 for the usual one. And from which part of it on they
     // need the fan of a bridge.
@@ -238,7 +250,6 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
             fail Invalid { reason: "$name = $v is not supported yet" }
         }
     }
-    if is_on(c, "enable_support") { fail Invalid { reason: "enable_support = 1 is not supported yet" } }
     if (setting(c, "nozzle_diameter") ?? "").contains(",") {
         fail Invalid { reason: "only printers with one nozzle are supported yet" }
     }
@@ -341,6 +352,23 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         _ => ignored.push("brim_type"),
     }
 
+    let support: Option<Need> = .None
+    let prop = solid
+    let prop_skin = solid
+    if is_on(c, "enable_support") {
+        for (name, plain) in plain_support_values() { if asks(c, name, plain) { ignored.push(name.clone()) } }
+        if first_value(c, "support_type").ends_with("(manual)") {
+            // Only where it is painted, and an STL has no paint.
+            ignored.push("support_type")
+        } else {
+            prop = pace_of(c, "support_speed", 0.0, "default_acceleration", push, push)?
+            prop_skin = pace_of(c, "support_interface_speed", 0.0, "default_acceleration", push, push)?
+            prop.width = line_width(c, "support_line_width", nozzle)?
+            prop_skin.width = prop.width
+            support = .Some(read_need(c, shell, prop.width, outer.width, first_wall.width)?)
+        }
+    }
+
     let travel = pace_of(c, "travel_speed", 0.0, "travel_acceleration", push, push)?
     let first_travel = travel
     if !first_value(c, "initial_layer_travel_speed").is_empty() {
@@ -418,8 +446,8 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
     Printer {
         shell
         bridge_angle: if angle > 0.0 { .Some(angle * std.f64.PI / 180.0) } else { .None }
-        paces: [outer, inner, under, bridge, solid, top, sparse, narrow, round, round]
-        first_paces: [first_wall, first_wall, first_under, first_fill, first_fill, first_top, first_fill, first_fill, first_wall, first_wall]
+        paces: [outer, inner, under, bridge, solid, top, sparse, narrow, round, round, prop, prop_skin]
+        first_paces: [first_wall, first_wall, first_under, first_fill, first_fill, first_top, first_fill, first_fill, first_wall, first_wall, first_wall, first_fill]
         travel
         first_travel
         lift_speed: least(if lift_speed > 0.0 { lift_speed } else { travel.speed }, lift_limit)
@@ -450,6 +478,7 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
             least: within_or(c, "min_skirt_length", 0.0, 100000.0, 0.0)?
         }
         brim: move brim
+        support: move support
         hanging
         fan_hanging: within_or(c, "overhang_fan_threshold", 0.0, 100.0, 100.0)? / 100.0
         arcs: is_on(c, "enable_arc_fitting") || first_value(c, "enable_arc_fitting") == "enabled"
@@ -495,6 +524,57 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
     }
 }
 
+// A gap over or under something, in whole layers.
+priv fn gap_layers(c: Config, name: str, step: u64) -> u64 fails { Invalid } {
+    most((within_or(c, name, 0.0, 10.0, 0.2)? * 1000.0 / step.to_f64() - 0.01).ceil(), 0.0).to_u64()
+}
+
+priv fn read_need(c: Config, s: Shell, width: u64, wall: u64, first_width: u64) -> Need fails { Invalid } {
+    let line = spacing(width, s.step)
+    let high = s.step.to_f64() / 1000.0
+    let angle = within_or(c, "support_threshold_angle", 0.0, 90.0, 30.0)?
+    let above = gap_layers(c, "support_top_z_distance", s.step)?
+    let below = gap_layers(c, "support_bottom_z_distance", s.step)?
+    let skin = whole(within_or(c, "support_interface_top_layers", 0.0, 100.0, 2.0)?).to_u64()
+    let beside = within_or(c, "support_object_xy_distance", 0.0, 10.0, 0.35)?
+    let plate_only = is_on(c, "support_on_build_plate_only")
+    let tree: Option<Growth> = .None
+    if first_value(c, "support_type").starts_with("tree") {
+        let tip = least(most(within_or(c, "tree_support_tip_diameter", 0.1, 10.0, 0.8)? * 0.5, line), 0.5)
+        let taper = high * std.f64.tan(within_or(c, "tree_support_branch_diameter_angle", 0.0, 15.0, 5.0)? * std.f64.PI / 180.0)
+        let apart = within_or(c, "tree_support_branch_distance", 1.0, 10.0, 5.0)? * 0.6
+        tree = .Some(Growth {
+            lean: (high * std.f64.tan(within_or(c, "tree_support_branch_angle", 5.0, 60.0, 45.0)? * std.f64.PI / 180.0)).to_f32()
+            // The lines of the roof reach from one to the next.
+            apart: if skin == 0 { least(apart, 1.8) } else { apart }
+            tip
+            swell: most(taper, 0.3 * high).to_f32()
+            taper: taper.to_f32()
+            thin: most(within_or(c, "tree_support_branch_diameter", 0.5, 7.0, 2.0)? * 0.5, tip).to_f32()
+            beside: beside.to_f32()
+            above: above.to_u32()
+            below: below.to_u32()
+            roof: skin
+            plate_only
+        })
+    }
+    Need {
+        // Without an angle a wall may hang over by half.
+        reach: if angle > 0.0 { high / std.f64.tan(most(angle, 1.0) * std.f64.PI / 180.0) } else { 0.0005 * wall.to_f64() }
+        beside
+        above
+        below
+        skin
+        plate_only
+        width
+        line
+        first_line: spacing(first_width, s.first)
+        step: line + within_or(c, "support_base_pattern_spacing", 0.0, 100.0, 2.5)?
+        skin_step: line + within_or(c, "support_interface_spacing", 0.0, 100.0, 0.5)?
+        tree
+    }
+}
+
 priv fn exhaust_part(c: Config, on: str, speed: str) -> f64 fails { Invalid } {
     if is_on(c, on) || first_value(c, on).is_empty() { within_or(c, speed, 0.0, 100.0, 0.0)? } else { 0.0 }
 }
@@ -523,6 +603,7 @@ priv struct Known {
     // Round the first layer and as much as a skirt keeps away from it.
     first: [i64; 4]
     rim: Rim
+    support: Support
     count: u64
     tall: u64
 }

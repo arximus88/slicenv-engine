@@ -15,7 +15,6 @@ from gcode import Print, stl
 
 engine.ENGINE = PROGRAM
 NOT_YET = {
-    "test_slice_support", "test_slice_tree_support", "test_slice_branch_is_one_path",
     # It reads the preview, where lines of Blood have more plastic.
     "test_slice_draws_what_the_preview_draws",
 }
@@ -26,27 +25,24 @@ def cone(n, r, h, at=(120, 120)):
     return [t for a, b in zip(ring, ring[1:] + ring[:1]) for t in (((*at, 0), b, a), (a, b, (*at, h)))]
 
 
-def test_says_what_it_cannot_do():
-    r, text = engine.sliced(stl(engine.box(100, 100, 0, 120, 120, 2)), enable_support="1")
-    assert r.returncode == 1 and text is None and "enable_support" in r.stderr
-
-
 def test_layers_in_blocks_cool_down():
     p = Print(engine.sliced(stl(engine.box(100, 100, 0, 112, 112, 4)))[1])
     assert all(t > 5.9 for t in p.times[1:-1]) and p.fans[-2][1] == 204 and all(f == 0 for k, f in p.fans if k == 0)
 
 
 def test_does_not_depend_on_threads():
-    data = stl(cone(90, 20, 25) + cone(5, 8, 12, (170, 120)))
-    for seam in ("aligned", "random"):
+    # The second case is a slab high on a post.
+    cones, slab = stl(cone(90, 20, 25) + cone(5, 8, 12, (170, 120))), stl(engine.box(120, 120, 0, 126, 126, 16) + engine.box(105, 105, 16, 140, 140, 18))
+    for data, c in ((cones, dict(seam_position="aligned")), (cones, dict(seam_position="random")),
+                    (slab, engine.SUPPORT), (slab, {**engine.SUPPORT, "support_type": "tree(auto)"})):
         texts = []
         for n in ("1", "8"):
             os.environ["BLOOD_THREADS"] = n
-            r, text = engine.sliced(data, seam_position=seam)
+            r, text = engine.sliced(data, **c)
             assert r.returncode == 0, r.stderr
             texts.append(text)
         del os.environ["BLOOD_THREADS"]
-        assert texts[0] == texts[1], seam
+        assert texts[0] == texts[1], c
 
 
 def crossings(lines):
@@ -84,6 +80,15 @@ def test_filled_places_are_full():
     for k in range(2, 14):
         volume = sum(l[4] for l in p.lines if l[0] == k) * math.pi * 0.875 ** 2 / 0.98
         assert abs(volume / (40 * 40 * 0.2) - 1) < 0.015, (k, volume)
+
+
+def test_supports_do_not_cross_anything():
+    slab = stl(engine.box(120, 120, 0, 126, 126, 16) + engine.box(105, 105, 16, 140, 140, 18))
+    for kind in ("normal(auto)", "tree(auto)"):
+        layers = {}
+        for l in Print(engine.sliced(slab, **{**engine.SUPPORT, "support_type": kind, "brim_type": "auto_brim", "skirt_loops": "1", "skirt_distance": "2"})[1]).lines:
+            layers.setdefault(l[0], []).append(l[2:4])
+        assert not {k: n for k, n in ((k, crossings(ls)) for k, ls in layers.items()) if n}, kind
 
 
 def test_closes_a_cavity():

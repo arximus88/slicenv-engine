@@ -88,7 +88,7 @@ To use a compiler of your own, set `RATTLE` to the `rattle` folder of an Open Ra
 
 By default it draws the outer wall only. `--walls`, `--inner-width`, `--infill`, `--top` and `--bottom` mean the same as for the engine, but `--top` and `--bottom` also work without `--infill`. The lines of the infill are not joined along the walls, and there are no bridges and no gap infill.
 
-Its `slice` takes the same settings file and gives the same report as the engine, and does all that the engine does except supports: it stops if they are asked for. On 56 real models with everything else on it takes 36 ms (median) where the engine takes 200 ms, and 1.8 s instead of 6.8 s for the slowest. No printer has tried it yet. `blood/tools/slice.py` runs the engine's own tests on it.
+Its `slice` takes the same settings file, gives the same report and does all that the engine does. On 56 real models, without supports, it takes 36 ms (median) where the engine takes 200 ms, and 1.8 s instead of 6.8 s for the slowest. With tree supports, on 34 of them, it is 60 ms instead of 473 ms. No printer has tried it yet. `blood/tools/slice.py` runs the engine's own tests on it.
 
 ```sh
 ./blood/build.sh           # downloads Blood 0.0.25, tests and builds build/slicenv-engine-blood

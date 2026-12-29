@@ -435,9 +435,15 @@ priv fn slice(input: str, output: str, settings: str) -> str
     let holes: u64 = 0
     for i in stack.of { if stack.shapes[i].open > 0 { holes += 1 } }
     if holes > 0 { fail Invalid { reason: "the mesh has holes on $holes layers" } }
-    let rim = draw_rim(stack, p)?
+    let hold = Support {}
+    if p.support is .Some(need) {
+        let closed = Contours {}
+        if p.exclude is .Some(e) { closed = box_of(e, 0.5) }
+        hold = find_support(stack, need, Yard { plate: box_of(p.plate, -0.5), closed })?
+    }
+    let rim = draw_rim(stack, p, mut hold)?
     if rim.dropped { p.ignored.push("brim_type") }
-    let job = Known { printer: move p, first: rim.ground, rim: move rim, count, tall }
+    let job = Known { printer: move p, first: rim.ground, rim: move rim, support: move hold, count, tall }
 
     // Each different layer is drawn once.
     let which: Vec<u64> = []

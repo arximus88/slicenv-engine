@@ -1,0 +1,525 @@
+// SPDX-License-Identifier: Apache-2.0
+// Where a print needs something to stand on: under what hangs over too far,
+// down to the plate or the part. Only what comes down from the layer above
+// has to be found one layer after another; all the rest goes in parallel.
+namespace slicenv
+
+// Lengths are in millimetres, and gaps above and below in layers.
+priv struct Need {
+    // How far a layer may reach over the one below it.
+    reach: f64
+    // The gap beside the part.
+    beside: f64
+    // The gaps under what is held, and over what the support stands on.
+    above: u64
+    below: u64
+    // How many layers at the top have lines close together.
+    skin: u64
+    // Whether it may not stand on the part.
+    plate_only: bool
+    // The width of a line in micrometres, and how far apart they would touch.
+    // The same on the plate.
+    width: u64
+    line: f64
+    first_line: f64
+    // How far apart the lines are.
+    step: f64
+    skin_step: f64
+    // Branches instead of upright walls.
+    tree: Option<Growth>
+}
+
+priv struct Place {
+    body: Contours = Contours {}
+    skin: Contours = Contours {}
+}
+
+// The places of each layer: `places[of[k]]`. None if there is no support.
+priv struct Support {
+    places: Vec<Place> = []
+    of: Vec<u64> = []
+}
+
+// How much wider it is on the plate.
+priv const FOOT: f64 = 2.0
+
+// Smaller places are left out, in square millimetres: upright ones, and the
+// tips of branches.
+priv const SMALLEST: f64 = 0.5
+priv const TIP: f64 = 0.25
+
+// Without what is narrower than twice `half`. A part without any stays
+// exactly as it is, and the others do not get blunt corners: that would add
+// up on the way down.
+priv fn kept_open(c: Contours, half: f64, mut w: Bench) -> Contours fails { Invalid } {
+    let out = Contours {}
+    for i in 0..c.rings.len() {
+        if c.rings[i].hole { continue }
+        let core = match offset_island(c, i, half, mut w) {
+            .Nothing => continue,
+            .Plain => {
+                append_curves(mut out, island(c, i))
+                continue
+            },
+            .Clipped { curves } => move curves,
+        }
+        relink(mut core)
+        let one = island(c, i)
+        let wide = outset(core, half, mut w)?
+        append_curves(mut out, common(one, wide, mut w)?)
+    }
+    relink(mut out)
+    out
+}
+
+// Without what is thinner than a line, or smaller than `least`.
+priv fn clean(c: Contours, line: f64, least: f64, mut w: Bench) -> Contours fails { Invalid } {
+    let open = kept_open(c, 0.5 * line, mut w)?
+    large(move open, least)
+}
+
+priv fn box_of(b: [i64; 4], grown: f64) -> Contours {
+    let out = Contours {}
+    let x0 = b[0].to_f64() / 1000.0 - grown
+    let y0 = b[1].to_f64() / 1000.0 - grown
+    let x1 = b[2].to_f64() / 1000.0 + grown
+    let y1 = b[3].to_f64() / 1000.0 + grown
+    if x1 <= x0 || y1 <= y0 { return out }
+    out.points.push(Point { x: x0, y: y0 })
+    out.points.push(Point { x: x1, y: y0 })
+    out.points.push(Point { x: x1, y: y1 })
+    out.points.push(Point { x: x0, y: y1 })
+    out.rings.push(Ring { begin: 0, end: 4, lo: Point { x: x0, y: y0 }, hi: Point { x: x1, y: y1 }, area2: 2.0 * (x1 - x0) * (y1 - y0) })
+    out
+}
+
+// Where a support may be at all.
+priv struct Yard {
+    plate: Contours
+    closed: Contours
+}
+
+priv fn in_yard(c: Contours, y: Yard, mut w: Bench) -> Contours fails { Invalid } {
+    let on = common(c, y.plate, mut w)?
+    if y.closed.rings.is_empty() { return on }
+    without(on, y.closed, mut w)?
+}
+
+// What goes under the places of layer `k` that hang over. It reaches a line
+// further into the part, but not out of it, or its edge would stick to the
+// side of the part. Only where two lines do not fit between that and the
+// walls below, which it has to keep out of, it gets more.
+priv fn find_hanging(stack: Stack, k: u64, n: Need, mut w: Bench) -> Contours fails { Invalid } {
+    let shape = rough_shape(stack, k)
+    let last = rough_shape(stack, k - 1)
+    let steady = outset(last, n.reach, mut w)?
+    let bare = without(shape, steady, mut w)?
+    // Less than 0.02 mm is only rounding.
+    let over = kept_open(bare, 0.01, mut w)?
+    if over.rings.is_empty() { return over }
+    let wide = outset(over, n.line, mut w)?
+    let out = common(wide, shape, mut w)?
+    let walls = outset(last, n.beside, mut w)?
+    let room = without(out, walls, mut w)?
+    let open = kept_open(room, n.line, mut w)?
+    let reached = outset(open, n.line, mut w)?
+    let rest = without(over, reached, mut w)?
+    let thin = kept_open(rest, 0.02, mut w)?
+    if thin.rings.is_empty() { return out }
+    let more = outset(thin, n.line, mut w)?
+    together(out, more, mut w)?
+}
+
+// What a support has to keep out of on layer `j`: the part and the gap
+// beside it, and the part a few layers above and below.
+priv fn find_barrier(stack: Stack, j: u64, n: Need, mut w: Bench) -> Contours fails { Invalid } {
+    let own = outset(rough_shape(stack, j), n.beside, mut w)?
+    let edges: Vec<Link> = []
+    add_edges(own, 1, mut edges)
+    let done: Vec<u64> = [stack.of[j]]
+    let from = if j > n.below { j - n.below } else { 0 }
+    for i in from..=std.num.min(j + n.above, stack.of.len() - 1) {
+        let s = stack.of[i]
+        if done.contains(s) { continue }
+        done.push(s)
+        add_edges(stack.shapes[s - stack.base].rough, 1, mut edges)
+    }
+    if done.len() == 1 { return own }
+    resolve(move edges, .Positive, mut w)?
+}
+
+// Whether layers `j` and `j + 1` have to keep out of the same.
+priv fn same_barrier(stack: Stack, j: u64, n: Need) -> bool {
+    let count = stack.of.len()
+    if j < n.below || j + 1 + n.above >= count { return false }
+    for i in (j - n.below)..=(j + n.above) { if stack.of[i] != stack.of[i + 1] { return false } }
+    true
+}
+
+// What the threads made, or the first of what went wrong.
+priv fn gather(move all: Vec<Result<Contours, Invalid>>) -> Vec<Contours> fails { Invalid } {
+    let out: Vec<Contours> = []
+    for one in move all { out.push((move one)?) }
+    out
+}
+
+// Contours for some layers. `at[k]` is the number of those of layer `k`.
+priv struct Sheets {
+    list: Vec<Contours> = []
+    at: Vec<u64> = []
+}
+
+priv fn sheet(s: Sheets, k: u64) -> view Contours from { s } { s.list[s.at[k]] }
+
+priv fn has(s: Sheets, k: u64) -> bool { k < s.at.len() && !s.list[s.at[k]].rings.is_empty() }
+
+// Nothing on each of `n` layers.
+priv fn blank(n: u64) -> Sheets { Sheets { list: [Contours {}], at: Vec.filled(n, 0u64) } }
+
+priv fn put(mut s: Sheets, k: u64, move c: Contours) {
+    if c.rings.is_empty() { s.at[k] = 0; return }
+    s.at[k] = s.list.len()
+    s.list.push(move c)
+}
+
+priv fn find_support(stack: Stack, n: Need, yard: Yard) -> Support needs { std.tasks.Tasks } fails { Invalid } {
+    let count = stack.of.len()
+    let least_area = if n.tree.is_some() { TIP } else { SMALLEST }
+    // What has to be held, at the layer that does it.
+    let held = blank(count)
+    let which: Vec<u64> = []
+    for k in (n.above + 1)..count { if stack.of[k] != stack.of[k - 1] { which.push(k) } }
+    let i: u64 = 0
+    let hanging = gather(std.tasks.par_map_dynamic(which, 1, { k =>
+        let w = Bench {}
+        try { find_hanging(stack, k, n, mut w)? }
+    }))?
+    for c in move hanging {
+        put(mut held, which[i] - 1 - n.above, move c)
+        i += 1
+    }
+    let high: u64 = 0
+    for k in 0..count { if has(held, k) { high = k + 1 } }
+    if high == 0 { return Support {} }
+
+    // What it keeps out of. Layers with the same around them share it.
+    which.clear()
+    let barriers = Sheets {}
+    for j in 0..high {
+        if j == 0 || !same_barrier(stack, j - 1, n) { which.push(j) }
+        barriers.at.push(which.len() - 1)
+    }
+    barriers.list = gather(std.tasks.par_map_dynamic(which, 1, { j =>
+        let w = Bench {}
+        try { find_barrier(stack, j, n, mut w)? }
+    }))?
+
+    // With branches, what they hold gets a roof, and only the rest goes down
+    // upright.
+    let branches = blank(count)
+    let roofs = blank(count)
+    if n.tree is .Some(g) {
+        which.clear()
+        for k in 0..high { if has(held, k) { which.push(k) } }
+        let cut = gather(std.tasks.par_map_dynamic(which, 1, { k =>
+            let w = Bench {}
+            try {
+                let on = in_yard(sheet(held, k), yard, mut w)?
+                let walls = outset(rough_shape(stack, k), n.beside, mut w)?
+                let free = without(on, walls, mut w)?
+                clean(free, n.line, least_area, mut w)?
+            }
+        }))?
+        i = 0
+        for c in move cut {
+            put(mut roofs, which[i], move c)
+            i += 1
+        }
+        held = grow_branches(stack, roofs, g, yard, high, mut branches)?
+        if n.plate_only {
+            // A roof far from any branch would hang in the air.
+            let near = gather(std.tasks.par_map_dynamic(which, 1, { k =>
+                let w = Bench {}
+                try {
+                    if k < g.roof { sheet(roofs, k).to_owned() } else {
+                        let wide = outset(sheet(branches, k - g.roof), g.apart, mut w)?
+                        common(sheet(roofs, k), wide, mut w)?
+                    }
+                }
+            }))?
+            i = 0
+            for c in move near {
+                put(mut roofs, which[i], move c)
+                i += 1
+            }
+        }
+    }
+
+    // Down from layer to layer. Only this has to wait for the one above.
+    let upright = blank(count)
+    let w = Bench {}
+    let under = if n.plate_only { what_is_under(stack, high, n.beside)? } else { Sheets {} }
+    for step in 0..high {
+        let j = high - 1 - step
+        let fresh = has(held, j)
+        let above = if j + 1 < high { upright.at[j + 1] } else { 0 }
+        if above == 0 && !fresh { continue }
+        if !fresh && barriers.at[j] == barriers.at[j + 1] && (!n.plate_only || under.at[j] == under.at[j + 1]) {
+            upright.at[j] = above
+            continue
+        }
+        let now = if fresh {
+            let all = if above == 0 { sheet(held, j).to_owned() } else { together(upright.list[above], sheet(held, j), mut w)? }
+            in_yard(all, yard, mut w)?
+        } else { upright.list[above].clone() }
+        now = without(now, sheet(barriers, j), mut w)?
+        if n.plate_only { now = without(now, sheet(under, j), mut w)? }
+        put(mut upright, j, clean(now, n.line, least_area, mut w)?)
+    }
+
+    // What of that is roof, and with the branches. Most layers are as the
+    // one above.
+    let tops = if n.tree.is_some() { move roofs } else { move held }
+    let out = Support { of: Vec.filled(count, NONE) }
+    which.clear()
+    let plain = false
+    for step in 0..high {
+        let j = high - 1 - step
+        let was_plain = plain
+        plain = j > 0 && !has(branches, j)
+        for i in 0..std.num.max(n.skin, 1) { if has(tops, j + i) { plain = false } }
+        if plain && was_plain && upright.at[j] == upright.at[j + 1] && barriers.at[j] == barriers.at[j + 1] {
+            out.of[j] = out.of[j + 1]
+            continue
+        }
+        out.of[j] = which.len()
+        which.push(j)
+    }
+    let found = std.tasks.par_map_dynamic(which, 1, { j =>
+        let w = Bench {}
+        try { find_place(stack, j, n, yard, sheet(upright, j), branches, tops, sheet(barriers, j), least_area, mut w)? }
+    })
+    for place in move found { out.places.push((move place)?) }
+    drop_loose(stack, n, least_area, high, mut out)?
+    out
+}
+
+// Everything that is under each layer, and the gap beside it.
+priv fn what_is_under(stack: Stack, high: u64, beside: f64) -> Sheets needs { std.tasks.Tasks } fails { Invalid } {
+    let out = Sheets {}
+    let sums: Vec<Contours> = []
+    let numbers: Vec<u64> = []
+    let w = Bench {}
+    for j in 0..high {
+        if j == 0 { sums.push(rough_shape(stack, 0).to_owned()) }
+        else if stack.of[j] != stack.of[j - 1] { sums.push(together(sums[sums.len() - 1], rough_shape(stack, j), mut w)?) }
+        if numbers.len() < sums.len() { numbers.push(numbers.len()) }
+        out.at.push(sums.len() - 1)
+    }
+    out.list = gather(std.tasks.par_map_dynamic(numbers, 1, { i =>
+        let w = Bench {}
+        try { outset(sums[i], beside, mut w)? }
+    }))?
+    out
+}
+
+priv fn find_place(stack: Stack, j: u64, n: Need, yard: Yard, upright: Contours, branches: Sheets, tops: Sheets, barrier: Contours, least_area: f64, mut w: Bench)
+    -> Place fails { Invalid } {
+    let out = Place {}
+    let edges: Vec<Link> = []
+    for i in 0..n.skin { if has(tops, j + i) { add_edges(sheet(tops, j + i), 1, mut edges) } }
+    let roof = if edges.is_empty() { Contours {} } else { resolve(move edges, .Positive, mut w)? }
+    let now = upright.clone()
+    if n.tree.is_some() && (has(branches, j) || !roof.rings.is_empty()) {
+        let all = together(sheet(branches, j), roof, mut w)?
+        let on = in_yard(all, yard, mut w)?
+        // Branches know by themselves where they may stand.
+        let free = without(on, barrier, mut w)?
+        let more = clean(free, n.line, least_area, mut w)?
+        now = together(now, more, mut w)?
+    }
+    if now.rings.is_empty() { return out }
+    if j == 0 {
+        // All of it, and wider, so that it stays on the plate.
+        let wide = outset(now, FOOT, mut w)?
+        let on = in_yard(wide, yard, mut w)?
+        let left = without(on, barrier, mut w)?
+        out.body = clean(left, n.first_line, least_area, mut w)?
+        return out
+    }
+    if !roof.rings.is_empty() {
+        let both = common(now, roof, mut w)?
+        out.skin = clean(both, n.line, least_area, mut w)?
+    }
+    if out.skin.rings.is_empty() { out.body = move now } else {
+        let rest = without(now, out.skin, mut w)?
+        out.body = clean(rest, n.line, least_area, mut w)?
+    }
+    out
+}
+
+// Whether all of a few corners of island `i` are over islands of `c`. Then
+// it surely lies on something, without looking closer.
+priv fn lies_on(a: Contours, i: u64, c: Contours) -> bool {
+    let r = a.rings[i]
+    for n in 0..8u64 { if !covers(c, a.points[r.begin + n * (r.end - r.begin) / 8]) { return false } }
+    true
+}
+
+// The parts of a place that stand on nothing: where what is below had to
+// make way for the part. They have to lie on something, not only to touch
+// its side.
+priv fn find_loose(stack: Stack, n: Need, s: Support, j: u64, least_area: f64, mut w: Bench) -> Contours fails { Invalid } {
+    let place = s.places[s.of[j]]
+    let all = if place.skin.rings.is_empty() { place.body.clone() } else if place.body.rings.is_empty() { place.skin.clone() }
+        else { together(place.body, place.skin, mut w)? }
+    let below: Vec<Contours> = []
+    if s.of[j - 1] != NONE {
+        below.push(s.places[s.of[j - 1]].body.clone())
+        below.push(s.places[s.of[j - 1]].skin.clone())
+    }
+    if j > n.below { below.push(rough_shape(stack, j - 1 - n.below).to_owned()) }
+    let out = Contours {}
+    for i in 0..all.rings.len() {
+        if all.rings[i].hole { continue }
+        let stands = for c in below { if lies_on(all, i, c) { break true } } else { false }
+        if !stands {
+            let one = island(all, i)
+            for c in below {
+                let near = Contours {}
+                for m in 0..c.rings.len() {
+                    if !c.rings[m].hole && boxes_near(all.rings[i], c.rings[m], 0.0) { append_curves(mut near, island(c, m)) }
+                }
+                if near.rings.is_empty() { continue }
+                relink(mut near)
+                let area = 0.0
+                for ring in common(one, near, mut w)?.rings { area += 0.5 * ring.area2 }
+                if area > 0.2 * least_area { stands = true; break }
+            }
+        }
+        if !stands { append_curves(mut out, island(all, i)) }
+    }
+    relink(mut out)
+    out
+}
+
+// Takes away what stands on nothing, and then what stood on that.
+priv fn drop_loose(stack: Stack, n: Need, least_area: f64, high: u64, mut s: Support) needs { std.tasks.Tasks } fails { Invalid } {
+    let which: Vec<u64> = []
+    for j in 1..high { if s.of[j] != NONE && s.of[j] != s.of[j - 1] { which.push(j) } }
+    let first = gather(std.tasks.par_map_dynamic(which, 1, { j =>
+        let w = Bench {}
+        try { find_loose(stack, n, s, j, least_area, mut w)? }
+    }))?
+    let changed = Vec.filled(s.places.len(), false)
+    let w = Bench {}
+    let i: u64 = 0
+    for guess in move first {
+        let j = which[i]
+        i += 1
+        let lost = move guess
+        if s.of[j - 1] != NONE && changed[s.of[j - 1]] { lost = find_loose(stack, n, s, j, least_area, mut w)? }
+        if lost.rings.is_empty() { continue }
+        let p = s.of[j]
+        changed[p] = true
+        let body = without(s.places[p].body, lost, mut w)?
+        let skin = without(s.places[p].skin, lost, mut w)?
+        s.places[p] = Place { body, skin }
+    }
+}
+
+// Goes on from the end of each path to the nearest point of a ring, if that
+// is no further than `far`, and then round it. The first point of a ring is
+// its last one, too.
+priv fn link_rings(rings: Paths, paths: Paths, far: f64, mut out: Paths) {
+    let used = Vec.filled(rings.ends.len(), false)
+    for i in 0..paths.ends.len() {
+        let from = path_start(paths, i)
+        let to = paths.ends[i]
+        let best = NONE
+        let edge: u64 = 0
+        let at = paths.points[from]
+        let turned = false
+        let nearest = far
+        for side in 0..2u64 {
+            let end = paths.points[if side == 0 { to - 1 } else { from }]
+            for r in 0..rings.ends.len() {
+                if used[r] { continue }
+                for j in (path_start(rings, r) + 1)..rings.ends[r] {
+                    let q = nearest_on(end, rings.points[j - 1], rings.points[j])
+                    let d = apart(end, q)
+                    if d < nearest { nearest = d; best = r; edge = j; at = q; turned = side == 1 }
+                }
+            }
+        }
+        for j in 0..(to - from) { push_new(mut out, paths.points[if turned { to - 1 - j } else { from + j }]) }
+        if best != NONE {
+            used[best] = true
+            push_new(mut out, at)
+            for j in edge..rings.ends[best] { push_new(mut out, rings.points[j]) }
+            for j in (path_start(rings, best) + 1)..edge { push_new(mut out, rings.points[j]) }
+            push_new(mut out, at)
+        }
+        end_path(mut out, 0.0)
+    }
+    for r in 0..rings.ends.len() {
+        if used[r] { continue }
+        for q in rings.points.view_of()[path_start(rings, r)..rings.ends[r]] { push_new(mut out, q) }
+        end_path(mut out, 0.0)
+    }
+}
+
+@inline
+priv fn push_new(mut p: Paths, q: XY) {
+    let n = p.points.len()
+    if n == path_start(p, p.ends.len()) || p.points[n - 1] != q { p.points.push(q) }
+}
+
+// The point of the edge from `a` to `b` that is nearest to `p`.
+priv fn nearest_on(p: XY, a: XY, b: XY) -> XY {
+    let x = (b.x - a.x).to_f64()
+    let y = (b.y - a.y).to_f64()
+    let long = x * x + y * y
+    let t = if long > 0.0 { std.num.clamp(((p.x - a.x).to_f64() * x + (p.y - a.y).to_f64() * y) / long, 0.0, 1.0) } else { 0.0 }
+    XY { x: a.x + whole(x * t), y: a.y + whole(y * t) }
+}
+
+// The lines of the body of a place. On the plate they are close.
+priv fn draw_body(place: Place, n: Need, first: bool, mut w: Bench) -> Paths {
+    let out = Paths {}
+    if first {
+        let middles = inset(place.body, 0.5 * n.first_line, mut w)
+        draw_lines(middles, n.first_line / 0.9, HALF_ROOT, HALF_ROOT, true, true, n.first_line, mut out)
+        return out
+    }
+    for i in 0..place.body.rings.len() {
+        if place.body.rings[i].hole { continue }
+        let part = island(place.body, i)
+        // Between lines so far apart a narrow one could get none. It gets a
+        // line all round.
+        let narrow = n.tree.is_some() || inset(part, n.step, mut w).rings.is_empty()
+        let middles = inset(part, if narrow { 1.5 * n.line } else { 0.5 * n.line }, mut w)
+        if !narrow { draw_lines(middles, n.step, HALF_ROOT, HALF_ROOT, true, false, n.line, mut out); continue }
+        let rings = Paths {}
+        let round = inset(part, 0.5 * n.line, mut w)
+        for ring in round.rings {
+            let before = rings.ends.len()
+            add_loop(round, ring, mut rings)
+            if rings.ends.len() == before { continue }
+            rings.points.push(rings.points[path_start(rings, before)])
+            rings.ends[before] = rings.points.len()
+        }
+        let lines = Paths {}
+        draw_lines(middles, n.step, HALF_ROOT, HALF_ROOT, true, false, n.line, mut lines)
+        link_rings(rings, lines, 1.5 * n.line, mut out)
+    }
+    out
+}
+
+// Those of its skin, across them.
+priv fn draw_skin(place: Place, n: Need, mut w: Bench) -> Paths {
+    let out = Paths {}
+    let middles = inset(place.skin, 0.5 * n.line, mut w)
+    draw_lines(middles, n.skin_step, HALF_ROOT, -HALF_ROOT, true, true, n.line, mut out)
+    out
+}
