@@ -9,10 +9,10 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **477** | **400** | | |
-| ✅ працює | | | 168 | 137 |
-| ◐ працює частково | | | 16 | 11 |
-| 🔔 не працює, рушій про це каже | | | 80 | 72 |
-| 🔇 не працює, а рушій мовчить | | | 84 | 82 |
+| ✅ працює | | | 168 | 147 |
+| ◐ працює частково | | | 16 | 12 |
+| 🔔 не працює, рушій про це каже | | | 80 | 68 |
+| 🔇 не працює, а рушій мовчить | | | 84 | 75 |
 | ↳ належить до функції, якої немає | | | 170 | 215 |
 | ⛔ рушій відмовляється різати | | | 3 | 4 |
 | — немає; у профілях Orca такого параметра теж немає | | | 44 | 44 |
@@ -137,7 +137,7 @@
 | `optional_cooling_fan_speed` | — | ✅ | — | — |  |
 | `optional_fan_full_speed_layer` | — | ✅ | — | — |  |
 | `overhang_fan_speed` | ✅ | ✅ | ✅ | ✅ |  |
-| `overhang_fan_threshold` | ✅ | ✅ | ✅ | 🔇 |  |
+| `overhang_fan_threshold` | ✅ | ✅ | ✅ | ✅ |  |
 | `part_cooling_fan_min_pwm` | ✅ | — | 🔇 | 🔇 |  |
 | `pre_start_fan_time` | — | ✅ | — | — |  |
 | `reduce_fan_stop_start_freq` | ✅ | ✅ | ✅ | ✅ |  |
@@ -188,7 +188,7 @@
 | `detect_overhang_wall` | ✅ | ✅ | 🔇 | 🔇 |  |
 | `dont_filter_internal_bridges` | ✅ | — | 🔇 | 🔇 |  |
 | `enable_extra_bridge_layer` | ✅ | — | 🔔 | 🔔 | є лише `disabled` |
-| `enable_overhang_speed` | ✅ | ✅ | ✅ | 🔔 | є лише `0` |
+| `enable_overhang_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `extra_perimeters_on_overhangs` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `infill_overhang_angle` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
 | `internal_bridge_angle` | ✅ | — | 🔇 | 🔇 |  |
@@ -329,7 +329,7 @@
 | `filament_flush_volumetric_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `filament_ironing_speed` | ✅ | — | ↳ | ↳ | прасування |
 | `filament_max_volumetric_speed` | ✅ | ✅ | ✅ | ✅ |  |
-| `gap_infill_speed` | ✅ | ✅ | ✅ | 🔇 |  |
+| `gap_infill_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `initial_layer_infill_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `initial_layer_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `inner_wall_speed` | ✅ | ✅ | ✅ | ✅ |  |
@@ -342,7 +342,7 @@
 | `max_resonance_avoidance_speed` | ✅ | — | ↳ | ↳ | гасіння вібрацій |
 | `min_resonance_avoidance_speed` | ✅ | — | ↳ | ↳ | гасіння вібрацій |
 | `outer_wall_speed` | ✅ | ✅ | ✅ | ✅ |  |
-| `skirt_speed` | ✅ | — | ✅ | 🔇 |  |
+| `skirt_speed` | ✅ | — | ✅ | ✅ |  |
 | `slowdown_end_speed` | — | ✅ | ↳ | ↳ | сповільнення за висотою |
 | `slowdown_start_speed` | — | ✅ | ↳ | ↳ | сповільнення за висотою |
 | `small_perimeter_speed` | ✅ | ✅ | ↳ | ↳ | малі стінки |
@@ -449,7 +449,7 @@
 | `solid_infill_rotate_template` | ✅ | — | 🔔 | 🔔 | є лише порожнє |
 | `sparse_infill_density` | ✅ | ✅ | ✅ | ✅ |  |
 | `sparse_infill_line_width` | ✅ | ✅ | ✅ | ✅ |  |
-| `sparse_infill_pattern` | ✅ | ✅ | ◐ | ◐ | лінії, сітка, gyroid; Blood: `line`, `zig-zag`, `rectilinear`, `alignedrectilinear` |
+| `sparse_infill_pattern` | ✅ | ✅ | ◐ | ◐ | лінії, сітка, gyroid |
 | `sparse_infill_rotate_template` | ✅ | — | 🔔 | 🔔 | є лише порожнє |
 | `sparse_infill_smooth_factor` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
 | `sub_top_surface_pattern` | — | ✅ | ↳ | ↳ | інші візерунки заповнення |
@@ -474,19 +474,19 @@
 | `brim_ears_detection_length` | ✅ | — | ↳ | ↳ | вушка brim |
 | `brim_ears_max_angle` | ✅ | — | ↳ | ↳ | вушка brim |
 | `brim_ears_outer_only` | ✅ | — | ↳ | ↳ | вушка brim |
-| `brim_object_gap` | ✅ | ✅ | ✅ | 🔇 |  |
-| `brim_type` | ✅ | ✅ | ◐ | 🔔 | немає вушок і намальованого brim |
+| `brim_object_gap` | ✅ | ✅ | ✅ | ✅ |  |
+| `brim_type` | ✅ | ✅ | ◐ | ◐ | немає вушок і намальованого brim |
 | `brim_use_efc_outline` | ✅ | — | 🔇 | 🔇 |  |
-| `brim_width` | ✅ | ✅ | ✅ | 🔇 |  |
+| `brim_width` | ✅ | ✅ | ✅ | ✅ |  |
 | `combine_brims` | ✅ | — | 🔇 | 🔇 |  |
 | `draft_shield` | ✅ | ✅ | 🔔 | 🔔 | є лише `disabled` |
 | `extra_brim_width` | ✅ | — | 🔇 | 🔇 |  |
 | `leading_brim_length` | ✅ | — | 🔇 | 🔇 |  |
-| `min_skirt_length` | ✅ | — | ✅ | 🔇 |  |
+| `min_skirt_length` | ✅ | — | ✅ | ✅ |  |
 | `single_loop_draft_shield` | ✅ | — | ↳ | ↳ | захист від протягів |
 | `skirt_distance` | ✅ | ✅ | ✅ | ✅ |  |
-| `skirt_height` | ✅ | ✅ | ✅ | 🔇 |  |
-| `skirt_loops` | ✅ | ✅ | ✅ | 🔔 | є лише `0` |
+| `skirt_height` | ✅ | ✅ | ✅ | ✅ |  |
+| `skirt_loops` | ✅ | ✅ | ✅ | ✅ |  |
 | `skirt_per_object` | — | ✅ | — | — |  |
 | `skirt_start_angle` | ✅ | — | 🔇 | 🔇 |  |
 | `skirt_type` | ✅ | — | 🔔 | 🔔 | є лише `combined` |
@@ -528,7 +528,7 @@
 | `detect_thin_wall` | ✅ | ✅ | 🔇 | 🔇 |  |
 | `elefant_foot_compensation` | ✅ | ✅ | ✅ | ✅ |  |
 | `elefant_foot_compensation_layers` | ✅ | — | 🔔 | 🔔 | є лише `1` |
-| `enable_arc_fitting` | ✅ | ✅ | ✅ | 🔔 | є лише `0`, `disabled` |
+| `enable_arc_fitting` | ✅ | ✅ | ✅ | ✅ |  |
 | `enable_circle_compensation` | — | ✅ | — | — |  |
 | `extrusion_rate_smoothing_external_perimeter_only` | ✅ | — | ↳ | ↳ | згладжування подачі |
 | `hole_coef_1` | — | ✅ | ↳ | ↳ | корекція кіл |
