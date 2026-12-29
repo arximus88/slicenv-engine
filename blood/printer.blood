@@ -46,10 +46,14 @@ priv fn plain_support_values() -> Vec<(str, str)> {
     ]
 }
 
+// What is left between round threads next to each other.
+priv const THREADS_APART: f64 = 0.05
+
 // Of each feature: the width in micrometres, mm/s, mm/s² and how much
-// plastic compared with the plain volume of the line.
+// plastic compared with the plain volume of the line, which is flat or a
+// round thread.
 @derive(Copy)
-priv struct Pace { width: u64, speed: f64, push: f64, flow: f64 = 1.0 }
+priv struct Pace { width: u64, speed: f64, push: f64, flow: f64 = 1.0, round: bool = false }
 
 @derive(Copy, Eq)
 priv enum Seam { Aligned, Back, Nearest, Random }
@@ -82,9 +86,9 @@ priv struct Shell {
 priv struct Printer {
     config: Config
     shell: Shell
-    paces: [Pace; 12]
+    paces: [Pace; 13]
     // The same for the first layer.
-    first_paces: [Pace; 12]
+    first_paces: [Pace; 13]
     travel: Pace
     first_travel: Pace
     lift_speed: f64
@@ -94,6 +98,9 @@ priv struct Printer {
     seam: Seam
     // In radians, if it is not up to the engine.
     bridge_angle: Option<f64>
+    // The same for bridges over sparse infill, and how far apart they are.
+    over_angle: Option<f64>
+    over_step: f64
     // The cross-section of the filament in mm², and its diameter.
     filament: f64
     diameter: f64
@@ -307,6 +314,14 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
     let bridge = pace_of(c, "bridge_speed", 0.0, "bridge_acceleration", outer.push, push)?
     bridge.width = solid.width
     bridge.flow = within_or(c, "bridge_flow", 0.1, 3.0, 1.0)?
+    let over = bridge
+    if !first_value(c, "internal_bridge_speed").is_empty() {
+        // A percentage is one of the speed of other bridges.
+        over = pace_of(c, "internal_bridge_speed", bridge.speed, "bridge_acceleration", outer.push, push)?
+    }
+    over.round = is_on(c, "thick_internal_bridges")
+    over.width = if over.round { micrometres(nozzle) } else { solid.width }
+    over.flow = within_or(c, "internal_bridge_flow", 0.1, 3.0, 1.0)?
     let under = solid
     under.flow = within_or(c, "bottom_solid_infill_flow_ratio", 0.1, 3.0, 1.0)?
     let first_wall = pace_of(c, "initial_layer_speed", 0.0, "initial_layer_acceleration", push, push)?
@@ -442,12 +457,15 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
     let gap = if first_value(c, "seam_gap").is_empty() { 0.0 } else { part_of(c, "seam_gap", nozzle)? }
 
     let angle = within_or(c, "bridge_angle", 0.0, 360.0, 0.0)?
+    let over_angle = within_or(c, "internal_bridge_angle", 0.0, 360.0, 0.0)?
 
     Printer {
         shell
         bridge_angle: if angle > 0.0 { .Some(angle * std.f64.PI / 180.0) } else { .None }
-        paces: [outer, inner, under, bridge, solid, top, sparse, narrow, round, round, prop, prop_skin]
-        first_paces: [first_wall, first_wall, first_under, first_fill, first_fill, first_top, first_fill, first_fill, first_wall, first_wall, first_wall, first_fill]
+        over_angle: if over_angle > 0.0 { .Some(over_angle * std.f64.PI / 180.0) } else { .None }
+        over_step: if over.round { nozzle + THREADS_APART } else { spacing(over.width, step) }
+        paces: [outer, inner, over, under, bridge, solid, top, sparse, narrow, round, round, prop, prop_skin]
+        first_paces: [first_wall, first_wall, first_fill, first_under, first_fill, first_fill, first_top, first_fill, first_fill, first_wall, first_wall, first_wall, first_fill]
         travel
         first_travel
         lift_speed: least(if lift_speed > 0.0 { lift_speed } else { travel.speed }, lift_limit)

@@ -9,10 +9,10 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **477** | **400** | | |
-| ✅ працює | | | 173 | 165 |
+| ✅ працює | | | 173 | 169 |
 | ◐ працює частково | | | 15 | 15 |
 | 🔔 не працює, рушій про це каже | | | 80 | 80 |
-| 🔇 не працює, а рушій мовчить | | | 80 | 88 |
+| 🔇 не працює, а рушій мовчить | | | 80 | 84 |
 | ↳ належить до функції, якої немає | | | 170 | 170 |
 | ⛔ рушій відмовляється різати | | | 3 | 3 |
 | — немає; у профілях Orca такого параметра теж немає | | | 44 | 44 |
@@ -191,10 +191,10 @@
 | `enable_overhang_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `extra_perimeters_on_overhangs` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `infill_overhang_angle` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
-| `internal_bridge_angle` | ✅ | — | ✅ | 🔇 |  |
+| `internal_bridge_angle` | ✅ | — | ✅ | ✅ |  |
 | `internal_bridge_density` | ✅ | — | 🔔 | 🔔 | є лише `100%` |
-| `internal_bridge_flow` | ✅ | — | ✅ | 🔇 |  |
-| `internal_bridge_speed` | ✅ | — | ✅ | 🔇 |  |
+| `internal_bridge_flow` | ✅ | — | ✅ | ✅ |  |
+| `internal_bridge_speed` | ✅ | — | ✅ | ✅ |  |
 | `lightning_overhang_angle` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
 | `make_overhang_printable` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `make_overhang_printable_angle` | ✅ | — | ↳ | ↳ | звиси без підтримок |
@@ -214,7 +214,7 @@
 | `scarf_overhang_threshold` | ✅ | — | ↳ | ↳ | косий шов |
 | `seam_placement_away_from_overhangs` | — | ✅ | — | — |  |
 | `thick_bridges` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
-| `thick_internal_bridges` | ✅ | — | ✅ | 🔇 |  |
+| `thick_internal_bridges` | ✅ | — | ✅ | ✅ |  |
 
 ## Шов
 

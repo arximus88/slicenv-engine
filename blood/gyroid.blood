@@ -21,6 +21,12 @@ priv struct Waves {
     curves: [Vec<f64>; 2] = [[], []]
 }
 
+// Whether the curves at `height` go along x, and not along y.
+priv fn waves_are_flat(height: f64, period: f64) -> bool {
+    let z = (height / period - (height / period).floor()) * 2.0 * std.f64.PI
+    std.f64.sin(z).abs() < std.f64.cos(z).abs()
+}
+
 priv fn new_waves(low: Point, height: f64, period: f64, line: f64) -> Waves {
     let turn = 2.0 * std.f64.PI
     let z = (height / period - (height / period).floor()) * turn
@@ -28,7 +34,7 @@ priv fn new_waves(low: Point, height: f64, period: f64, line: f64) -> Waves {
     let cos = std.f64.cos(z)
     // At some heights x in terms of y is a wave without gaps, and at the
     // others it is y in terms of x.
-    let flat = sin.abs() < cos.abs()
+    let flat = waves_are_flat(height, period)
     // Between rows the curve leaves the straight line by some 5 micrometres
     // at most.
     let rows = 4.0 * std.num.clamp(((250.0 * period).sqrt() / 4.0).ceil(), 3.0, 100.0)
