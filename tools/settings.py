@@ -34,7 +34,7 @@ PART = {
     "wall_sequence": "немає inner/outer/inner; тоді відмова", "timelapse_type": "немає плавного", "nozzle_diameter": "одне сопло",
     "sparse_infill_pattern": "лінії, сітка, gyroid", "top_surface_pattern": "monotonic і monotonicline", "bottom_surface_pattern": "monotonic і monotonicline",
     "internal_solid_infill_pattern": "monotonic", "support_style": "лише своє дерево", "support_base_pattern": "лише прямі лінії", "support_interface_pattern": "лише прямі лінії",
-    "seam_position": "немає aligned_back; береться aligned", "bridge_angle": "лише для зовнішніх мостів", "bridge_flow": "також для внутрішніх",
+    "seam_position": "немає aligned_back; береться aligned", "bridge_angle": "лише для зовнішніх мостів", 
 }
 REFUSED = {"spiral_mode": "ваза", "raft_layers": "пліт", "z_offset": "зсув по висоті"}
 # Part of a feature that is not there; the setting that turns it on is named in `ignored`, or refused.

@@ -9,12 +9,12 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **477** | **400** | | |
-| ✅ працює | | | 168 | 147 |
-| ◐ працює частково | | | 16 | 12 |
+| ✅ працює | | | 173 | 177 |
+| ◐ працює частково | | | 15 | 15 |
 | 🔔 не працює, рушій про це каже | | | 80 | 68 |
-| 🔇 не працює, а рушій мовчить | | | 84 | 75 |
-| ↳ належить до функції, якої немає | | | 170 | 215 |
-| ⛔ рушій відмовляється різати | | | 3 | 4 |
+| 🔇 не працює, а рушій мовчить | | | 80 | 88 |
+| ↳ належить до функції, якої немає | | | 170 | 170 |
+| ⛔ рушій відмовляється різати | | | 3 | 3 |
 | — немає; у профілях Orca такого параметра теж немає | | | 44 | 44 |
 
 Окремо, бо рушії цього ще не вміють або воно не стосується нарізки:
@@ -32,9 +32,9 @@
 | Параметр | Orca | Bambu | Rattle | Blood | Примітка |
 |---|:-:|:-:|:-:|:-:|---|
 | `avoid_crossing_wall_includes_support` | — | ✅ | — | — |  |
-| `bridge_no_support` | ✅ | ✅ | 🔔 | ↳ | є лише `0` |
-| `enable_support` | ✅ | ✅ | ✅ | ⛔ |  |
-| `enforce_support_layers` | ✅ | ✅ | 🔔 | ↳ | є лише `0` |
+| `bridge_no_support` | ✅ | ✅ | 🔔 | ✅ | є лише `0` |
+| `enable_support` | ✅ | ✅ | ✅ | ✅ |  |
+| `enforce_support_layers` | ✅ | ✅ | 🔔 | ✅ | є лише `0` |
 | `independent_support_layer_height` | ✅ | ✅ | 🔇 | 🔇 |  |
 | `internal_bridge_support_thickness` | — | ✅ | — | — |  |
 | `max_bridge_length` | ✅ | ✅ | ↳ | ↳ | мости без підтримок |
@@ -48,55 +48,55 @@
 | `small_support_perimeter_speed` | ✅ | — | 🔇 | 🔇 |  |
 | `small_support_perimeter_threshold` | ✅ | — | 🔇 | 🔇 |  |
 | `support_air_filtration` | ✅ | ✅ | ✅ | ✅ |  |
-| `support_angle` | ✅ | ✅ | 🔔 | ↳ | є лише `0` |
-| `support_base_pattern` | ✅ | ✅ | ◐ | ↳ | лише прямі лінії |
-| `support_base_pattern_spacing` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `support_bottom_interface_spacing` | ✅ | ✅ | 🔇 | ↳ | підтримки |
-| `support_bottom_z_distance` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `support_critical_regions_only` | ✅ | ✅ | 🔔 | ↳ | є лише `0` |
-| `support_expansion` | ✅ | ✅ | 🔔 | ↳ | є лише `0` |
-| `support_fast_purge_mode` | ✅ | ✅ | 🔇 | ↳ | підтримки |
-| `support_flow_ratio` | ✅ | — | 🔔 | ↳ | є лише `1` |
-| `support_interface_bottom_layers` | ✅ | ✅ | 🔔 | ↳ | є лише `0` |
-| `support_interface_flow_ratio` | ✅ | — | 🔔 | ↳ | є лише `1` |
-| `support_interface_loop_pattern` | ✅ | ✅ | 🔔 | ↳ | є лише `0` |
-| `support_interface_pattern` | ✅ | ✅ | ◐ | ↳ | лише прямі лінії |
-| `support_interface_spacing` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `support_interface_speed` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `support_interface_top_layers` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `support_ironing` | ✅ | ✅ | 🔔 | ↳ | є лише `0`; у Bambu `enable_support_ironing` |
+| `support_angle` | ✅ | ✅ | 🔔 | ✅ | є лише `0` |
+| `support_base_pattern` | ✅ | ✅ | ◐ | ◐ | лише прямі лінії; Blood: порожнє |
+| `support_base_pattern_spacing` | ✅ | ✅ | ✅ | ✅ |  |
+| `support_bottom_interface_spacing` | ✅ | ✅ | 🔇 | 🔇 |  |
+| `support_bottom_z_distance` | ✅ | ✅ | ✅ | ✅ |  |
+| `support_critical_regions_only` | ✅ | ✅ | 🔔 | ✅ | є лише `0` |
+| `support_expansion` | ✅ | ✅ | 🔔 | ✅ | є лише `0` |
+| `support_fast_purge_mode` | ✅ | ✅ | 🔇 | 🔇 |  |
+| `support_flow_ratio` | ✅ | — | 🔔 | ✅ | є лише `1` |
+| `support_interface_bottom_layers` | ✅ | ✅ | 🔔 | ✅ | є лише `0` |
+| `support_interface_flow_ratio` | ✅ | — | 🔔 | ✅ | є лише `1` |
+| `support_interface_loop_pattern` | ✅ | ✅ | 🔔 | ✅ | є лише `0` |
+| `support_interface_pattern` | ✅ | ✅ | ◐ | ◐ | лише прямі лінії; Blood: порожнє |
+| `support_interface_spacing` | ✅ | ✅ | ✅ | ✅ |  |
+| `support_interface_speed` | ✅ | ✅ | ✅ | ✅ |  |
+| `support_interface_top_layers` | ✅ | ✅ | ✅ | ✅ |  |
+| `support_ironing` | ✅ | ✅ | 🔔 | ✅ | є лише `0`; у Bambu `enable_support_ironing` |
 | `support_ironing_direction` | — | ✅ | ↳ | ↳ | прасування |
 | `support_ironing_flow` | ✅ | ✅ | ↳ | ↳ | прасування |
 | `support_ironing_inset` | — | ✅ | ↳ | ↳ | прасування |
 | `support_ironing_pattern` | ✅ | ✅ | ↳ | ↳ | прасування |
 | `support_ironing_spacing` | ✅ | ✅ | ↳ | ↳ | прасування |
 | `support_ironing_speed` | — | ✅ | ↳ | ↳ | прасування |
-| `support_line_width` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `support_material_interface_fan_speed` | ✅ | — | 🔔 | ↳ | є лише `-1` |
-| `support_object_first_layer_gap` | ✅ | ✅ | 🔇 | ↳ | підтримки |
-| `support_object_xy_distance` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `support_on_build_plate_only` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `support_remove_small_overhang` | ✅ | ✅ | 🔇 | ↳ | підтримки |
-| `support_speed` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `support_style` | ✅ | ✅ | ◐ | ↳ | лише своє дерево |
-| `support_threshold_angle` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `support_threshold_overlap` | ✅ | — | 🔇 | ↳ | підтримки |
-| `support_top_z_distance` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `support_type` | ✅ | ✅ | ◐ | ↳ | немає підтримок лише за малюнком |
-| `tree_support_angle_slow` | ✅ | — | 🔇 | ↳ | підтримки |
-| `tree_support_auto_brim` | ✅ | — | 🔇 | ↳ | підтримки |
-| `tree_support_branch_angle` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `tree_support_branch_angle_organic` | ✅ | — | 🔇 | ↳ | підтримки |
-| `tree_support_branch_diameter` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `tree_support_branch_diameter_angle` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `tree_support_branch_diameter_organic` | ✅ | — | 🔇 | ↳ | підтримки |
-| `tree_support_branch_distance` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `tree_support_branch_distance_organic` | ✅ | — | 🔇 | ↳ | підтримки |
-| `tree_support_brim_width` | ✅ | — | 🔇 | ↳ | підтримки |
-| `tree_support_tip_diameter` | ✅ | ✅ | ✅ | ↳ | підтримки |
-| `tree_support_top_rate` | ✅ | — | 🔇 | ↳ | підтримки |
-| `tree_support_wall_count` | ✅ | ✅ | 🔔 | ↳ | є лише `0`, `1` |
-| `tree_support_with_infill` | ✅ | — | 🔇 | ↳ | підтримки |
+| `support_line_width` | ✅ | ✅ | ✅ | ✅ |  |
+| `support_material_interface_fan_speed` | ✅ | — | 🔔 | ✅ | є лише `-1` |
+| `support_object_first_layer_gap` | ✅ | ✅ | 🔇 | 🔇 |  |
+| `support_object_xy_distance` | ✅ | ✅ | ✅ | ✅ |  |
+| `support_on_build_plate_only` | ✅ | ✅ | ✅ | ✅ |  |
+| `support_remove_small_overhang` | ✅ | ✅ | 🔇 | 🔇 |  |
+| `support_speed` | ✅ | ✅ | ✅ | ✅ |  |
+| `support_style` | ✅ | ✅ | ◐ | ◐ | лише своє дерево; Blood: порожнє |
+| `support_threshold_angle` | ✅ | ✅ | ✅ | ✅ |  |
+| `support_threshold_overlap` | ✅ | — | 🔇 | 🔇 |  |
+| `support_top_z_distance` | ✅ | ✅ | ✅ | ✅ |  |
+| `support_type` | ✅ | ✅ | ◐ | ◐ | немає підтримок лише за малюнком |
+| `tree_support_angle_slow` | ✅ | — | 🔇 | 🔇 |  |
+| `tree_support_auto_brim` | ✅ | — | 🔇 | 🔇 |  |
+| `tree_support_branch_angle` | ✅ | ✅ | ✅ | ✅ |  |
+| `tree_support_branch_angle_organic` | ✅ | — | 🔇 | 🔇 |  |
+| `tree_support_branch_diameter` | ✅ | ✅ | ✅ | ✅ |  |
+| `tree_support_branch_diameter_angle` | ✅ | ✅ | ✅ | ✅ |  |
+| `tree_support_branch_diameter_organic` | ✅ | — | 🔇 | 🔇 |  |
+| `tree_support_branch_distance` | ✅ | ✅ | ✅ | ✅ |  |
+| `tree_support_branch_distance_organic` | ✅ | — | 🔇 | 🔇 |  |
+| `tree_support_brim_width` | ✅ | — | 🔇 | 🔇 |  |
+| `tree_support_tip_diameter` | ✅ | ✅ | ✅ | ✅ |  |
+| `tree_support_top_rate` | ✅ | — | 🔇 | 🔇 |  |
+| `tree_support_wall_count` | ✅ | ✅ | 🔔 | ✅ | є лише `0`, `1` |
+| `tree_support_with_infill` | ✅ | — | 🔇 | 🔇 |  |
 | `unsupported_wall_last` | ✅ | — | 🔇 | 🔇 |  |
 
 ## Обдув і охолодження
@@ -181,7 +181,7 @@
 | `bridge_acceleration` | ✅ | — | ✅ | ✅ |  |
 | `bridge_angle` | ✅ | ✅ | ◐ | ◐ | лише для зовнішніх мостів |
 | `bridge_density` | ✅ | — | 🔔 | 🔔 | є лише `100%` |
-| `bridge_flow` | ✅ | ✅ | ◐ | ◐ | також для внутрішніх |
+| `bridge_flow` | ✅ | ✅ | ✅ | ✅ |  |
 | `bridge_line_width` | ✅ | — | 🔇 | 🔇 |  |
 | `bridge_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `counterbore_hole_bridging` | ✅ | ✅ | 🔔 | 🔔 | є лише `none` |
@@ -191,10 +191,10 @@
 | `enable_overhang_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `extra_perimeters_on_overhangs` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `infill_overhang_angle` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
-| `internal_bridge_angle` | ✅ | — | 🔇 | 🔇 |  |
+| `internal_bridge_angle` | ✅ | — | ✅ | 🔇 |  |
 | `internal_bridge_density` | ✅ | — | 🔔 | 🔔 | є лише `100%` |
-| `internal_bridge_flow` | ✅ | — | 🔇 | 🔇 |  |
-| `internal_bridge_speed` | ✅ | — | 🔇 | 🔇 |  |
+| `internal_bridge_flow` | ✅ | — | ✅ | 🔇 |  |
+| `internal_bridge_speed` | ✅ | — | ✅ | 🔇 |  |
 | `lightning_overhang_angle` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
 | `make_overhang_printable` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `make_overhang_printable_angle` | ✅ | — | ↳ | ↳ | звиси без підтримок |
@@ -214,7 +214,7 @@
 | `scarf_overhang_threshold` | ✅ | — | ↳ | ↳ | косий шов |
 | `seam_placement_away_from_overhangs` | — | ✅ | — | — |  |
 | `thick_bridges` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
-| `thick_internal_bridges` | ✅ | — | 🔇 | 🔇 |  |
+| `thick_internal_bridges` | ✅ | — | ✅ | 🔇 |  |
 
 ## Шов
 

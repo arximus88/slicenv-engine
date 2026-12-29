@@ -33,6 +33,8 @@ Parts that overlap or touch are merged, and slits under 0.1 mm are closed. The o
 
 A place is solid if one of the next `--top` layers does not cover it, or one of the last `--bottom` layers is not under it; the rest gets lines at 45 degrees, turned on every layer and joined along the walls. E is the volume of a line with round sides, so a cube with 100 % infill weighs what it should, within 2 %.
 
+The first solid lines above sparse infill are bridges from one of its lines to the next. `slice` draws them across those lines, by default as round threads as wide as the nozzle, with their own speed and the fan of a bridge. Strips narrower than the gaps of the infill get usual lines.
+
 A bridge reaches 3 lines over what it lies on. Its lines go in the direction in which the most of them lie on something at both ends, and of such directions in the one with the shortest lines.
 
 With `grid` for `sparse_infill_pattern`, `slice` draws half of the sparse lines each way on every layer. Their ends are joined along the walls, no piece of them twice. With `gyroid` it follows that surface: curves that change from layer to layer, and most of a layer is one path. Every other pattern gives the lines above.

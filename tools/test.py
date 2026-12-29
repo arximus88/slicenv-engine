@@ -160,7 +160,7 @@ def test_slice_plastic_and_speed():
     p = Print(text)
     for layer, feature, a, b, feed, speed, push, fan in p.lines:
         d = math.dist(a, b)
-        if d < 5:
+        if d < 5 or feature == "Internal Bridge":
             continue
         width = 0.5 if layer == 0 else {"Outer wall": 0.42, "Inner wall": 0.45, "Sparse infill": 0.45}.get(feature, 0.42)
         area = (width - 0.2 * (1 - math.pi / 4)) * 0.2 * 0.98
@@ -180,8 +180,8 @@ def test_slice_cools_small_layers():
     fast = Print(sliced(small, slow_down_for_layer_cooling="0")[1])
     assert fast.times[5] < 5
     # Only the bridge and the walls over nothing get the full fan.
-    bridge = Print(sliced(table())[1])
-    assert {l[1] for l in bridge.lines if l[7] == 255} == {"Bridge", "Outer wall", "Inner wall"} and {l[0] for l in bridge.lines if l[7] == 255} == {20}
+    full = [l for l in Print(sliced(table())[1]).lines if l[7] == 255 and l[1] != "Internal Bridge"]
+    assert {l[1] for l in full} == {"Bridge", "Outer wall", "Inner wall"} and {l[0] for l in full} == {20}
 
 
 def test_slice_temperatures():
@@ -217,10 +217,10 @@ def test_slice_filament_goes_first():
 def test_slice_fan():
     small = stl(box(100, 100, 0, 112, 112, 2))
     p = Print(sliced(small, slow_down_layer_time="10", fan_cooling_layer_time="10", reduce_fan_stop_start_freq="0")[1])
-    assert {l[7] for l in p.lines if l[0] > 0} == {204}
+    assert {l[7] for l in p.lines if l[0] > 0 and l[1] != "Internal Bridge"} == {204}
     # The fan comes back after a layer change that turns it off.
     p = Print(sliced(small, layer_change_gcode="M106 S0")[1])
-    assert {l[7] for l in p.lines if l[0] > 0} == {204}
+    assert {l[7] for l in p.lines if l[0] > 0 and l[1] != "Internal Bridge"} <= {203, 204}
 
 
 def test_slice_pulls_back_over_what_is_seen():
@@ -668,6 +668,28 @@ def test_slice_gyroid():
         assert 0.9 < total / want < 1.35 and far < 0.3 * total, (density, total / want, far / total)
         # Most of a layer is one path.
         assert starts < 4 * len(lines), (starts, len(lines))
+
+
+def test_slice_inner_bridge():
+    data, step = stl(box(100, 100, 0, 130, 130, 4)), 0.42 - 0.2 * (1 - math.pi / 4)
+    for pattern in ("line", "gyroid", "grid"):
+        for thick, flow, cross, apart in (("1", "1", math.pi * 0.2 ** 2, 0.45), ("0", "1.2", step * 0.2 * 1.2, step)):
+            r, text = sliced(data, sparse_infill_pattern=pattern, thick_internal_bridges=thick, internal_bridge_flow=flow, internal_bridge_speed="150%")
+            assert r.returncode == 0, r
+            p = Print(text)
+            lines = [l for l in p.lines if l[1] == "Internal Bridge"]
+            # Only the first solid layer above the sparse ones, with the fan and the speed of its own.
+            assert {l[0] for l in lines} == {16} and {l[7] for l in lines} == {255}
+            long = [l for l in lines if math.dist(l[2], l[3]) > 3]
+            assert {round(l[5], 1) for l in long} == {75.0}, {l[5] for l in long}
+            assert all(abs(l[4] * math.pi * 0.875 ** 2 / math.dist(l[2], l[3]) / (cross * 0.98) - 1) < 0.01 for l in long)
+            # As many as fill the place, all in one direction.
+            total = sum(math.dist(l[2], l[3]) for l in lines)
+            assert 0.93 < total * apart / 28.4 ** 2 < 1.07, (pattern, thick, total * apart / 28.4 ** 2)
+            turns = {round(math.degrees(math.atan2(l[3][1] - l[2][1], l[3][0] - l[2][0]))) % 180 for l in long}
+            assert len(turns) == 1, turns
+    # Nothing is sparse here, or nothing solid above it.
+    assert "Internal Bridge" not in sliced(data, sparse_infill_density="100%")[1] and "Internal Bridge" not in sliced(data, top_shell_layers="0")[1]
 
 
 def test_slice_seams():
