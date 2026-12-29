@@ -70,7 +70,7 @@ pub fn places(inner: &[Part], near: &[&[Part]], above: &[Part], below: &[Part], 
 }
 
 /// `parts` and those strips next to them that make them wider.
-fn with(parts: &[Part], strips: &[Part], half: f64) -> Option<Vec<Part>> {
+pub fn with(parts: &[Part], strips: &[Part], half: f64) -> Option<Vec<Part>> {
     if parts.is_empty() || strips.is_empty() {
         return Some(parts.to_vec());
     }
@@ -352,6 +352,12 @@ pub fn gyroid(parts: &[Part], z: f64, step: f64, line: f64, shortest: f64, joine
         }
     }
     Some(out)
+}
+
+/// Whether the curves at height `z` go along x, and not along y.
+pub fn flat(z: f64, step: f64) -> bool {
+    let z = (z / (GYROID * step)).fract() * std::f64::consts::TAU;
+    z.sin().abs() < z.cos().abs()
 }
 
 /// Curves side by side that all go the same way, along y or along x. Each has a corner on every row, and between

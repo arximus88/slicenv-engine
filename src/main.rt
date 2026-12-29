@@ -49,11 +49,12 @@ struct Widths {
     sparse: u64,
     solid: u64,
     top: u64,
+    inner_bridge: u64,
 }
 
 impl Widths {
     fn all(width: u64) -> Widths {
-        Widths { outer: width, inner: width, sparse: width, solid: width, top: width }
+        Widths { outer: width, inner: width, sparse: width, solid: width, top: width, inner_bridge: width }
     }
 
     fn of(&self, feature: &str) -> u64 {
@@ -62,6 +63,7 @@ impl Widths {
             "Inner wall" => self.inner,
             "Sparse infill" => self.sparse,
             "Top surface" => self.top,
+            "Internal Bridge" => self.inner_bridge,
             _ => self.solid,
         }
     }
@@ -82,6 +84,8 @@ struct Settings {
     bottom: u64,
     /// The direction of bridges, in degrees, if it is not up to them.
     bridge: Option<f64>,
+    /// The solid lines right above sparse infill, if they are different from others.
+    inner_bridge: Option<InnerBridge>,
     /// Whether the lines that are seen at a top and at a bottom are single ones, not joined at their ends.
     single_top: bool,
     single_bottom: bool,
@@ -89,6 +93,15 @@ struct Settings {
     lone_top: bool,
     lone_first: bool,
     sparse: Pattern,
+}
+
+/// Bridges from one line of sparse infill to the next.
+#[derive(Clone, Copy)]
+struct InnerBridge {
+    /// From the middle of one to the next, in micrometres.
+    step: f64,
+    /// In degrees, if it is not up to them.
+    angle: Option<f64>,
 }
 
 /// The lines of sparse infill.
@@ -518,16 +531,53 @@ fn sorted_out(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64
     Some(places)
 }
 
-/// The infill of layer `k`, `height` high, in its `places`. `under` are the parts of the layer below.
-fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], set: &Settings, joined: bool) -> Option<Fill> {
+/// Splits the solid places above `sparse` ones, whose lines are `step` apart, from the others. What is narrower than that
+/// stays with the others, because it lies on enough of them. `line` is the width of a line.
+fn hollow(solid: &[Part], sparse: &[Part], step: f64, line: f64) -> Option<(Vec<Part>, Vec<Part>)> {
+    let over = contours::opened(&contours::covered(solid, &[sparse])?, line.max(step) / 2.0)?;
+    if over.is_empty() {
+        return Some((over, solid.to_vec()));
+    }
+    // Their ends lie on something solid.
+    let over = contours::covered(&contours::outset(&over, line)?, &[solid])?;
+    let rest = contours::without(solid, &over)?;
+    let wide = contours::opened(&rest, line / 2.0)?;
+    // Strips that are too thin for a line go to the bridge.
+    let over = infill::with(&over, &contours::without(&rest, &wide)?, line / 2.0)?;
+    let rest = contours::without(solid, &over)?;
+    Some((over, contours::opened(&rest, line / 2.0)?))
+}
+
+/// The infill of layer `k`, `height` high, in its `places`. `under` are the parts of the layer below, and `sparse` its
+/// places with sparse infill.
+fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sparse: &[Part], set: &Settings, joined: bool) -> Option<Fill> {
     let w = set.widths(k);
     let turned = k % 2 == 1;
     let mut out = Vec::new();
+    let mut solid: &[Part] = &places.solid;
+    let rest;
+    if let Some(b) = set.inner_bridge {
+        if density < 100 && !solid.is_empty() && !sparse.is_empty() {
+            let step = if density > 0 { spacing(w.sparse, height) * 100.0 / density as f64 } else { 0.0 };
+            let (over, others) = hollow(solid, sparse, step, spacing(w.solid, height))?;
+            // Across the lines below. Those of a layer go across those of the last one anyway.
+            let angle = match (b.angle, set.has(Pattern::Gyroid)) {
+                (None, true) => Some(if infill::flat(heights(k as u64 - 1, set).1 as f64, step) { 90.0 } else { 0.0 }),
+                (None, false) if density > 0 => Some(if turned { 45.0 } else { 135.0 }),
+                (angle, _) => angle,
+            };
+            // With nothing inside, only what is solid below holds them.
+            let ground = if angle.is_none() { contours::without(under, sparse)? } else { Vec::new() };
+            out.push(("Internal Bridge", infill::bridges(&over, &ground, b.step, angle, turned, joined)?));
+            rest = others;
+            solid = &rest;
+        }
+    }
     if k > 0 {
         out.push(("Bridge", infill::bridges(&places.bottom, under, spacing(w.of("Bridge"), height), set.bridge, turned, joined)?));
     }
     let bottom: &[Part] = if k > 0 { &[] } else { &places.bottom };
-    for (feature, parts) in [("Bottom surface", bottom), ("Internal solid infill", places.solid.as_slice()), ("Top surface", places.top.as_slice())] {
+    for (feature, parts) in [("Bottom surface", bottom), ("Internal solid infill", solid), ("Top surface", places.top.as_slice())] {
         let line = spacing(w.of(feature), height);
         // The ends of single lines go a little further into the wall instead of along it.
         let single = set.single(feature);
@@ -911,20 +961,21 @@ impl<'a> Painter<'a> {
     /// are those of the layers from `low` on.
     fn same_fill(&self, k: usize, places: &[(usize, Arc<Places>)], low: usize) -> bool {
         let same = |a: usize, b: usize| places[a - low].0 == places[b - low].0;
-        k > 2 && same(k, k - 2) && !(self.set.has(Pattern::Gyroid) && !places[k - low].1.sparse.is_empty())
+        let changes = |a: usize| self.set.has(Pattern::Gyroid) && !places[a - low].1.sparse.is_empty();
+        k > 2 && same(k, k - 2) && !changes(k) && (self.set.inner_bridge.is_none() || same(k - 1, k - 3) && !changes(k - 1))
     }
 
-    fn fill(&self, k: usize, places: &Places, joined: bool) -> Result<Fill, String> {
+    fn fill(&self, k: usize, places: &Places, below: Option<&Places>, joined: bool) -> Result<Fill, String> {
         let density = match self.set.infill {
             Some(d) => d,
             None => return Ok(Vec::new()),
         };
         let under: &[Part] = if k > 0 { &self.layers.shapes[self.layers.like[k - 1]] } else { &[] };
-        fill(k, heights(k as u64, self.set).0, density, places, under, self.set, joined).ok_or_else(|| format!("the infill of layer {} could not be drawn", k + 1))
+        fill(k, heights(k as u64, self.set).0, density, places, under, below.map(|p| p.sparse.as_slice()).unwrap_or(&[]), self.set, joined).ok_or_else(|| format!("the infill of layer {} could not be drawn", k + 1))
     }
 
     /// The lines of layer `k`, after a proved check that they do not cross.
-    fn together(&self, k: usize, walls: &Walls, places: &Places, fill: &Fill) -> Result<Drawing, String> {
+    fn together(&self, k: usize, walls: &Walls, places: &Places, below: Option<&Places>, fill: &Fill) -> Result<Drawing, String> {
         let w = &walls.lines;
         let mut now = Drawing { outer: w.outer.clone(), inner: w.inner.clone(), fill: fill.clone(), gaps: w.gaps.clone(), grid: w.grid };
         // Lines on their own are the way out if rounding makes the ends that join them cross something.
@@ -941,13 +992,18 @@ impl<'a> Painter<'a> {
                 now.gaps.clear();
             }
             if tries == 3 {
-                now.fill = self.fill(k, places, false)?;
+                now.fill = self.fill(k, places, below, false)?;
             }
             if uncrossed(&now) {
                 return Ok(now);
             }
         }
         Err(format!("the lines of layer {} cross", k + 1))
+    }
+
+    /// The places of the layer below `k`. Those from `low` on are there.
+    fn below(&self, k: usize, low: usize) -> Option<&Places> {
+        if k > low { Some(self.places[k - 1 - low].1.as_ref()) } else { None }
     }
 
     /// The lines of layer `k`, for layers one after another.
@@ -1001,7 +1057,7 @@ impl<'a> Painter<'a> {
         }
 
         let new: Vec<usize> = (from..to).filter(|&k| !self.same_fill(k, &self.places, low)).collect();
-        let mut done = threads::all(new.len(), |i| self.fill(new[i], &self.places[new[i] - low].1, true)).into_iter();
+        let mut done = threads::all(new.len(), |i| self.fill(new[i], &self.places[new[i] - low].1, self.below(new[i], low), true)).into_iter();
         let mut next = 0;
         for k in from..to {
             let one = if next < new.len() && new[next] == k {
@@ -1018,7 +1074,7 @@ impl<'a> Painter<'a> {
 
         let same = |k: usize| k >= 2 && self.walls[k - low].0 == self.walls[k - 2 - low].0 && self.fills[k - low].0 == self.fills[k - 2 - low].0;
         let new: Vec<usize> = (from..to).filter(|&k| !same(k)).collect();
-        let mut done = threads::all(new.len(), |i| self.together(new[i], &self.walls[new[i] - low].1, &self.places[new[i] - low].1, &self.fills[new[i] - low].1)).into_iter();
+        let mut done = threads::all(new.len(), |i| self.together(new[i], &self.walls[new[i] - low].1, &self.places[new[i] - low].1, self.below(new[i], low), &self.fills[new[i] - low].1)).into_iter();
         let mut next = 0;
         let mut ready: Vec<Arc<Drawing>> = Vec::with_capacity(to - from);
         for k in from..to {
@@ -1138,7 +1194,7 @@ fn main() -> ExitCode {
         return usage();
     }
     let widths = Widths::all(420);
-    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3, bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false, sparse: Pattern::Lines };
+    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3, bridge: None, inner_bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false, sparse: Pattern::Lines };
     let (mut width, mut inner_width) = (420, None);
     let mut i = 4;
     while i < args.len() {
