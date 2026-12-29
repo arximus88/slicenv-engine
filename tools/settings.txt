@@ -1,0 +1,920 @@
+accel_to_decel_enable orca bambu
+accel_to_decel_factor orca bambu
+activate_air_filtration orca bambu
+activate_air_filtration_during_print orca
+activate_air_filtration_on_completion orca
+activate_chamber_temp_control orca
+adaptive_bed_mesh_margin orca
+adaptive_infill_gradient orca
+adaptive_infill_interior_density orca
+adaptive_infill_mode orca
+adaptive_layer_height orca bambu
+adaptive_pressure_advance orca
+adaptive_pressure_advance_bridges orca
+adaptive_pressure_advance_model orca
+adaptive_pressure_advance_overhangs orca
+additional_cooling_fan_speed orca bambu
+additional_fan_full_speed_layer orca bambu
+align_infill_direction_to_model orca
+alternate_extra_wall orca bambu
+ams_filament_load_time_ams bambu
+ams_filament_load_time_ams_lite bambu
+ams_filament_load_time_n3f_s bambu
+ams_filament_unload_time_ams bambu
+ams_filament_unload_time_ams_lite bambu
+ams_filament_unload_time_n3f_s bambu
+ams_nozzle_idx bambu
+apply_scarf_seam_on_circles bambu
+aux_fan_independent_control bambu
+aux_fan_standard_side bambu
+auxiliary_fan orca bambu
+avoid_crossing_wall_includes_support bambu
+bbl_calib_mark_logo orca
+bbl_use_printhost orca
+bed_custom_model orca bambu
+bed_custom_texture orca bambu
+bed_exclude_area orca bambu
+bed_exclude_volume_mode orca
+bed_exclude_volumes orca
+bed_heat_soak_area bambu
+bed_mesh_max orca
+bed_mesh_min orca
+bed_mesh_probe_distance orca
+bed_temperature_formula orca bambu
+before_layer_change_gcode orca bambu
+belt_frame_tilt_angle orca
+belt_frame_tilt_decouple orca
+belt_printer orca
+belt_printer_infinite_y orca
+belt_purge_tower_object orca
+belt_purge_tower_width orca
+belt_slice_rotation orca
+belt_slice_rotation_angle orca
+belt_support_floor_offset orca
+best_object_pos orca bambu
+bottom_color_penetration_layers orca bambu
+bottom_layer_direction orca
+bottom_shell_layers orca bambu
+bottom_shell_thickness orca bambu
+bottom_solid_infill_flow_ratio orca bambu=initial_layer_flow_ratio
+bottom_surface_density orca bambu
+bottom_surface_filament_id orca
+bottom_surface_fill_order orca
+bottom_surface_pattern orca bambu
+bridge_acceleration orca
+bridge_angle orca bambu
+bridge_density orca
+bridge_flow orca bambu
+bridge_line_width orca
+bridge_no_support orca bambu
+bridge_speed orca bambu
+brim_ears orca
+brim_ears_detection_length orca
+brim_ears_max_angle orca
+brim_ears_outer_only orca
+brim_flow_ratio orca
+brim_object_gap orca bambu
+brim_type orca bambu
+brim_use_efc_outline orca
+brim_width orca bambu
+build_plate_tilt_x orca
+build_plate_tilt_y orca
+calib_flowrate_topinfill_special_order orca
+center_of_surface_pattern orca
+chamber_minimal_temperature orca
+chamber_temperature orca bambu=chamber_temperatures
+change_extrusion_role_gcode orca
+change_filament_gcode orca bambu
+circle_compensation_manual_offset bambu
+circle_compensation_speed bambu
+close_additional_fan_first_x_layers orca bambu
+close_fan_the_first_x_layers orca bambu
+close_optional_fan_first_x_layers bambu
+combine_brims orca
+compatible_machine_expression_group orca bambu
+compatible_printers orca bambu
+compatible_printers_condition orca bambu
+compatible_prints orca bambu
+compatible_prints_condition orca bambu
+compatible_process_expression_group orca bambu
+complete_print_exhaust_fan_speed orca bambu
+conformal_hub_radius bambu
+conformal_infill bambu
+conformal_link_flip_layers bambu
+conformal_link_keep_layers bambu
+conformal_pole bambu
+conformal_ray_count bambu
+conformal_stagger bambu
+cool_plate_temp orca bambu
+cool_plate_temp_initial_layer orca bambu
+cooling_filter_enabled orca bambu
+cooling_perimeter_transition_distance bambu
+cooling_slowdown_logic bambu
+cooling_tube_length orca
+cooling_tube_retraction orca
+counter_coef_1 bambu
+counter_coef_2 bambu
+counter_coef_3 bambu
+counter_limit_max bambu
+counter_limit_min bambu
+counterbore_hole_bridging orca bambu
+cross_part_color_penetration bambu
+curr_bed_type orca bambu
+default_acceleration orca bambu
+default_ams_type bambu
+default_bed_type orca
+default_filament_colour orca bambu
+default_filament_profile orca bambu
+default_jerk orca bambu
+default_junction_deviation orca
+default_nozzle_volume_type orca bambu
+default_print_profile orca bambu
+default_wipe_tower_pos bambu
+deretract_speed_extruder_change orca
+deretraction_speed orca bambu
+detect_floating_vertical_shell bambu
+detect_narrow_internal_solid_infill orca bambu
+detect_overhang_wall orca bambu
+detect_thin_wall orca bambu
+diameter_limit bambu
+different_settings_to_system orca bambu
+disable_m73 orca
+dont_filter_internal_bridges orca
+dont_slow_down_outer_wall orca bambu=no_slow_down_for_cooling_on_outwalls
+draft_shield orca bambu
+during_print_exhaust_fan_speed orca bambu
+effect_plate_temp bambu
+effect_plate_temp_initial_layer bambu
+elefant_foot_compensation orca bambu
+elefant_foot_compensation_layers orca
+elefant_foot_layers_density orca
+embedding_wall_into_infill bambu
+emit_machine_limits_to_gcode orca
+enable_arc_fitting orca bambu
+enable_belt_purge_tower orca
+enable_circle_compensation bambu
+enable_extra_bridge_layer orca
+enable_filament_dynamic_map orca bambu
+enable_filament_ramming orca
+enable_height_slowdown bambu
+enable_long_retraction_when_cut orca bambu
+enable_mixed_color_sublayer orca bambu
+enable_order_independent_overlap_carving bambu
+enable_overhang_bridge_fan orca bambu
+enable_overhang_speed orca bambu
+enable_power_loss_recovery orca
+enable_pre_heating orca bambu
+enable_pressure_advance orca bambu
+enable_prime_tower orca bambu
+enable_support orca bambu
+enable_tower_interface_cooldown_during_tower orca
+enable_tower_interface_features orca bambu
+enable_wrapping_detection orca bambu
+enforce_support_layers orca bambu
+eng_plate_temp orca bambu
+eng_plate_temp_initial_layer orca bambu
+ensure_vertical_shell_thickness orca bambu
+exclude_object orca bambu
+exclude_object_tolerance orca
+extra_brim_width orca
+extra_loading_move orca
+extra_perimeters_on_overhangs orca
+extra_solid_infills orca
+extruder orca bambu
+extruder_ams_count orca bambu
+extruder_bed_exclude_volumes orca
+extruder_clearance_dist_to_rod orca bambu
+extruder_clearance_height_to_lid orca bambu
+extruder_clearance_height_to_rod orca bambu
+extruder_clearance_radius orca bambu=extruder_clearance_max_radius
+extruder_colour orca bambu
+extruder_max_nozzle_count orca bambu
+extruder_nozzle_count orca bambu
+extruder_nozzle_diameter bambu
+extruder_nozzle_slot bambu
+extruder_nozzle_stats orca bambu
+extruder_nozzle_stats_new bambu
+extruder_nozzle_volume_type orca bambu
+extruder_offset orca bambu
+extruder_printable_area orca bambu
+extruder_printable_height orca bambu
+extruder_type orca bambu
+extruder_variant_list orca bambu
+extrusion_rate_smoothing_external_perimeter_only orca
+fan_cooling_layer_time orca bambu
+fan_direction orca bambu
+fan_kickstart orca
+fan_max_speed orca bambu
+fan_min_speed orca bambu
+fan_speedup_overhangs orca
+fan_speedup_time orca
+farthest_point_timelapse orca bambu
+filament_adaptive_volumetric_speed orca bambu
+filament_adhesiveness_category orca bambu
+filament_change_extrusion_role_gcode orca
+filament_change_length orca bambu
+filament_change_length_nc orca bambu
+filament_colour orca bambu
+filament_colour_type orca bambu
+filament_cooling_before_tower orca bambu
+filament_cooling_final_speed orca
+filament_cooling_initial_speed orca
+filament_cooling_moves orca
+filament_cost orca bambu
+filament_density orca bambu
+filament_dev_ams_drying_ams_limitations orca bambu
+filament_dev_ams_drying_heat_distortion_temperature orca bambu
+filament_dev_ams_drying_temperature orca bambu
+filament_dev_ams_drying_time orca bambu
+filament_dev_chamber_drying_bed_temperature orca bambu
+filament_dev_chamber_drying_time orca bambu
+filament_dev_drying_cooling_temperature orca bambu
+filament_dev_drying_softening_temperature orca bambu
+filament_dev_value_count orca bambu
+filament_diameter orca bambu
+filament_diameter_map bambu
+filament_end_gcode orca bambu
+filament_extruder_compatibility orca bambu
+filament_extruder_id orca bambu
+filament_extruder_variant orca bambu
+filament_flow_ratio orca bambu
+filament_flush_temp orca bambu
+filament_flush_temp_fast orca bambu
+filament_flush_volumetric_speed orca bambu
+filament_idle_travel_cooling_enabled bambu
+filament_ids orca bambu
+filament_ironing_flow orca
+filament_ironing_inset orca
+filament_ironing_spacing orca
+filament_ironing_speed orca
+filament_is_mixed orca bambu
+filament_is_support orca bambu
+filament_loading_speed orca
+filament_loading_speed_start orca
+filament_map orca bambu
+filament_map_2 orca bambu
+filament_map_mode orca bambu
+filament_max_temperature_drop_when_ec orca
+filament_max_volumetric_speed orca bambu
+filament_metal_stickiness bambu
+filament_minimal_purge_on_wipe_tower orca bambu
+filament_mixed_components orca bambu
+filament_mixed_gradient orca bambu
+filament_mixed_gradient_curve orca bambu
+filament_mixed_gradient_per_part orca bambu
+filament_mixed_gradient_range orca bambu
+filament_mixed_sublayer_ratios orca bambu
+filament_multi_colour orca bambu
+filament_multitool_ramming orca
+filament_multitool_ramming_flow orca
+filament_multitool_ramming_volume orca
+filament_notes orca bambu
+filament_nozzle_map orca bambu
+filament_pre_cooling_temperature orca bambu
+filament_pre_cooling_temperature_nc orca bambu
+filament_pre_heating_enabled bambu
+filament_preheat_temperature_delta orca bambu
+filament_prime_tower_speed_factor_curve bambu
+filament_prime_volume orca bambu
+filament_prime_volume_nc orca bambu
+filament_printable orca bambu
+filament_ramming_parameters orca
+filament_ramming_travel_time orca bambu
+filament_ramming_travel_time_nc orca bambu
+filament_ramming_volumetric_speed orca bambu
+filament_ramming_volumetric_speed_nc orca bambu
+filament_retract_length_nc orca bambu
+filament_scarf_gap bambu
+filament_scarf_height bambu
+filament_scarf_length bambu
+filament_scarf_seam_type bambu
+filament_self_index orca bambu
+filament_settings_id orca bambu
+filament_shrink orca bambu
+filament_shrinkage_compensation_z orca
+filament_soluble orca bambu
+filament_stamping_distance orca
+filament_stamping_loading_speed orca
+filament_start_gcode orca bambu
+filament_toolchange_delay orca
+filament_tower_interface_pre_extrusion_dist orca bambu
+filament_tower_interface_pre_extrusion_length orca bambu
+filament_tower_interface_print_temp orca bambu
+filament_tower_interface_purge_volume orca bambu
+filament_tower_ironing_area orca bambu
+filament_type orca bambu
+filament_unloading_speed orca
+filament_unloading_speed_start orca
+filament_velocity_adaptation_factor bambu
+filament_vendor orca bambu
+filament_volume_map orca bambu
+file_start_gcode orca
+filename_format orca bambu
+fill_multiline orca bambu
+filter_out_gap_fill orca bambu
+fins_extrude_safe_temp bambu
+first_layer_flow_ratio orca
+first_layer_print_sequence orca bambu
+first_layer_sequence_choice orca bambu
+first_x_layer_fan_speed orca bambu
+first_x_layer_optional_fan_speed bambu
+first_x_layer_part_fan_speed bambu
+flashforge_serial_number orca
+flush_into_infill orca bambu
+flush_into_objects orca bambu
+flush_into_support orca bambu
+flush_multiplier orca bambu
+flush_multiplier_fast orca bambu
+flush_volumes_matrix orca bambu
+flush_volumes_vector orca bambu
+full_fan_speed_layer orca bambu
+fuzzy_skin orca bambu
+fuzzy_skin_first_layer orca bambu
+fuzzy_skin_layers_between_ripple_offset orca
+fuzzy_skin_mode orca bambu
+fuzzy_skin_noise_type orca bambu
+fuzzy_skin_octaves orca bambu
+fuzzy_skin_persistence orca bambu
+fuzzy_skin_point_distance orca bambu
+fuzzy_skin_ripple_offset orca
+fuzzy_skin_ripples_per_layer orca
+fuzzy_skin_scale orca bambu
+fuzzy_skin_thickness orca bambu
+gap_fill_flow_ratio orca
+gap_fill_target orca
+gap_infill_speed orca bambu
+gcode_add_line_number orca bambu
+gcode_comments orca
+gcode_flavor orca bambu
+gcode_label_objects orca
+gcode_skip_config_block orca
+grab_length orca bambu
+group_algo_with_time orca bambu
+gyroid_optimized orca
+handle_hotend_as_extruder orca bambu
+has_filament_switcher orca bambu
+has_scarf_joint_seam orca bambu
+head_wrap_detect_zone orca bambu
+high_current_on_filament_swap orca
+high_precision_gcode orca
+hole_coef_1 bambu
+hole_coef_2 bambu
+hole_coef_3 bambu
+hole_limit_max bambu
+hole_limit_min bambu
+hole_to_polyhole orca
+hole_to_polyhole_max_edges orca
+hole_to_polyhole_threshold orca
+hole_to_polyhole_twisted orca
+host_type orca bambu
+hot_plate_temp orca bambu
+hot_plate_temp_initial_layer orca bambu
+hotend_cooling_rate orca bambu
+hotend_cooling_rate_on_rack bambu
+hotend_heating_rate orca bambu
+idle_temperature orca
+imex_carriage_margin orca
+imex_firmware_managed_zones orca
+imex_gantry_count orca
+imex_head_filament_map orca
+imex_mode_active_tools orca
+imex_mode_gcodes orca
+imex_mode_names orca
+imex_nozzle_clearance_x orca
+imex_nozzle_clearance_y orca
+imex_parallel_mode orca
+imex_tool_layout orca
+imex_tools_per_gantry orca
+imex_viz_theme orca
+impact_strength_z bambu
+independent_support_layer_height orca bambu
+infill_anchor orca bambu=sparse_infill_anchor
+infill_anchor_max orca bambu=sparse_infill_anchor_max
+infill_combination orca bambu
+infill_combination_max_layer_height orca
+infill_complete_top orca
+infill_direction orca bambu
+infill_instead_top_bottom_surfaces bambu
+infill_jerk orca bambu
+infill_lock_depth orca bambu
+infill_overhang_angle orca
+infill_rotate_step bambu
+infill_shift_step orca bambu
+infill_wall_overlap orca bambu
+inherits orca bambu
+inherits_group orca bambu
+initial_layer_acceleration orca bambu
+initial_layer_fan_speed orca
+initial_layer_infill_line_width bambu
+initial_layer_infill_speed orca bambu
+initial_layer_jerk orca bambu
+initial_layer_line_width orca bambu
+initial_layer_min_bead_width orca
+initial_layer_print_height orca bambu
+initial_layer_speed orca bambu
+initial_layer_travel_acceleration orca bambu
+initial_layer_travel_jerk orca
+initial_layer_travel_speed orca
+inner_wall_acceleration orca bambu
+inner_wall_filament_id orca
+inner_wall_flow_ratio orca
+inner_wall_jerk orca bambu
+inner_wall_line_width orca bambu
+inner_wall_speed orca bambu
+input_shaping_damp_x orca
+input_shaping_damp_y orca
+input_shaping_emit orca
+input_shaping_freq_x orca
+input_shaping_freq_y orca
+input_shaping_type orca
+interface_shells orca bambu
+interlocking_beam orca bambu
+interlocking_beam_layer_count orca bambu
+interlocking_beam_width orca bambu
+interlocking_boundary_avoidance orca bambu
+interlocking_depth orca bambu
+interlocking_orientation orca bambu
+internal_bridge_angle orca
+internal_bridge_density orca
+internal_bridge_fan_speed orca
+internal_bridge_flow orca
+internal_bridge_speed orca
+internal_bridge_support_thickness bambu
+internal_solid_filament_id orca bambu=solid_infill_filament
+internal_solid_infill_acceleration orca
+internal_solid_infill_flow_ratio orca
+internal_solid_infill_line_width orca bambu
+internal_solid_infill_pattern orca bambu
+internal_solid_infill_speed orca bambu
+ironing_angle orca bambu=ironing_direction
+ironing_angle_fixed orca
+ironing_expansion orca
+ironing_fan_speed orca bambu
+ironing_flow orca bambu
+ironing_inset orca bambu
+ironing_pattern orca bambu
+ironing_spacing orca bambu
+ironing_speed orca bambu
+ironing_type orca bambu
+is_imex orca
+is_infill_first orca bambu
+lateral_lattice_angle_1 orca bambu=sparse_infill_lattice_angle_1
+lateral_lattice_angle_2 orca bambu=sparse_infill_lattice_angle_2
+layer_change_gcode orca bambu
+layer_height orca bambu
+leading_brim_length orca
+lightning_overhang_angle orca
+lightning_prune_angle orca
+lightning_straightening_angle orca
+line_width orca bambu
+locked_skeleton_infill_pattern bambu
+locked_skin_infill_pattern bambu
+long_retractions_when_cut orca bambu
+long_retractions_when_ec orca bambu
+machine_bed_mass_Y orca bambu
+machine_end_gcode orca bambu
+machine_hotend_change_time orca bambu
+machine_load_filament_time orca bambu
+machine_max_acceleration_e orca bambu
+machine_max_acceleration_extruding orca bambu
+machine_max_acceleration_retracting orca bambu
+machine_max_acceleration_travel orca bambu
+machine_max_acceleration_x orca bambu
+machine_max_acceleration_y orca bambu
+machine_max_acceleration_z orca bambu
+machine_max_force_Y orca bambu
+machine_max_jerk_e orca bambu
+machine_max_jerk_x orca bambu
+machine_max_jerk_y orca bambu
+machine_max_jerk_z orca bambu
+machine_max_junction_deviation orca
+machine_max_printed_mass orca bambu
+machine_max_speed_e orca bambu
+machine_max_speed_x orca bambu
+machine_max_speed_y orca bambu
+machine_max_speed_z orca bambu
+machine_min_extruding_rate orca bambu
+machine_min_travel_rate orca bambu
+machine_pause_gcode orca bambu
+machine_prepare_compensation_time orca bambu
+machine_start_gcode orca bambu
+machine_tool_change_time orca bambu=machine_switch_extruder_time
+machine_unload_filament_time orca bambu
+make_overhang_printable orca
+make_overhang_printable_angle orca
+make_overhang_printable_hole_size orca
+manual_filament_change orca
+master_extruder_id orca bambu
+max_bridge_length orca bambu
+max_layer_height orca bambu
+max_resonance_avoidance_speed orca
+max_travel_detour_distance orca bambu
+max_volumetric_extrusion_rate_slope orca
+max_volumetric_extrusion_rate_slope_negative bambu
+max_volumetric_extrusion_rate_slope_positive bambu
+max_volumetric_extrusion_rate_slope_segment_length orca
+min_bead_width orca bambu
+min_feature_size orca bambu
+min_layer_height orca bambu
+min_length_factor orca
+min_resonance_avoidance_speed orca
+min_skirt_length orca
+min_temperature_when_ec bambu
+min_width_top_surface orca
+minimum_sparse_infill_area orca bambu
+mmu_segmented_region_interlocking_depth orca bambu
+mmu_segmented_region_max_width orca bambu
+modifier_ignore_infill bambu
+monotonic_travel_into_wall bambu
+multi_nozzle_diameter_mode bambu
+notes orca
+nozzle_diameter orca bambu
+nozzle_flush_dataset orca bambu
+nozzle_height orca bambu
+nozzle_hrc orca
+nozzle_temperature orca bambu
+nozzle_temperature_initial_layer orca bambu
+nozzle_temperature_range_high orca bambu
+nozzle_temperature_range_low orca bambu
+nozzle_type orca
+nozzle_volume orca bambu
+nozzle_volume_type orca bambu
+only_one_wall_first_layer orca bambu
+only_one_wall_top orca bambu=top_one_wall_type
+ooze_prevention orca bambu
+optional_cooling_fan_speed bambu
+optional_fan_full_speed_layer bambu
+other_layers_print_sequence orca bambu
+other_layers_print_sequence_nums orca bambu
+other_layers_sequence_choice orca bambu
+outer_wall_acceleration orca bambu
+outer_wall_filament_id orca bambu=wall_filament
+outer_wall_flow_ratio orca
+outer_wall_jerk orca bambu
+outer_wall_line_width orca bambu
+outer_wall_speed orca bambu
+overhang_1_4_speed orca bambu
+overhang_2_4_speed orca bambu
+overhang_3_4_speed orca bambu
+overhang_4_4_speed orca bambu
+overhang_fan_speed orca bambu
+overhang_fan_threshold orca bambu
+overhang_flow_ratio orca
+overhang_reverse orca
+overhang_reverse_internal_only orca
+overhang_reverse_threshold orca
+overhang_threshold_participating_cooling bambu
+overhang_totally_speed bambu
+override_filament_scarf_seam_setting bambu
+override_process_overhang_speed bambu
+parallel_printheads_bed_exclude_areas orca
+parallel_printheads_count orca
+parking_pos_retraction orca
+part_cooling_fan_min_pwm orca
+pellet_flow_coefficient orca
+pellet_modded_printer orca
+periodic_modifier bambu
+periodic_modifier_apply_layers bambu
+periodic_modifier_skip_layers bambu
+physical_extruder_map orca bambu
+plugins orca
+post_process orca bambu
+pre_start_fan_time bambu
+precise_outer_wall orca bambu
+precise_z_height orca bambu
+preferred_orientation orca
+preheat_steps orca
+preheat_time orca
+preset_name orca bambu
+preset_names orca bambu
+pressure_advance orca bambu
+prime_tower_acceleration bambu
+prime_tower_brim_width orca bambu
+prime_tower_enable_framework orca bambu
+prime_tower_feedrate_factor bambu
+prime_tower_flat_ironing orca bambu
+prime_tower_infill_gap orca bambu
+prime_tower_ironing_speed bambu
+prime_tower_lift_height bambu
+prime_tower_lift_speed bambu
+prime_tower_line_ironing bambu
+prime_tower_line_width bambu
+prime_tower_max_speed bambu
+prime_tower_ramming_line_width bambu
+prime_tower_side_scrape bambu
+prime_tower_side_scrape_along_length bambu
+prime_tower_side_scrape_face bambu
+prime_tower_side_scrape_height bambu
+prime_tower_side_scrape_length bambu
+prime_tower_side_scrape_point_spacing bambu
+prime_tower_side_scrape_speed bambu
+prime_tower_side_scrape_wall_gap bambu
+prime_tower_skip_points orca bambu
+prime_tower_tail_slowdown_volume bambu
+prime_tower_tail_speed_factor bambu
+prime_tower_width orca bambu
+prime_tower_wipe_distance bambu
+prime_tower_wipe_speed bambu
+prime_volume orca bambu
+prime_volume_mode orca bambu
+print_compatible_printers orca bambu
+print_extruder_id orca bambu
+print_extruder_variant orca bambu
+print_flow_ratio orca bambu
+print_host orca bambu
+print_host_webui orca bambu
+print_in_clockwise bambu
+print_order orca
+print_sequence orca bambu
+print_settings_id orca bambu
+printable_area orca bambu
+printable_height orca bambu
+printer_agent orca
+printer_extruder_id orca bambu
+printer_extruder_variant orca bambu
+printer_model orca bambu
+printer_notes orca bambu
+printer_nozzle_diameter_mode bambu
+printer_settings_id orca bambu
+printer_structure orca bambu
+printer_technology orca bambu
+printer_variant orca bambu
+printhost_apikey orca bambu
+printhost_authorization_type orca bambu
+printhost_cafile orca bambu
+printhost_password orca bambu
+printhost_port orca bambu
+printhost_ssl_ignore_revoke orca bambu
+printhost_user orca bambu
+printing_by_object_gcode orca bambu
+process_change_extrusion_role_gcode orca
+process_notes bambu
+process_nozzle_diameter_mode bambu
+project_support_bottom_z_distance bambu
+project_support_top_z_distance bambu
+purge_in_prime_tower orca
+raft_contact_distance orca bambu
+raft_expansion orca bambu
+raft_first_layer_density orca bambu
+raft_first_layer_expansion orca bambu
+raft_layers orca bambu
+reduce_crossing_wall orca bambu
+reduce_fan_stop_start_freq orca bambu
+reduce_infill_retraction orca
+reduce_infill_retraction_mode bambu
+relative_bridge_angle orca
+required_nozzle_HRC orca bambu
+resolution orca bambu
+resonance_avoidance orca
+retract_after_wipe orca
+retract_before_wipe orca bambu
+retract_length_toolchange orca bambu
+retract_lift_above orca bambu
+retract_lift_below orca bambu
+retract_lift_enforce orca
+retract_restart_extra orca bambu
+retract_restart_extra_toolchange orca bambu
+retract_when_changing_layer orca bambu
+retraction_distances_when_cut orca bambu
+retraction_distances_when_ec orca bambu
+retraction_length orca bambu
+retraction_minimum_travel orca bambu
+retraction_speed orca bambu
+role_based_wipe_speed orca bambu=role_base_wipe_speed
+scan_first_layer orca bambu
+scarf_angle_threshold orca bambu
+scarf_joint_flow_ratio orca
+scarf_joint_speed orca
+scarf_overhang_threshold orca
+seam_embedded_headroom bambu
+seam_gap orca bambu
+seam_placement_away_from_overhangs bambu
+seam_position orca bambu
+seam_slope_conditional orca bambu
+seam_slope_entire_loop orca bambu
+seam_slope_gap bambu
+seam_slope_inner_walls orca bambu
+seam_slope_min_length orca bambu
+seam_slope_start_height orca bambu
+seam_slope_steps orca bambu
+seam_slope_type orca bambu
+separated_infills orca
+set_other_flow_ratios orca
+silent_mode bambu
+single_extruder_multi_material orca bambu
+single_extruder_multi_material_priming orca
+single_loop_draft_shield orca
+skeleton_infill_density orca bambu
+skeleton_infill_line_width orca bambu
+skin_infill_density orca bambu
+skin_infill_depth orca bambu
+skin_infill_line_width orca bambu
+skirt_distance orca bambu
+skirt_height orca bambu
+skirt_loops orca bambu
+skirt_per_object bambu
+skirt_speed orca
+skirt_start_angle orca
+skirt_type orca
+slice_closing_radius orca bambu
+slicing_mode orca bambu
+slicing_pipeline_plugin orca
+slow_down_for_layer_cooling orca bambu
+slow_down_layer_time orca bambu
+slow_down_layers orca
+slow_down_min_speed orca bambu
+slowdown_end_acc bambu
+slowdown_end_height bambu
+slowdown_end_speed bambu
+slowdown_for_curled_perimeters orca
+slowdown_start_acc bambu
+slowdown_start_height bambu
+slowdown_start_speed bambu
+small_area_infill_flow_compensation orca
+small_area_infill_flow_compensation_model orca
+small_perimeter_speed orca bambu
+small_perimeter_threshold orca bambu
+small_support_perimeter_speed orca
+small_support_perimeter_threshold orca
+smooth_coefficient bambu
+smooth_speed_discontinuity_area bambu
+solid_infill_direction orca
+solid_infill_rotate_template orca
+spaghetti_detector orca bambu
+sparse_infill_acceleration orca bambu
+sparse_infill_density orca bambu
+sparse_infill_filament_id orca bambu=sparse_infill_filament
+sparse_infill_flow_ratio orca
+sparse_infill_line_width orca bambu
+sparse_infill_pattern orca bambu
+sparse_infill_rotate_template orca
+sparse_infill_smooth_factor orca
+sparse_infill_speed orca bambu
+spiral_finishing_flow_ratio orca
+spiral_mode orca bambu
+spiral_mode_max_xy_smoothing orca bambu
+spiral_mode_smooth orca bambu
+spiral_starting_flow_ratio orca
+staggered_inner_seams orca
+standby_temperature_delta orca bambu
+start_end_points orca bambu
+sub_top_surface_pattern bambu
+supertack_plate_temp orca bambu
+supertack_plate_temp_initial_layer orca bambu
+support_air_filtration orca bambu
+support_angle orca bambu
+support_base_pattern orca bambu
+support_base_pattern_spacing orca bambu
+support_bottom_interface_spacing orca bambu
+support_bottom_z_distance orca bambu
+support_chamber_temp_control orca bambu
+support_cooling_filter orca bambu
+support_critical_regions_only orca bambu
+support_expansion orca bambu
+support_fast_purge_mode orca bambu
+support_filament orca bambu
+support_flow_ratio orca
+support_interface_bottom_layers orca bambu
+support_interface_filament orca bambu
+support_interface_flow_ratio orca
+support_interface_loop_pattern orca bambu
+support_interface_not_for_body orca bambu
+support_interface_pattern orca bambu
+support_interface_spacing orca bambu
+support_interface_speed orca bambu
+support_interface_top_layers orca bambu
+support_ironing orca bambu=enable_support_ironing
+support_ironing_direction bambu
+support_ironing_flow orca bambu
+support_ironing_inset bambu
+support_ironing_pattern orca bambu
+support_ironing_spacing orca bambu
+support_ironing_speed bambu
+support_line_width orca bambu
+support_material_interface_fan_speed orca
+support_multi_bed_types orca
+support_object_first_layer_gap orca bambu
+support_object_skip_flush orca bambu
+support_object_xy_distance orca bambu
+support_on_build_plate_only orca bambu
+support_parallel_printheads orca
+support_remove_small_overhang orca bambu
+support_speed orca bambu
+support_style orca bambu
+support_threshold_angle orca bambu
+support_threshold_overlap orca
+support_top_z_distance orca bambu
+support_type orca bambu
+symmetric_infill_y_axis orca bambu
+sync_auxiliary_fan_to_second_fan bambu
+temperature_vitrification orca bambu
+template_custom_gcode orca bambu
+textured_cool_plate_temp orca
+textured_cool_plate_temp_initial_layer orca
+textured_plate_temp orca bambu
+textured_plate_temp_initial_layer orca bambu
+thick_bridges orca bambu
+thick_internal_bridges orca
+thumbnails orca bambu=thumbnail_size
+thumbnails_format orca
+time_cost orca
+time_lapse_gcode orca bambu
+timelapse_type orca bambu
+tool_change_on_wipe_tower orca
+toolchange_cyclic_first_layer orca
+toolchange_cyclic_order orca
+toolchange_ordering orca
+top_area_threshold bambu
+top_bottom_infill_wall_overlap orca
+top_color_penetration_layers orca bambu
+top_layer_direction orca
+top_shell_layers orca bambu
+top_shell_thickness orca bambu
+top_solid_infill_flow_ratio orca bambu
+top_surface_acceleration orca bambu
+top_surface_density orca bambu
+top_surface_expansion orca
+top_surface_expansion_direction orca
+top_surface_expansion_margin orca
+top_surface_filament_id orca
+top_surface_fill_order orca
+top_surface_jerk orca bambu
+top_surface_line_width orca bambu
+top_surface_pattern orca bambu
+top_surface_speed orca bambu
+top_z_overrides_xy_distance bambu
+travel_acceleration orca bambu
+travel_jerk orca bambu
+travel_short_distance_acceleration bambu
+travel_slope orca
+travel_speed orca bambu
+travel_speed_z orca bambu
+tree_support_angle_slow orca
+tree_support_auto_brim orca
+tree_support_branch_angle orca bambu
+tree_support_branch_angle_organic orca
+tree_support_branch_diameter orca bambu
+tree_support_branch_diameter_angle orca bambu
+tree_support_branch_diameter_organic orca
+tree_support_branch_distance orca bambu
+tree_support_branch_distance_organic orca
+tree_support_brim_width orca
+tree_support_tip_diameter orca bambu
+tree_support_top_rate orca
+tree_support_wall_count orca bambu
+tree_support_with_infill orca
+unsupported_wall_last orca
+upward_compatible_machine orca bambu
+use_3mf orca
+use_firmware_retraction orca bambu
+use_relative_e_distances orca bambu
+vertical_shell_speed bambu
+volumetric_speed_coefficients orca bambu
+wait_for_temp_on_wipe_tower orca
+wall_direction orca
+wall_distribution_count orca bambu
+wall_generator orca bambu
+wall_loops orca bambu
+wall_maximum_deviation orca
+wall_maximum_resolution orca
+wall_sequence orca bambu
+wall_transition_angle orca bambu
+wall_transition_filter_deviation orca bambu
+wall_transition_length orca bambu
+wipe orca bambu
+wipe_before_external_loop orca
+wipe_distance orca bambu
+wipe_inward orca
+wipe_inward_distance orca
+wipe_on_loops orca
+wipe_speed orca bambu
+wipe_tower_bridging orca bambu
+wipe_tower_cone_angle orca
+wipe_tower_extra_flow orca
+wipe_tower_extra_rib_length orca bambu=prime_tower_extra_rib_length
+wipe_tower_extra_spacing orca
+wipe_tower_filament orca
+wipe_tower_fillet_wall orca bambu=prime_tower_fillet_wall
+wipe_tower_max_purge_speed orca
+wipe_tower_no_sparse_layers orca bambu
+wipe_tower_rib_width orca bambu=prime_tower_rib_width
+wipe_tower_rotation_angle orca bambu
+wipe_tower_sparse_layers_combination orca
+wipe_tower_type orca
+wipe_tower_wall_type orca bambu=prime_tower_rib_wall
+wipe_tower_x orca bambu
+wipe_tower_y orca bambu
+wiping_volumes_extruders orca
+wrapping_detection_gcode orca bambu
+wrapping_detection_layers orca bambu
+wrapping_exclude_area orca bambu
+xy_contour_compensation orca bambu
+xy_hole_compensation orca bambu
+z_direction_outwall_speed_continuous bambu
+z_hop orca bambu
+z_hop_types orca bambu
+z_offset orca
+zaa_dont_alternate_fill_direction orca
+zaa_enabled orca
+zaa_min_z orca
+zaa_minimize_perimeter_height orca
