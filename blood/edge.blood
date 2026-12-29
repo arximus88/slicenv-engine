@@ -321,7 +321,8 @@ priv fn skirt_round(points: [XY], line: f64, p: Printer) -> Paths {
     out
 }
 
-priv fn draw_rim(stack: Stack, p: Printer) -> Rim needs { std.tasks.Tasks } fails { Invalid } {
+// Also makes room on the plate for the brim in the support.
+priv fn draw_rim(stack: Stack, p: Printer, mut hold: Support) -> Rim needs { std.tasks.Tasks } fails { Invalid } {
     let ground = layer_shape(stack, 0)
     let line = spacing(p.first_paces[OUTER].width, p.shell.first)
     // What the skirt goes round: all layers that are as high as it is.
@@ -331,20 +332,40 @@ priv fn draw_rim(stack: Stack, p: Printer) -> Rim needs { std.tasks.Tasks } fail
         if k > 0 && stack.of[k] == stack.of[k - 1] { continue }
         for q in layer_shape(stack, k).points { points.push(printed(q)) }
     }
+    for k in 0..std.num.min(high, hold.of.len()) {
+        if hold.of[k] == NONE || (k > 0 && hold.of[k] == hold.of[k - 1]) { continue }
+        for q in hold.places[hold.of[k]].body.points { points.push(printed(q)) }
+        for q in hold.places[hold.of[k]].skin.points { points.push(printed(q)) }
+    }
     let own = points.len()
     let brim = Paths {}
     let w = Bench {}
+    // The parts with a brim, how far it goes, and where.
+    let owners = Contours {}
+    let reach = 0.0
+    let outwards = true
+    let inwards = false
     match p.brim {
         .None => {},
         // An even number of loops, as in OrcaSlicer.
-        .Asked { outer, inner, width, gap } => add_brim(ground, gap, line, 2 * (0.5 * width / line).to_u64(), outer, inner, mut w, mut brim)?,
+        .Asked { outer, inner, width, gap } => {
+            let count = 2 * (0.5 * width / line).to_u64()
+            add_brim(ground, gap, line, count, outer, inner, mut w, mut brim)?
+            owners = ground.to_owned()
+            reach = gap + line * (count + 1).to_f64()
+            outwards = outer
+            inwards = inner
+        },
         .Needed { gap } => {
             let chosen: Vec<bool> = []
             let width = find_weak(stack, p.shell, gap, mut chosen)?
             let weak = Contours {}
             for i in 0..chosen.len() { if chosen[i] { append_curves(mut weak, island(ground, i)) } }
             relink(mut weak)
-            if width > 0.0 { add_brim(weak, gap, line, 2 * (0.5 * width / line).ceil().to_u64(), true, false, mut w, mut brim)? }
+            let count = 2 * (0.5 * width / line).ceil().to_u64()
+            if width > 0.0 { add_brim(weak, gap, line, count, true, false, mut w, mut brim)? }
+            owners = move weak
+            reach = gap + line * (count + 1).to_f64()
         },
     }
     let half = whole(500.0 * line)
@@ -368,6 +389,19 @@ priv fn draw_rim(stack: Stack, p: Printer) -> Rim needs { std.tasks.Tasks } fail
         let less = if skirt.ends.is_empty() { points.view_of() } else { skirt.points.view_of() }
         trouble = no_room(skirt, brim, less, p)
         if !trouble.is_empty() { fail Invalid { reason: trouble } }
+    }
+    if !brim.ends.is_empty() && !hold.of.is_empty() && hold.of[0] != NONE {
+        let filled = Contours {}
+        for i in 0..owners.rings.len() { if !owners.rings[i].hole { append_curves(mut filled, shell_of(island(owners, i))) } }
+        relink(mut filled)
+        let taken = outset(owners, reach, mut w)?
+        if !inwards {
+            let holes = without(filled, owners, mut w)?
+            taken = without(taken, holes, mut w)?
+        }
+        if !outwards { taken = common(taken, filled, mut w)? }
+        let left = without(hold.places[hold.of[0]].body, taken, mut w)?
+        hold.places[hold.of[0]].body = move left
     }
     let away = if skirt.ends.is_empty() { whole(1000.0 * p.skirt.distance) } else { half }
     let area = ground_of(if skirt.ends.is_empty() { points.view_of() } else { skirt.points.view_of() }, away, p.plate)?
