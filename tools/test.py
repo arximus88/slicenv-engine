@@ -609,6 +609,12 @@ def test_slice_names_what_it_leaves_out():
     assert left(support_base_pattern="honeycomb") == []
 
 
+def test_table_of_settings():
+    """After a change of what the engine reads, tools/settings.py writes docs/SETTINGS.md again."""
+    tool = Path(__file__).with_name("settings.py")
+    assert subprocess.run([sys.executable, "-I", str(tool), "--check"]).returncode == 0, "run tools/settings.py"
+
+
 def test_slice_grid():
     ell = box(100, 100, 0, 130, 115, 4) + box(100, 100, 0, 115, 130, 4)
     disc = prism([(128 + 12 * math.cos(i / 32 * math.pi), 128 + 12 * math.sin(i / 32 * math.pi)) for i in range(64)], 4.0)
