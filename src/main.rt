@@ -31,7 +31,7 @@ use std::process::ExitCode;
 use contours::{Loop, Part, Point};
 use std::sync::Arc;
 use gaps::Strip;
-use infill::Path;
+use infill::{Path, Places};
 
 /// How far, in micrometres, points may be outside of the model.
 const EDGE: i64 = 1000;
@@ -477,12 +477,12 @@ fn within(parts: &[Part], counts: &[u64], w: Widths, height: u64) -> Option<Vec<
     Some(out)
 }
 
-/// The infill of layer `k`, `height` high, whose parts are `parts`. `shapes[of[i]]` are those of layer `i`.
-fn fill(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64], shapes: &[Vec<Part>], of: &[usize], set: &Settings, joined: bool) -> Option<Vec<(&'static str, Vec<Path>)>> {
+/// Where layer `k`, `height` high, gets which infill. Its parts are `parts`, and `shapes[of[i]]` are those of layer `i`.
+fn sorted_out(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64], shapes: &[Vec<Part>], of: &[usize], set: &Settings) -> Option<Places> {
     let w = set.widths(k);
     let inner = within(parts, counts, w, height)?;
     if inner.is_empty() {
-        return Some(Vec::new());
+        return Some(Places { top: Vec::new(), bottom: Vec::new(), solid: Vec::new(), sparse: Vec::new() });
     }
     let none: &[Part] = &[];
     let layer = |i: usize| if i < of.len() { shapes[of[i]].as_slice() } else { none };
@@ -515,14 +515,19 @@ fn fill(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64], sha
         places.solid.append(&mut places.sparse);
         places.solid = contours::joined(&places.solid)?;
     }
+    Some(places)
+}
+
+/// The infill of layer `k`, `height` high, in its `places`. `under` are the parts of the layer below.
+fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], set: &Settings, joined: bool) -> Option<Fill> {
+    let w = set.widths(k);
     let turned = k % 2 == 1;
     let mut out = Vec::new();
-    let bottom = if k > 0 { "Bridge" } else { "Bottom surface" };
     if k > 0 {
-        out.push((bottom, infill::bridges(&places.bottom, under, spacing(w.of(bottom), height), set.bridge, turned, joined)?));
-        places.bottom = Vec::new();
+        out.push(("Bridge", infill::bridges(&places.bottom, under, spacing(w.of("Bridge"), height), set.bridge, turned, joined)?));
     }
-    for (feature, parts) in [(bottom, &places.bottom), ("Internal solid infill", &places.solid), ("Top surface", &places.top)] {
+    let bottom: &[Part] = if k > 0 { &[] } else { &places.bottom };
+    for (feature, parts) in [("Bottom surface", bottom), ("Internal solid infill", places.solid.as_slice()), ("Top surface", places.top.as_slice())] {
         let line = spacing(w.of(feature), height);
         // The ends of single lines go a little further into the wall instead of along it.
         let single = set.single(feature);
@@ -798,21 +803,25 @@ type Fill = Vec<(&'static str, Vec<Path>)>;
 /// How many layers are drawn at once.
 const AHEAD: usize = 128;
 
+/// How many layers before them stay, to see what is the same.
+const BACK: usize = 3;
+
 /// Draws the layers, several at once. What a layer has in common with the last one, or with the one before that,
 /// whose infill has the same direction, is drawn once.
 struct Painter<'a> {
     layers: &'a Layers,
     set: &'a Settings,
-    /// Of the layers from `start`, and of two before them. The numbers tell which are the same.
+    /// Of the layers from `start`, and of `BACK` before them. The numbers tell which are the same.
     start: usize,
     walls: Vec<(usize, Arc<Walls>)>,
+    places: Vec<(usize, Arc<Places>)>,
     fills: Vec<(usize, Arc<Fill>)>,
     ready: Vec<Arc<Drawing>>,
 }
 
 impl<'a> Painter<'a> {
     fn new(layers: &'a Layers, set: &'a Settings) -> Painter<'a> {
-        Painter { layers, set, start: 0, walls: Vec::new(), fills: Vec::new(), ready: Vec::new() }
+        Painter { layers, set, start: 0, walls: Vec::new(), places: Vec::new(), fills: Vec::new(), ready: Vec::new() }
     }
 
     /// Whether some parts of layer `k` may have only one wall.
@@ -877,29 +886,45 @@ impl<'a> Painter<'a> {
         Ok(Walls { lines, counts: round_counts, pulled })
     }
 
-    /// Whether the infill of layer `k` is the same as that of layer `k - 2`, with their walls `w` and `v`.
-    fn same_fill(&self, k: usize, w: &Walls, v: &Walls) -> bool {
+    /// Whether the places of layer `k` are the same as those of layer `k - 1`, with their walls `w` and `v`.
+    fn same_places(&self, k: usize, w: &Walls, v: &Walls) -> bool {
         let of = &self.layers.like;
         let below = self.set.bottom.max(1) as usize;
         let shape = |i: usize| if i < below || i - below >= of.len() { usize::MAX } else { of[i - below] };
-        k > 2 && !self.set.has(Pattern::Gyroid) && w.counts == v.counts && (0..below + self.set.top.max(1) as usize + 1).all(|i| shape(k + i) == shape(k - 2 + i))
+        k > 1 && w.counts == v.counts && (0..below + self.set.top.max(1) as usize + 1).all(|i| shape(k + i) == shape(k - 1 + i))
     }
 
-    fn fill(&self, k: usize, walls: &Walls, joined: bool) -> Result<Fill, String> {
+    fn places(&self, k: usize, walls: &Walls) -> Result<Places, String> {
         let density = match self.set.infill {
             Some(d) => d,
-            None => return Ok(Vec::new()),
+            None => return Ok(Places { top: Vec::new(), bottom: Vec::new(), solid: Vec::new(), sparse: Vec::new() }),
         };
         let of = &self.layers.like;
         let round: &[Part] = match &walls.pulled {
             Some(p) => p,
             None => &self.layers.shapes[of[k]],
         };
-        fill(k, heights(k as u64, self.set).0, density, round, &walls.counts, &self.layers.shapes, of, self.set, joined).ok_or_else(|| format!("the infill of layer {} could not be drawn", k + 1))
+        sorted_out(k, heights(k as u64, self.set).0, density, round, &walls.counts, &self.layers.shapes, of, self.set).ok_or_else(|| format!("the infill of layer {} could not be drawn", k + 1))
+    }
+
+    /// Whether the infill of layer `k` is the same as that of layer `k - 2`, which has the same direction. `places`
+    /// are those of the layers from `low` on.
+    fn same_fill(&self, k: usize, places: &[(usize, Arc<Places>)], low: usize) -> bool {
+        let same = |a: usize, b: usize| places[a - low].0 == places[b - low].0;
+        k > 2 && same(k, k - 2) && !(self.set.has(Pattern::Gyroid) && !places[k - low].1.sparse.is_empty())
+    }
+
+    fn fill(&self, k: usize, places: &Places, joined: bool) -> Result<Fill, String> {
+        let density = match self.set.infill {
+            Some(d) => d,
+            None => return Ok(Vec::new()),
+        };
+        let under: &[Part] = if k > 0 { &self.layers.shapes[self.layers.like[k - 1]] } else { &[] };
+        fill(k, heights(k as u64, self.set).0, density, places, under, self.set, joined).ok_or_else(|| format!("the infill of layer {} could not be drawn", k + 1))
     }
 
     /// The lines of layer `k`, after a proved check that they do not cross.
-    fn together(&self, k: usize, walls: &Walls, fill: &Fill) -> Result<Drawing, String> {
+    fn together(&self, k: usize, walls: &Walls, places: &Places, fill: &Fill) -> Result<Drawing, String> {
         let w = &walls.lines;
         let mut now = Drawing { outer: w.outer.clone(), inner: w.inner.clone(), fill: fill.clone(), gaps: w.gaps.clone(), grid: w.grid };
         // Lines on their own are the way out if rounding makes the ends that join them cross something.
@@ -916,7 +941,7 @@ impl<'a> Painter<'a> {
                 now.gaps.clear();
             }
             if tries == 3 {
-                now.fill = self.fill(k, walls, false)?;
+                now.fill = self.fill(k, places, false)?;
             }
             if uncrossed(&now) {
                 return Ok(now);
@@ -936,10 +961,10 @@ impl<'a> Painter<'a> {
     /// Draws the layers from `from` on.
     fn more(&mut self, from: usize) -> Result<(), String> {
         let to = (from + AHEAD).min(self.layers.of.len());
-        // Two layers before them stay.
-        let low = from.saturating_sub(2);
-        let old = self.start.saturating_sub(2);
+        let low = from.saturating_sub(BACK);
+        let old = self.start.saturating_sub(BACK);
         self.walls.drain(..low - old);
+        self.places.drain(..low - old);
         self.fills.drain(..low - old);
         let before = self.ready.split_off((low.max(self.start) - self.start).min(self.ready.len()));
 
@@ -959,8 +984,24 @@ impl<'a> Painter<'a> {
             self.walls.push(one);
         }
 
-        let new: Vec<usize> = (from..to).filter(|&k| k < 2 || !self.same_fill(k, &self.walls[k - low].1, &self.walls[k - 2 - low].1)).collect();
-        let mut done = threads::all(new.len(), |i| self.fill(new[i], &self.walls[new[i] - low].1, true)).into_iter();
+        let new: Vec<usize> = (from..to).filter(|&k| k == 0 || !self.same_places(k, &self.walls[k - low].1, &self.walls[k - 1 - low].1)).collect();
+        let mut done = threads::all(new.len(), |i| self.places(new[i], &self.walls[new[i] - low].1)).into_iter();
+        let mut next = 0;
+        for k in from..to {
+            let one = if next < new.len() && new[next] == k {
+                next += 1;
+                match done.next() {
+                    Some(p) => (k, Arc::new(p?)),
+                    None => return Err("a layer was lost".to_string()),
+                }
+            } else {
+                self.places[k - 1 - low].clone()
+            };
+            self.places.push(one);
+        }
+
+        let new: Vec<usize> = (from..to).filter(|&k| !self.same_fill(k, &self.places, low)).collect();
+        let mut done = threads::all(new.len(), |i| self.fill(new[i], &self.places[new[i] - low].1, true)).into_iter();
         let mut next = 0;
         for k in from..to {
             let one = if next < new.len() && new[next] == k {
@@ -977,7 +1018,7 @@ impl<'a> Painter<'a> {
 
         let same = |k: usize| k >= 2 && self.walls[k - low].0 == self.walls[k - 2 - low].0 && self.fills[k - low].0 == self.fills[k - 2 - low].0;
         let new: Vec<usize> = (from..to).filter(|&k| !same(k)).collect();
-        let mut done = threads::all(new.len(), |i| self.together(new[i], &self.walls[new[i] - low].1, &self.fills[new[i] - low].1)).into_iter();
+        let mut done = threads::all(new.len(), |i| self.together(new[i], &self.walls[new[i] - low].1, &self.places[new[i] - low].1, &self.fills[new[i] - low].1)).into_iter();
         let mut next = 0;
         let mut ready: Vec<Arc<Drawing>> = Vec::with_capacity(to - from);
         for k in from..to {
