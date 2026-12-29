@@ -17,6 +17,12 @@ engine.ENGINE = PROGRAM
 NOT_YET = {
     # It reads the preview, where lines of Blood have more plastic.
     "test_slice_draws_what_the_preview_draws",
+    # Branches wider under a roof whose layers cross, and away from the side of the part.
+    "test_slice_roof_comes_off_with_the_tree",
+    # An inner wall may start at the visible seam.
+    "test_slice_inner_wall_starts_away_from_the_seam",
+    # All the filament is pulled back during the wipe.
+    "test_slice_pulls_back_before_it_wipes",
 }
 
 

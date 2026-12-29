@@ -525,7 +525,7 @@ def test_slice_tree_support():
     # The same roof with the same gap as over upright ones, on thin branches that become a few thick ones.
     roof = held(tee, support_type="normal(auto)")
     assert {l[1] for k in (77, 78) for l in layers[k]} == {"Support interface"} and len(layers[78]) == len(roof[78])
-    assert len(spots(layers[1])) < len(spots(layers[70])) and sum(l[4] for k in range(1, 77) for l in layers[k]) < 0.8 * sum(l[4] for k in range(1, 77) for l in roof[k])
+    assert len(spots(layers[1])) < len(spots(layers[70])) and sum(l[4] for k in range(1, 77) for l in layers[k]) < 0.85 * sum(l[4] for k in range(1, 77) for l in roof[k])
     assert all(not (119.5 < x < 130.5 and 119.5 < y < 140.5) for ls in layers.values() for l in ls for x, y in l[2:4])
     # Over a wide foot the branches lean out to the plate, if they are high enough, and a low one stands on it.
     foot = lambda z: box(120, 120, 0, 140, 140, 2) + box(120, 120, 2, 125, 140, z) + box(120, 120, z, 140, 140, z + 2)
@@ -557,6 +557,58 @@ def test_slice_tree_support():
         assert min(p[0] for l in fin[78] for p in l[2:4]) < 106, kind
     # Lower than a branch is, or narrower.
     assert held(box(120, 120, 0, 130, 130, 0.6) + box(110, 120, 0.6, 130, 130, 2)) != {}
+
+
+def test_slice_roof_comes_off_with_the_tree():
+    tee = box(120, 120, 0, 130, 140, 16) + box(105, 120, 16, 145, 140, 18)
+    def layers(**c):
+        r, text = sliced(stl(tee), **{**SUPPORT, "support_type": "tree(auto)", **c})
+        assert r.returncode == 0 and json.loads(r.stdout)["ignored"] == [], r
+        out = {}
+        for l in Print(text).lines:
+            if l[1].startswith("Support"):
+                out.setdefault(l[0], []).append(l)
+        return out
+    long = lambda ls: sum(math.dist(l[2], l[3]) for l in ls)
+    # The branches get wider under the roof.
+    assert long(layers()[76]) > 1.8 * long(layers(tree_support_top_rate="1")[76])
+    # The two layers of the roof cross, if nobody asked for lines in one direction.
+    def way(ls):
+        up = sum(math.dist(l[2], l[3]) for l in ls if (l[3][0] - l[2][0]) * (l[3][1] - l[2][1]) > 1)
+        return up > 0.5 * long(ls)
+    crossed, plain = layers(), layers(support_interface_pattern="rectilinear")
+    assert way(crossed[77]) != way(crossed[78]) and way(plain[77]) == way(plain[78]) == way(crossed[78])
+    # Lower down no branch goes along the side of the post.
+    beside = [max(120 - x, x - 130) for k in range(10, 60) for l in crossed[k] for x, y in l[2:4] if 119 < y < 141]
+    assert min(beside) > 1.3, min(beside)
+
+
+def test_slice_inner_wall_starts_away_from_the_seam():
+    # The nozzle comes from another tower, and the corner with the seam is the nearest one for one of them.
+    for at in ((130, 100), (70, 100), (100, 130), (100, 70), (130, 130), (70, 70)):
+        r, text = sliced(stl(box(100, 100, 0, 110, 110, 3) + box(*at, 0, at[0] + 10, at[1] + 10, 3)), seam_position="aligned")
+        assert r.returncode == 0, r
+        first = {}
+        last = None
+        for l in Print(text).lines:
+            if l[1] in ("Inner wall", "Outer wall") and (last is None or math.dist(last[3], l[2]) > 0.1 or last[1] != l[1]):
+                # From close by it comes without a drop.
+                if l[1] == "Outer wall" or last is None or math.dist(last[3], l[2]) > 1.1:
+                    first.setdefault((l[0], l[1]), []).append(l[2])
+            last = l
+        for k in range(2, 15):
+            assert first[k, "Inner wall"] and all(math.dist(a, b) > 1.9 for a in first[k, "Inner wall"] for b in first[k - 1, "Outer wall"]), (at, k)
+
+
+def test_slice_pulls_back_before_it_wipes():
+    cube = stl(box(100, 100, 0, 120, 120, 2))
+    both = lambda **c: re.findall(r"(?:G1 E-([\d.]+)(?: F\d+)?\n(?:M73.*\n)?)?; WIPE_START\n((?:G1 X.*\n)+); WIPE_END", sliced(cube, **{"outer_wall_speed": "200", "inner_wall_speed": "200", "wipe_speed": "80%", **c})[1])
+    for before, way in both():
+        # What is left goes with the wipe, and no faster than the motor may pull.
+        e = [float(v) for v in re.findall(r"E-([\d.]+)", way)]
+        assert abs(float(before or 0) + sum(e) - 0.8) < 1e-4, (before, way)
+    assert any(float(b or 0) > 0.3 for b, _ in both())
+    assert all(float(b) > 0.79 for b, _ in both(retract_before_wipe="100%"))
 
 
 def test_slice_branch_is_one_path():

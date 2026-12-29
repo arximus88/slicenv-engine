@@ -284,6 +284,9 @@ pub struct Printer {
     /// Micrometres to wipe along the line while pulling back.
     wipe: f64,
     wipe_speed: f64,
+    /// Whether it wipes no faster than it printed, and how much is pulled back before that, from 0 to 1.
+    wipe_as_line: bool,
+    pull_first: f64,
     /// Percent of the fan.
     fan_low: f64,
     fan_high: f64,
@@ -624,6 +627,7 @@ impl Printer {
                         // The lines of the roof reach from one to the next.
                         apart: (c.or("tree_support_branch_distance", 1.0, 10.0, 5.0)? * 600.0).min(if skin == 0 { 1800.0 } else { f64::MAX }),
                         tip,
+                        head: c.or("tree_support_top_rate", 0.0, 100.0, 30.0)? / 100.0,
                         swell: taper.max(high * 0.3),
                         taper,
                         thin,
@@ -646,6 +650,7 @@ impl Printer {
                     line,
                     first_line: spacing(set.first_widths.outer, first),
                     step: line + c.or("support_base_pattern_spacing", 0.0, 100.0, 2.5)? * 1000.0,
+                    crossed: c.first("support_interface_pattern") != "rectilinear",
                     skin_step: line + c.or("support_interface_spacing", 0.0, 100.0, 0.5)? * 1000.0,
                 };
                 support = Some((need, wide, pace("support_speed", 0.0, "default_acceleration", push)?, pace("support_interface_speed", 0.0, "default_acceleration", push)?));
@@ -776,6 +781,8 @@ impl Printer {
             lazy: c.on("reduce_infill_retraction"),
             hop: um(c.or("z_hop", 0.0, 5.0, 0.0)?),
             wipe: if c.on("wipe") { c.or("wipe_distance", 0.0, 50.0, 0.0)? * 1000.0 } else { 0.0 },
+            wipe_as_line: c.first("role_based_wipe_speed").is_empty() || c.on("role_based_wipe_speed"),
+            pull_first: if c.first("retract_before_wipe").is_empty() { 0.0 } else { c.part("retract_before_wipe", 1.0)?.max(0.0).min(1.0) },
             wipe_speed: if c.first("wipe_speed").is_empty() { travel.speed } else { c.part("wipe_speed", travel.speed)?.max(1.0).min(travel.speed) },
             fan_low: c.within("fan_min_speed", 0.0, 100.0)?,
             fan_high: c.within("fan_max_speed", 0.0, 100.0)?,
@@ -916,8 +923,9 @@ struct Pen<'a> {
     back: bool,
     first: bool,
     push: f64,
-    /// The way to wipe from where the nozzle is.
+    /// The way to wipe from where the nozzle is, and the speed of the last line.
     way: Vec<Point>,
+    drawn: f64,
     steps: Vec<Step>,
     /// All the filament so far, in hundredths of a micrometre.
     used: u64,
@@ -1037,12 +1045,18 @@ impl<'a> Pen<'a> {
             self.steps.push(Step::Move(format!("G1 E-{}", feed(p.retract)), p.retract as f64 / 1.0e5, p.retract_speed, false));
             return;
         }
-        // The filament must not move faster than in a plain retraction.
-        let speed = p.wipe_speed.min(total / 1000.0 * p.retract_speed / (p.retract as f64 / 1.0e5));
+        let speed = if p.wipe_as_line && self.drawn > 0.0 { self.drawn } else { p.wipe_speed };
+        // What does not fit into the wipe is pulled back before it: a slow wipe would smear what still comes out.
+        let fits = (total / 1000.0 / speed * p.retract_speed * 1.0e5) as u64;
+        let before = p.retract.saturating_sub(fits).max((p.retract as f64 * p.pull_first) as u64);
+        if before > 0 {
+            self.steps.push(Step::Move(format!("G1 E-{}", feed(before)), before as f64 / 1.0e5, p.retract_speed, false));
+        }
+        let rest = p.retract - before;
         self.steps.push(Step::Text("; WIPE_START\n".to_string()));
         let (mut done, mut pulled) = (0.0, 0);
         for (i, &(to, d)) in way.iter().enumerate() {
-            let e = if i + 1 == way.len() { p.retract } else { ((p.retract as f64 * d / total) as u64).max(pulled).min(p.retract) };
+            let e = if i + 1 == way.len() { rest } else { ((rest as f64 * d / total) as u64).max(pulled).min(rest) };
             self.steps.push(Step::Move(format!("G1 {} E-{}", self.xy(to), feed(e - pulled)), (d - done) / 1000.0, speed, false));
             done = d;
             pulled = e;
@@ -1222,6 +1236,7 @@ impl<'a> Pen<'a> {
                 None => format!("G1 {} E{}", self.xy(to), e),
             };
             self.steps.push(Step::Move(text, long / 1000.0, speed, true));
+            self.drawn = speed;
             before = es[end - 1];
             i = end;
         }
@@ -1345,6 +1360,9 @@ impl<'a> Pen<'a> {
             let line = left.remove(best);
             done[line] = true;
             let p = &paths[line];
+            if closed && feature == "Inner wall" && self.p.seam != Seam::Nearest && (least > NEXT || self.back) {
+                start = aside(p, start, self.at, &self.seams[0]);
+            }
             let mut points: Vec<Point> = Vec::with_capacity(p.len() + 1);
             if closed {
                 for i in 0..p.len() + 1 {
@@ -1466,6 +1484,33 @@ fn somewhere(p: &mut Vec<Point>, t: f64) -> usize {
         left -= d;
     }
     0
+}
+
+/// From this far away the nozzle comes with a drop on it.
+const NEXT: f64 = 1000.0;
+
+/// How far from the visible seam an inner wall starts then.
+const ASIDE: f64 = 2000.0;
+
+/// Where to start the loop `p` instead of at `start`, so that the drop does not push the visible seam out:
+/// the point nearest to `at` that is not beside one of the `seams`.
+fn aside(p: &[Point], start: usize, at: Option<Point>, seams: &[Point]) -> usize {
+    let at = at.unwrap_or(p[start]);
+    let (mut low, mut high) = (p[0], p[0]);
+    for q in p {
+        low = (low.0.min(q.0), low.1.min(q.1));
+        high = (high.0.max(q.0), high.1.max(q.1));
+    }
+    let d = ASIDE as i64;
+    let close: Vec<Point> = seams.iter().copied().filter(|s| s.0 > low.0 - d && s.0 < high.0 + d && s.1 > low.1 - d && s.1 < high.1 + d).collect();
+    let mut best: Option<(f64, usize)> = None;
+    for (i, &q) in p.iter().enumerate() {
+        let way = far(at, q);
+        if best.map(|b| way < b.0).unwrap_or(true) && close.iter().all(|&s| far(s, q) >= ASIDE) {
+            best = Some((way, i));
+        }
+    }
+    best.map(|b| b.1).unwrap_or(start)
 }
 
 /// How far a seam may move from one layer to the next.
@@ -1934,7 +1979,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     }
 
     let mut painter = Painter::new(&layers, set);
-    let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, way: Vec::new(), steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1 };
+    let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, way: Vec::new(), drawn: 0.0, steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1 };
     let mut fan = 0;
     let mut ahead = Vec::new().into_iter();
     for k in 0..count {
