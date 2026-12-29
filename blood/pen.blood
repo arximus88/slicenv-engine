@@ -47,6 +47,8 @@ priv struct Pen {
     push: f64 = 0.0
     // The way to wipe from where the nozzle is.
     way: Vec<XY> = []
+    // The speed of the last line.
+    drawn: f64 = 0.0
     // All the filament in lines, in hundredths of a micrometre.
     used: i64 = 0
     points: Vec<XY> = []
@@ -99,13 +101,18 @@ priv fn pull(mut n: Pen, p: Printer) {
         n.steps.push(Act { kind: .Feed, e: -p.retract, length: long, speed: p.retract_speed })
         return
     }
-    // The filament must not move faster than in a plain retraction.
-    let speed = least(p.wipe_speed, total * p.retract_speed / long)
+    let speed = if p.wipe_as_line && n.drawn > 0.0 { n.drawn } else { p.wipe_speed }
+    // What does not fit into the wipe is pulled back before it: a slow wipe
+    // would smear what still comes out.
+    let fits = (total / speed * p.retract_speed * 100000.0).to_i64()
+    let before = std.num.max(std.num.max(p.retract - fits, 0), (p.retract.to_f64() * p.pull_first).to_i64())
+    if before > 0 { n.steps.push(Act { kind: .Feed, e: -before, length: before.to_f64() / 100000.0, speed: p.retract_speed }) }
+    let rest = p.retract - before
     say(mut n, "; WIPE_START\n")
     let done = 0.0
     let pulled: i64 = 0
     for i in 0..points.len() {
-        let e = if i + 1 == points.len() { p.retract } else { (p.retract.to_f64() * ends[i] / total).to_i64() }
+        let e = if i + 1 == points.len() { rest } else { (rest.to_f64() * ends[i] / total).to_i64() }
         n.steps.push(Act { kind: .Wipe, to: points[i], e: pulled - e, length: ends[i] - done, speed })
         done = ends[i]
         pulled = e
@@ -264,6 +271,7 @@ priv fn draw(mut n: Pen, pace: Pace, p: Printer) {
     }
     if blown { n.steps.push(Act { kind: .Blow, a: 0 }) }
     n.used += before
+    n.drawn = if n.gaits.is_empty() { least(pace.speed, limit) } else { least(n.gaits[n.gaits.len() - 1].speed, limit) }
     n.at = n.points[n.points.len() - 1]
 }
 
@@ -297,6 +305,37 @@ priv fn way2(a: XY, b: XY) -> f64 {
 @inline
 priv fn way2_to(a: XY, b: Box) -> f64 {
     way2(a, XY { x: std.num.clamp(a.x, b.lo.x, b.hi.x), y: std.num.clamp(a.y, b.lo.y, b.hi.y) })
+}
+
+// From this far away, in micrometres, the nozzle comes with a drop on it.
+priv const NEXT: f64 = 1000.0
+
+// How far from the visible seam an inner wall starts then.
+priv const ASIDE: i64 = 2000
+
+// The corner where the loop `q` starts instead of at `corner`, so that the
+// drop does not push a visible seam out: the nearest one to `at` that is not
+// beside a seam of this layer.
+priv fn aside(q: [XY], corner: u64, at: XY, starts: [Start]) -> u64 {
+    if starts.is_empty() { return corner }
+    let lo = q[0]
+    let hi = q[0]
+    for r in q {
+        lo = XY { x: std.num.min(lo.x, r.x), y: std.num.min(lo.y, r.y) }
+        hi = XY { x: std.num.max(hi.x, r.x), y: std.num.max(hi.y, r.y) }
+    }
+    let close: Vec<XY> = []
+    for s in starts { if s.at.x > lo.x - ASIDE && s.at.x < hi.x + ASIDE && s.at.y > lo.y - ASIDE && s.at.y < hi.y + ASIDE { close.push(s.at) } }
+    let room = (ASIDE * ASIDE).to_f64()
+    let best = corner
+    let nearest = std.f64.INFINITY
+    for i in 0..q.len() {
+        let way = way2(at, q[i])
+        if way >= nearest { continue }
+        let beside = for s in close { if way2(s, q[i]) < room { break true } } else { false }
+        if !beside { best = i; nearest = way }
+    }
+    best
 }
 
 // Prints the lines of a feature, each time the nearest one.
@@ -349,6 +388,8 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, starts: [Start]
         left.truncate(left.len() - 1)
         done[i] = true
         let q = paths.points.view_of()[path_start(paths, i)..paths.ends[i]]
+        // From close by it comes without a drop.
+        if f == INNER && (nearest > NEXT * NEXT || n.back) { corner = aside(q, corner, if n.known { n.at } else { q[corner] }, starts) }
         n.points.clear()
         if closed {
             let first = if placed { starts[i].at } else { q[corner] }

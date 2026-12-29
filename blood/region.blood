@@ -588,13 +588,7 @@ priv fn large(move c: Contours, area: f64) -> Contours {
     let out = Contours {}
     for i in 0..c.rings.len() {
         if c.rings[i].hole { continue }
-        let sum = c.rings[i].area2.abs()
-        let j = c.rings[i].link
-        while j != NONE {
-            sum -= c.rings[j].area2.abs()
-            j = c.rings[j].link
-        }
-        if 0.5 * sum < area { small = true } else { append_curves(mut out, island(c, i)) }
+        if island_area(c, i) < area { small = true } else { append_curves(mut out, island(c, i)) }
     }
     if !small { return move c }
     relink(mut out)

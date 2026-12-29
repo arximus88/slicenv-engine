@@ -22,8 +22,8 @@ lay_out() {
 add_preview() {
   if [ -f "$1" ]; then
     install -m755 "$1" "$folder/$2"
-    install -m644 build/blood-0.0.25/LICENSE "$folder/LICENSE-blood"
-    install -m644 build/blood-0.0.25/THIRD-PARTY-NOTICES.md "$folder/NOTICE-blood.md"
+    install -m644 build/blood-0.0.26/LICENSE "$folder/LICENSE-blood"
+    install -m644 build/blood-0.0.26/THIRD-PARTY-NOTICES.md "$folder/NOTICE-blood.md"
   fi
 }
 

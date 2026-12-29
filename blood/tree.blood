@@ -16,6 +16,9 @@ priv struct Growth {
     swell: f32
     taper: f32
     thin: f32
+    // How much of the roof lies on the branches, from 0 to 1. They get wider
+    // right under it.
+    head: f32
     // The gap beside the part.
     beside: f32
     // Empty layers under what is held, and layers of the roof on the branches.
@@ -31,10 +34,18 @@ priv const SIZES: [f64; 4] = [0.5, 1.0, 2.0, 3.5]
 // Branches this far apart lean towards each other.
 priv const REACH: f64 = 20.0
 
+// A branch goes this much further away from the side of the part, if it can.
+priv const AWAY: f64 = 1.0
+
+// The widest that a branch gets under the roof.
+priv const HEAD: f64 = 1.2
+
 @derive(Copy)
 priv struct Limb {
     at: Point
     radius: f64
+    // The radius it is drawn with near the roof, if that is more.
+    head: f64 = 0.0
     // How many started.
     weight: f64
     // Which list says what it holds.
@@ -65,6 +76,17 @@ priv fn covers(c: Contours, p: Point) -> bool {
         if inside(p, c.points.view_of()[ring.begin..ring.end]) { within = !within }
     }
     within
+}
+
+// The area of island `i`.
+priv fn island_area(c: Contours, i: u64) -> f64 {
+    let sum = c.rings[i].area2.abs()
+    let j = c.rings[i].link
+    while j != NONE {
+        sum -= c.rings[j].area2.abs()
+        j = c.rings[j].link
+    }
+    0.5 * sum
 }
 
 // The nearest point on the outline of `c`, and a little further out.
@@ -213,15 +235,16 @@ priv fn find_stuck(touch: Sheets, high: u64, lean: f64) -> Sheets fails { Invali
 }
 
 priv fn add_circle(b: Limb, mut out: Contours) {
+    let r = most(b.radius, b.head)
     let begin = out.points.len()
     for i in 0..24u64 {
         let (s, c) = std.f64.sin_cos(i.to_f64() / 12.0 * std.f64.PI)
-        out.points.push(Point { x: b.at.x + b.radius * c, y: b.at.y + b.radius * s })
+        out.points.push(Point { x: b.at.x + r * c, y: b.at.y + r * s })
     }
     let area2 = twice_area(out.points.view_of()[begin..begin + 24])
     out.rings.push(Ring {
         begin, end: begin + 24, area2
-        lo: Point { x: b.at.x - b.radius, y: b.at.y - b.radius }, hi: Point { x: b.at.x + b.radius, y: b.at.y + b.radius }
+        lo: Point { x: b.at.x - r, y: b.at.y - r }, hi: Point { x: b.at.x + r, y: b.at.y + r }
     })
 }
 
@@ -289,6 +312,28 @@ priv fn hangs_free(stack: Stack, b: Limb, j: u64, below: u64) -> bool {
         for i in (if j > below { j - below } else { 0 })..=j { if covers(rough_shape(stack, i), p) { on += 1; break } }
     }
     on < 4
+}
+
+// Where a branch goes from `from` instead of to `wish`, if it would be beside
+// a wall there. Its side would touch the part, so it goes away from there
+// before it goes anywhere else, unless another wall is as close.
+priv fn go_away(shape: Contours, from: Point, wish: Point, room: f64, lean: f64) -> Option<Point> {
+    let near = way_out(shape, wish)?
+    let far = way_to_point(near, wish)
+    if far >= room { return .None }
+    let q = way_out(shape, from)?
+    let d = way_to_point(q, from)
+    if d >= room - 0.01 {
+        // Along the wall it still gets to another branch.
+        if far < 0.01 { return .None }
+        let t = room / far
+        return .Some(Point { x: near.x + (wish.x - near.x) * t, y: near.y + (wish.y - near.y) * t })
+    }
+    if d < 0.01 { return .None }
+    let t = least(lean, room - d) / d
+    let out = Point { x: from.x + (from.x - q.x) * t, y: from.y + (from.y - q.y) * t }
+    if way_to_point(way_out(shape, out)?, out) <= d { return .None }
+    .Some(out)
 }
 
 // Puts the branches in each layer under `held` into `out`, and gives back
@@ -370,6 +415,7 @@ priv fn grow_branches(stack: Stack, held: Sheets, g: Growth, yard: Yard, high: u
                 k = other
                 d = far
             }
+            let met = false
             if k != NONE {
                 let o = now[k]
                 if d <= 2.0 * lean {
@@ -379,15 +425,23 @@ priv fn grow_branches(stack: Stack, held: Sheets, g: Growth, yard: Yard, high: u
                     let at = Point { x: (b.at.x * b.weight + o.at.x * o.weight) / all, y: (b.at.y * b.weight + o.at.y * o.weight) / all }
                     if way_to_point(at, b.at) <= 1.5 * lean && way_to_point(at, o.at) <= 1.5 * lean && !covers(walls_of(shut[size_of(old)], b.down, j), at) {
                         now[k].gone = true
+                        met = true
                         wish = at
                         let thicker = most(old, o.radius)
                         b.radius = most(thicker, least((old * old + o.radius * o.radius).sqrt(), 1.15 * thicker))
                         b.weight = all
+                        b.head = most(b.head, o.head)
                         for m in 0..holds[o.list].len() { holds[b.list].push(holds[o.list][m]) }
                     }
                 } else if 0.5 * d < j.to_f64() * lean {
                     let t = least(lean, 0.5 * d) / d
                     wish = Point { x: b.at.x + (o.at.x - b.at.x) * t, y: b.at.y + (o.at.y - b.at.y) * t }
+                }
+            }
+            if !met {
+                let class = size_of(b.radius)
+                if go_away(rough_shape(stack, j), from, wish, SIZES[class] + g.beside.to_f64() + AWAY, lean) is .Some(away) {
+                    if !covers(walls_of(shut[class], b.down, j), away) { wish = away }
                 }
             }
             // Thicker, if there is room for it. Then as it was, then without
@@ -405,7 +459,7 @@ priv fn grow_branches(stack: Stack, held: Sheets, g: Growth, yard: Yard, high: u
                     let p = on_plate(yard.plate, if turn == 0 { wish } else { from }, r)
                     if covers(walls, p) { p = way_out(walls, p) ?? p }
                     if way_to_point(p, from) > limit || covers(walls, p) || way_to_point(on_plate(yard.plate, p, r), p) >= 0.001 { continue }
-                    below.push(Limb { at: p, radius: r, weight: b.weight, list: b.list, down })
+                    below.push(Limb { at: p, radius: r, head: b.head - 0.5 * lean, weight: b.weight, list: b.list, down })
                     placed = true
                     break
                 }
@@ -424,6 +478,7 @@ priv fn grow_branches(stack: Stack, held: Sheets, g: Growth, yard: Yard, high: u
             for n in 0..c.rings.len() {
                 if c.rings[n].hole { continue }
                 let some = false
+                let before = now.len()
                 if n < found.len() {
                     for p in found[n] {
                         let down = !covers(sheet(shut[0].stuck, j), p)
@@ -436,6 +491,10 @@ priv fn grow_branches(stack: Stack, held: Sheets, g: Growth, yard: Yard, high: u
                             holds.push([hold])
                         } else { holds[near].push(hold) }
                     }
+                }
+                if now.len() > before {
+                    let share = g.head.to_f64() * island_area(c, n) / ((now.len() - before).to_f64() * std.f64.PI)
+                    for m in before..now.len() { now[m].head = least(share.sqrt(), HEAD) }
                 }
                 if !some { append_curves(mut missing, island(c, n)) }
             }

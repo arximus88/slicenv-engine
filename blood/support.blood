@@ -25,6 +25,9 @@ priv struct Need {
     // How far apart the lines are.
     step: f64
     skin_step: f64
+    // Whether the lines there cross those of the next layer, so that they
+    // come off in one piece.
+    crossed: bool
     // Branches instead of upright walls.
     tree: Option<Growth>
 }
@@ -32,6 +35,8 @@ priv struct Need {
 priv struct Place {
     body: Contours = Contours {}
     skin: Contours = Contours {}
+    // Whether the lines of its skin go the other way.
+    turned: bool = false
 }
 
 // The places of each layer: `places[of[k]]`. None if there is no support.
@@ -351,6 +356,9 @@ priv fn find_place(stack: Stack, j: u64, n: Need, yard: Yard, upright: Contours,
         let both = common(now, roof, mut w)?
         out.skin = clean(both, n.line, least_area, mut w)?
     }
+    // Every other layer down from the top.
+    let deep = for i in 0..n.skin { if has(tops, j + i) { break i } } else { 0 }
+    out.turned = n.crossed && deep % 2 == 1
     if out.skin.rings.is_empty() { out.body = move now } else {
         let rest = without(now, out.skin, mut w)?
         out.body = clean(rest, n.line, least_area, mut w)?
@@ -424,7 +432,7 @@ priv fn drop_loose(stack: Stack, n: Need, least_area: f64, high: u64, mut s: Sup
         changed[p] = true
         let body = without(s.places[p].body, lost, mut w)?
         let skin = without(s.places[p].skin, lost, mut w)?
-        s.places[p] = Place { body, skin }
+        s.places[p] = Place { body, skin, turned: s.places[p].turned }
     }
 }
 
@@ -516,10 +524,10 @@ priv fn draw_body(place: Place, n: Need, first: bool, mut w: Bench) -> Paths {
     out
 }
 
-// Those of its skin, across them.
+// Those of its skin, across them, or on every other layer like them.
 priv fn draw_skin(place: Place, n: Need, mut w: Bench) -> Paths {
     let out = Paths {}
     let middles = inset(place.skin, 0.5 * n.line, mut w)
-    draw_lines(middles, n.skin_step, HALF_ROOT, -HALF_ROOT, true, true, n.line, mut out)
+    draw_lines(middles, n.skin_step, HALF_ROOT, if place.turned { HALF_ROOT } else { -HALF_ROOT }, true, true, n.line, mut out)
     out
 }
