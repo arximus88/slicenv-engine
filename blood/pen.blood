@@ -213,7 +213,8 @@ priv fn unpacked(v: u64) -> i64 { v.to_i64() - SHIFT }
 // Prints a line through `n.points`, where the nozzle already is.
 priv fn draw(mut n: Pen, pace: Pace, p: Printer) {
     let h = height_of(p.shell, n.layer)
-    let cross = spacing(pace.width, h) * h.to_f64() / 1000.0 * p.flow * pace.flow
+    let whole_line = if pace.round { std.f64.PI * (pace.width * pace.width).to_f64() / 4000000.0 } else { spacing(pace.width, h) * h.to_f64() / 1000.0 }
+    let cross = whole_line * p.flow * pace.flow
     // No faster than the plastic melts.
     let limit = p.melt / cross
     accelerate(mut n, pace.push)
@@ -304,7 +305,7 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, starts: [Start]
     if count == 0 { return }
     let pace = paces_of(p, n.layer)[f]
     start_feature(mut n, f, pace)
-    let blows = f == BRIDGE && p.fan_bridge.is_some()
+    let blows = (f == BRIDGE || f == OVER) && p.fan_bridge.is_some()
     if blows { n.steps.push(Act { kind: .Blow, a: 1 }) }
     let wall = f == OUTER || f == INNER
     let closed = wall || f == SKIRT || f == BRIM
@@ -457,7 +458,7 @@ priv fn waits(d: Drawing, f: u64, i: u64, done: [bool]) -> bool {
 // Whether the way from `a` to `b` meets no wall and no line that could be seen.
 priv fn way_is_clear(a: XY, b: XY, d: Drawing) -> bool {
     for f in 0..SPARSE {
-        if f == SOLID { continue }
+        if f == SOLID || f == OVER { continue }
         let p = d.groups[f]
         for i in 0..p.ends.len() {
             let q = p.points.view_of()[path_start(p, i)..p.ends[i]]
@@ -546,7 +547,7 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
         lift(mut n, std.num.min(top + std.num.max(p.hop, 400), p.tall), p)
     }
     insert_own(mut n, lapse)
-    for f in BOTTOM..=SPARSE { draw_group(mut n, d, f, d.groups[f], starts, mut below, p) }
+    for f in OVER..=SPARSE { draw_group(mut n, d, f, d.groups[f], starts, mut below, p) }
     draw_strips(mut n, d.gaps, p)
     // Before the nozzle goes up.
     pull(mut n, p)
