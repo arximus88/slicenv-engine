@@ -2,7 +2,7 @@
 
 The slicing engine of [Slicenv](https://github.com/arximus88/slicenv), written in [Rattle](https://github.com/openrattleorg/rattle), a Rust-like language whose compiler checks proofs about the code.
 
-**It is an experiment: so far a Bambu Lab A1 has printed a cube and a small table on tree supports with it, both in PLA.** `preview` draws the walls and the infill of every layer in milliseconds, for Slicenv to show while OrcaSlicer or Bambu Studio is still slicing. `slice` writes G-code for a printer. The goal is a full engine.
+**It is an experiment: so far a Bambu Lab A1 has printed a cube and a small table on tree supports with it, both in PLA.** `preview` draws the walls and the infill of every layer in milliseconds, for Slicenv to show while OrcaSlicer or Bambu Studio is still slicing. `slice` writes G-code for a printer. The goal is a full engine: see the [plan](docs/PLAN.md) and [what happens to each of OrcaSlicer's settings](docs/SETTINGS.md), both in Ukrainian.
 
 ```sh
 slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]
