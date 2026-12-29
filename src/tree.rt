@@ -18,6 +18,8 @@ pub struct Growth {
     pub taper: f64,
     /// Where the first of these ends.
     pub thin: f64,
+    /// How much of the roof lies on the branches, from 0 to 1. They get wider right under it.
+    pub head: f64,
     /// The gap beside the part.
     pub beside: f64,
     /// Empty layers under what is held, and layers of the roof on the branches.
@@ -33,10 +35,18 @@ const SIZES: [f64; 4] = [500.0, 1000.0, 2000.0, 3500.0];
 /// Branches this far apart lean towards each other.
 const REACH: f64 = 20000.0;
 
+/// A branch goes this much further away from the side of the part, if it can.
+const ASIDE: f64 = 1000.0;
+
+/// The widest that a branch gets under the roof.
+const HEAD: f64 = 1200.0;
+
 #[derive(Clone)]
 struct Branch {
     at: (f64, f64),
     radius: f64,
+    /// The radius it is drawn with near the roof, if that is more.
+    head: f64,
     /// How many started.
     weight: f64,
     /// Whether there is a way down to the plate.
@@ -169,10 +179,12 @@ fn starts(part: &Part, g: &Growth, shut: &[Part]) -> Option<Vec<(f64, f64)>> {
     Some(out)
 }
 
-/// Where branches of radius `size` touch something in each layer, and from where they cannot get to the plate.
-fn closed_to(shapes: &[Vec<Part>], of: &[usize], g: &Growth, size: f64, high: usize, never: &[Part]) -> Option<(Shut, Shut)> {
+/// Where branches of radius `size` touch something in each layer, from where they cannot get to the plate, and
+/// where they are beside a wall.
+fn closed_to(shapes: &[Vec<Part>], of: &[usize], g: &Growth, size: f64, high: usize, never: &[Part]) -> Option<(Shut, Shut, Shut)> {
     let mut touch = Shut { parts: Vec::new(), of: Vec::new() };
     let mut stuck = Shut { parts: Vec::new(), of: Vec::new() };
+    let mut clear = Shut { parts: Vec::new(), of: Vec::new() };
     let mut last: Vec<usize> = Vec::new();
     let mut still = false;
     let never = contours::outset(never, size)?;
@@ -196,6 +208,10 @@ fn closed_to(shapes: &[Vec<Part>], of: &[usize], g: &Growth, size: f64, high: us
             touch.parts.push(contours::joined(&all)?);
         }
         touch.of.push(touch.parts.len() - 1);
+        if k == 0 || of[k] != of[k - 1] {
+            clear.parts.push(contours::outset(&shapes[of[k]], size + g.beside + ASIDE)?);
+        }
+        clear.of.push(clear.parts.len() - 1);
         if same && still {
             stuck.of.push(stuck.parts.len() - 1);
             continue;
@@ -217,7 +233,7 @@ fn closed_to(shapes: &[Vec<Part>], of: &[usize], g: &Growth, size: f64, high: us
         }
         last = key;
     }
-    Some((touch, stuck))
+    Some((touch, stuck, clear))
 }
 
 fn circle(b: &Branch) -> Part {
@@ -225,7 +241,7 @@ fn circle(b: &Branch) -> Part {
     vec![(0..n)
         .map(|i| {
             let (s, c) = (i as f64 / n as f64 * 2.0 * std::f64::consts::PI).sin_cos();
-            whole((b.at.0 + b.radius * c, b.at.1 + b.radius * s))
+            whole((b.at.0 + b.radius.max(b.head) * c, b.at.1 + b.radius.max(b.head) * s))
         })
         .collect()]
 }
@@ -240,7 +256,7 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
         Some(h) => h + 1,
         None => return Some((out, rest)),
     };
-    let mut shut: Vec<(Shut, Shut)> = Vec::new();
+    let mut shut: Vec<(Shut, Shut, Shut)> = Vec::new();
     for s in SIZES {
         shut.push(closed_to(shapes, of, g, s, high, never)?);
     }
@@ -290,6 +306,7 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
             // Without a way to the plate it goes to the part.
             let walls = if b.down { shut[class].1.at(j) } else { shut[class].0.at(j) };
             let mut wish = b.at;
+            let mut met = false;
             if let Some((d, k)) = near {
                 let o = now[k].clone();
                 if d <= 2.0 * g.lean {
@@ -298,14 +315,28 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
                     let at = ((b.at.0 * b.weight + o.at.0 * o.weight) / w, (b.at.1 * b.weight + o.at.1 * o.weight) / w);
                     if far(at, b.at) <= 1.5 * g.lean && far(at, o.at) <= 1.5 * g.lean && !within(walls, whole(at)) {
                         gone[k] = true;
+                        met = true;
                         wish = at;
                         b.radius = b.radius.max(o.radius).max((b.radius * b.radius + o.radius * o.radius).sqrt().min(1.15 * b.radius.max(o.radius)));
                         b.weight = w;
+                        b.head = b.head.max(o.head);
                         b.holds.extend(o.holds.iter().copied());
                     }
                 } else if d / 2.0 < j as f64 * g.lean {
                     let step = g.lean.min(d / 2.0);
                     wish = (b.at.0 + (o.at.0 - b.at.0) / d * step, b.at.1 + (o.at.1 - b.at.1) / d * step);
+                }
+            }
+            // Beside a wall it would touch the part, so it goes away from there before it goes anywhere else.
+            let clear = shut[class].2.at(j);
+            if !met && within(clear, whole(wish)) {
+                if let Some(q) = way_out(clear, b.at) {
+                    let d = far(q, b.at);
+                    let step = g.lean.min(d);
+                    let away = if d > 0.0 { (b.at.0 + (q.0 - b.at.0) / d * step, b.at.1 + (q.1 - b.at.1) / d * step) } else { q };
+                    if !within(walls, whole(away)) {
+                        wish = away;
+                    }
                 }
             }
             // Thicker, if there is room for it.
@@ -331,7 +362,7 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
                         }
                     }
                     if far(p, from) <= limit && !within(walls, whole(p)) && far(inside(p, radius), p) < 1.0 {
-                        next.push(Branch { at: p, radius, weight: b.weight, down, holds: std::mem::take(&mut b.holds) });
+                        next.push(Branch { at: p, radius, head: b.head - 0.5 * g.lean, weight: b.weight, down, holds: std::mem::take(&mut b.holds) });
                         placed = true;
                         break;
                     }
@@ -361,6 +392,7 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
         if top < high && !held[top].is_empty() {
             for (n, part) in held[top].iter().enumerate() {
                 let mut found = 0;
+                let before = now.len();
                 let walls = shut[0].0.at(j);
                 for p in starts(part, g, walls)? {
                     if j < 2 {
@@ -373,7 +405,14 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
                     found += 1;
                     match now.iter_mut().find(|b| far(b.at, p) <= (0.5 * g.apart).max(b.radius)) {
                         Some(b) => b.holds.push((top, n)),
-                        None => now.push(Branch { at: p, radius: g.tip, weight: 1.0, down, holds: vec![(top, n)] }),
+                        None => now.push(Branch { at: p, radius: g.tip, head: 0.0, weight: 1.0, down, holds: vec![(top, n)] }),
+                    }
+                }
+                let new = now.len() - before;
+                if new > 0 {
+                    let head = (g.head * contours::area(part) / (new as f64 * std::f64::consts::PI)).sqrt().min(HEAD);
+                    for b in &mut now[before..] {
+                        b.head = head;
                     }
                 }
                 if found == 0 {

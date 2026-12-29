@@ -9,10 +9,10 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **477** | **400** | | |
-| ✅ працює | | | 173 | 169 |
+| ✅ працює | | | 176 | 169 |
 | ◐ працює частково | | | 15 | 15 |
 | 🔔 не працює, рушій про це каже | | | 80 | 80 |
-| 🔇 не працює, а рушій мовчить | | | 80 | 84 |
+| 🔇 не працює, а рушій мовчить | | | 77 | 84 |
 | ↳ належить до функції, якої немає | | | 170 | 170 |
 | ⛔ рушій відмовляється різати | | | 3 | 3 |
 | — немає; у профілях Orca такого параметра теж немає | | | 44 | 44 |
@@ -94,7 +94,7 @@
 | `tree_support_branch_distance_organic` | ✅ | — | 🔇 | 🔇 |  |
 | `tree_support_brim_width` | ✅ | — | 🔇 | 🔇 |  |
 | `tree_support_tip_diameter` | ✅ | ✅ | ✅ | ✅ |  |
-| `tree_support_top_rate` | ✅ | — | 🔇 | 🔇 |  |
+| `tree_support_top_rate` | ✅ | — | ✅ | 🔇 |  |
 | `tree_support_wall_count` | ✅ | ✅ | 🔔 | 🔔 | є лише `0`, `1` |
 | `tree_support_with_infill` | ✅ | — | 🔇 | 🔇 |  |
 | `unsupported_wall_last` | ✅ | — | 🔇 | 🔇 |  |
@@ -266,7 +266,7 @@
 | `reduce_infill_retraction` | ✅ | — | ✅ | ✅ |  |
 | `reduce_infill_retraction_mode` | — | ✅ | — | — |  |
 | `retract_after_wipe` | ✅ | — | 🔇 | 🔇 |  |
-| `retract_before_wipe` | ✅ | ✅ | 🔇 | 🔇 |  |
+| `retract_before_wipe` | ✅ | ✅ | ✅ | 🔇 |  |
 | `retract_lift_above` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `retract_lift_below` | ✅ | ✅ | 🔇 | 🔇 |  |
 | `retract_lift_enforce` | ✅ | — | 🔔 | 🔔 | є лише `All Surfaces` |
@@ -277,7 +277,7 @@
 | `retraction_length` | ✅ | ✅ | ✅ | ✅ |  |
 | `retraction_minimum_travel` | ✅ | ✅ | ✅ | ✅ |  |
 | `retraction_speed` | ✅ | ✅ | ✅ | ✅ |  |
-| `role_based_wipe_speed` | ✅ | ✅ | 🔇 | 🔇 | у Bambu `role_base_wipe_speed` |
+| `role_based_wipe_speed` | ✅ | ✅ | ✅ | 🔇 | у Bambu `role_base_wipe_speed` |
 | `travel_acceleration` | ✅ | ✅ | ✅ | ✅ |  |
 | `travel_jerk` | ✅ | ✅ | 🔇 | 🔇 |  |
 | `travel_short_distance_acceleration` | — | ✅ | — | — |  |

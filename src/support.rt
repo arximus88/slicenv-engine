@@ -27,6 +27,8 @@ pub struct Need {
     /// How far apart the lines are.
     pub step: f64,
     pub skin_step: f64,
+    /// Whether the lines there cross those of the next layer, so that they come off in one piece.
+    pub crossed: bool,
     /// Branches instead of upright walls.
     pub tree: Option<Growth>,
 }
@@ -34,6 +36,8 @@ pub struct Need {
 pub struct Place {
     pub body: Vec<Part>,
     pub skin: Vec<Part>,
+    /// Whether its lines go the other way.
+    pub turned: bool,
 }
 
 /// The places of each layer: `places[of[k]]`.
@@ -93,6 +97,7 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
         held[k - 1 - need.above] = parts?;
     }
     // With branches, what they hold gets a roof, and only the rest goes down upright.
+    let mut ends: Vec<bool> = held.iter().map(|h| !h.is_empty()).collect();
     let mut roofs: Vec<Vec<Part>> = vec![Vec::new(); n];
     let mut branches: Vec<Vec<Part>> = vec![Vec::new(); n];
     if let Some(growth) = &need.tree {
@@ -105,6 +110,7 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
         let found = threads::all(some.len(), |i| roof(some[i]));
         for (&k, parts) in some.iter().zip(found) {
             held[k] = parts?;
+            ends[k] = !held[k].is_empty();
         }
         let (grown, rest) = tree::grow(shapes, of, &held, growth, frame, closed)?;
         branches = grown;
@@ -136,7 +142,7 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
             lowest.push(if k > 0 && of[k] == of[k - 1] { None } else { Some(contours::outset(&all, need.beside)?) });
         }
     }
-    let mut places: Vec<Place> = vec![Place { body: Vec::new(), skin: Vec::new() }];
+    let mut places: Vec<Place> = vec![Place { body: Vec::new(), skin: Vec::new(), turned: false }];
     let mut which = vec![0; n];
     let mut now: Vec<Part> = Vec::new();
     // The layers that the last place depends on.
@@ -187,7 +193,7 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
         if tree {
             let mut all = branches[j].clone();
             all.extend(roofs[j].iter().cloned());
-            let all = contours::covered(&contours::joined(&all)?, &[plate.as_slice()])?;
+            let all = contours::without(&contours::covered(&contours::joined(&all)?, &[plate.as_slice()])?, closed)?;
             // Branches know by themselves where they may stand.
             now.append(&mut room(&all, none)?);
             now = contours::joined(&now)?;
@@ -210,9 +216,11 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
                 left = contours::without(&left, &shapes[s])?;
             }
             body = clean(&left, need.first_line, least)?;
-            places.push(Place { body, skin: Vec::new() });
+            places.push(Place { body, skin: Vec::new(), turned: false });
         } else {
-            places.push(Place { body, skin });
+            // Every other layer down from the top.
+            let deep = (0..need.skin).find(|&i| j + i < n && ends[j + i]).unwrap_or(0);
+            places.push(Place { body, skin, turned: need.crossed && deep % 2 == 1 });
         }
         which[j] = places.len() - 1;
         now = upright;
@@ -250,7 +258,7 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
         }
         if !lost.is_empty() {
             let place = &places[which[j]];
-            let place = Place { body: contours::without(&place.body, &lost)?, skin: contours::without(&place.skin, &lost)? };
+            let place = Place { body: contours::without(&place.body, &lost)?, skin: contours::without(&place.skin, &lost)?, turned: place.turned };
             places[which[j]] = place;
         }
     }
@@ -339,6 +347,6 @@ pub fn lines(place: &Place, need: &Need, line: f64, first: bool, joints: Joints)
     }
     Some((
         body,
-        infill::hatch(&place.skin, need.skin_step, line / 2.0, line, true, joined)?,
+        infill::hatch(&place.skin, need.skin_step, line / 2.0, line, !place.turned, joined)?,
     ))
 }
