@@ -130,6 +130,10 @@ priv struct Printer {
     // Millimetres to wipe along the line while pulling back.
     wipe: f64
     wipe_speed: f64
+    // Whether it wipes as fast as it printed, and how much is pulled back
+    // before that, from 0 to 1.
+    wipe_as_line: bool
+    pull_first: f64
     // Percent of the fan.
     fan_low: f64
     fan_high: f64
@@ -501,6 +505,8 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         fan_hanging: within_or(c, "overhang_fan_threshold", 0.0, 100.0, 100.0)? / 100.0
         arcs: is_on(c, "enable_arc_fitting") || first_value(c, "enable_arc_fitting") == "enabled"
         wipe: if is_on(c, "wipe") { within_or(c, "wipe_distance", 0.0, 50.0, 0.0)? } else { 0.0 }
+        wipe_as_line: first_value(c, "role_based_wipe_speed").is_empty() || is_on(c, "role_based_wipe_speed")
+        pull_first: if first_value(c, "retract_before_wipe").is_empty() { 0.0 } else { least(most(part_of(c, "retract_before_wipe", 1.0)?, 0.0), 1.0) }
         wipe_speed: if first_value(c, "wipe_speed").is_empty() { travel.speed }
             else { least(most(part_of(c, "wipe_speed", travel.speed)?, 1.0), travel.speed) }
         fan_low: within(c, "fan_min_speed", 0.0, 100.0)?
@@ -568,6 +574,7 @@ priv fn read_need(c: Config, s: Shell, width: u64, wall: u64, first_width: u64) 
             tip
             swell: most(taper, 0.3 * high).to_f32()
             taper: taper.to_f32()
+            head: (within_or(c, "tree_support_top_rate", 0.0, 100.0, 30.0)? / 100.0).to_f32()
             thin: most(within_or(c, "tree_support_branch_diameter", 0.5, 7.0, 2.0)? * 0.5, tip).to_f32()
             beside: beside.to_f32()
             above: above.to_u32()
@@ -588,6 +595,7 @@ priv fn read_need(c: Config, s: Shell, width: u64, wall: u64, first_width: u64) 
         line
         first_line: spacing(first_width, s.first)
         step: line + within_or(c, "support_base_pattern_spacing", 0.0, 100.0, 2.5)?
+        crossed: first_value(c, "support_interface_pattern") != "rectilinear"
         skin_step: line + within_or(c, "support_interface_spacing", 0.0, 100.0, 0.5)?
         tree
     }

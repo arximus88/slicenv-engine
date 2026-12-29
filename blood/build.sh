@@ -8,14 +8,14 @@ if [[ -z "${BLOOD:-}" ]]; then
   if [[ "$(uname -sm)" != "Linux x86_64" ]]; then
     BLOOD=blood
   else
-    toolchain=../build/blood-0.0.25
+    toolchain=../build/blood-0.0.26
     BLOOD="$toolchain/blood"
     if [[ ! -x "$BLOOD" ]]; then
       tmp=$(mktemp -d ../build/blood-install.XXXXXXXX)
       trap 'rm -rf "$tmp"' EXIT
       curl -fsSL --retry 3 -o "$tmp/release.tar.gz" \
-        https://github.com/anomalyco/blood/releases/download/v0.0.25/blood-0.0.25-linux-x86_64.tar.gz
-      echo "0c5e90877eda2a174500dbe02f37b35b0c5e771a7e60919b3eb42cb517fd7e84  $tmp/release.tar.gz" | sha256sum --check --quiet
+        https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-linux-x86_64.tar.gz
+      echo "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6  $tmp/release.tar.gz" | sha256sum --check --quiet
       mkdir "$tmp/compiler"
       tar -xzf "$tmp/release.tar.gz" -C "$tmp/compiler"
       mv -T "$tmp/compiler" "$toolchain"

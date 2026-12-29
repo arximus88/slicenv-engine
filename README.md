@@ -93,7 +93,7 @@ By default it draws the outer wall only. `--walls`, `--inner-width`, `--infill`,
 Its `slice` takes the same settings file, gives the same report and does all that the engine does. On 56 real models, without supports, it is 4 times as fast as the engine (median), also for the slowest. With tree supports, on 34 of them, it was 8 times as fast. No printer has tried it yet. `blood/tools/slice.py` runs the engine's own tests on it.
 
 ```sh
-./blood/build.sh           # downloads Blood 0.0.25, tests and builds build/slicenv-engine-blood
+./blood/build.sh           # downloads Blood 0.0.26, tests and builds build/slicenv-engine-blood
 ./blood/build-windows.sh   # cross-compiles build/windows-blood/slicenv-engine.exe
 python3 blood/tools/preview.py "$PWD/build/slicenv-engine-blood"
 python3 blood/tools/accuracy.py build/slicenv-engine-blood
