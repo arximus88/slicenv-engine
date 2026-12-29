@@ -9,9 +9,9 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **477** | **400** | | |
-| ✅ працює | | | 173 | 177 |
+| ✅ працює | | | 173 | 165 |
 | ◐ працює частково | | | 15 | 15 |
-| 🔔 не працює, рушій про це каже | | | 80 | 68 |
+| 🔔 не працює, рушій про це каже | | | 80 | 80 |
 | 🔇 не працює, а рушій мовчить | | | 80 | 88 |
 | ↳ належить до функції, якої немає | | | 170 | 170 |
 | ⛔ рушій відмовляється різати | | | 3 | 3 |
@@ -32,9 +32,9 @@
 | Параметр | Orca | Bambu | Rattle | Blood | Примітка |
 |---|:-:|:-:|:-:|:-:|---|
 | `avoid_crossing_wall_includes_support` | — | ✅ | — | — |  |
-| `bridge_no_support` | ✅ | ✅ | 🔔 | ✅ | є лише `0` |
+| `bridge_no_support` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `enable_support` | ✅ | ✅ | ✅ | ✅ |  |
-| `enforce_support_layers` | ✅ | ✅ | 🔔 | ✅ | є лише `0` |
+| `enforce_support_layers` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `independent_support_layer_height` | ✅ | ✅ | 🔇 | 🔇 |  |
 | `internal_bridge_support_thickness` | — | ✅ | — | — |  |
 | `max_bridge_length` | ✅ | ✅ | ↳ | ↳ | мости без підтримок |
@@ -48,23 +48,23 @@
 | `small_support_perimeter_speed` | ✅ | — | 🔇 | 🔇 |  |
 | `small_support_perimeter_threshold` | ✅ | — | 🔇 | 🔇 |  |
 | `support_air_filtration` | ✅ | ✅ | ✅ | ✅ |  |
-| `support_angle` | ✅ | ✅ | 🔔 | ✅ | є лише `0` |
-| `support_base_pattern` | ✅ | ✅ | ◐ | ◐ | лише прямі лінії; Blood: порожнє |
+| `support_angle` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
+| `support_base_pattern` | ✅ | ✅ | ◐ | ◐ | лише прямі лінії |
 | `support_base_pattern_spacing` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_bottom_interface_spacing` | ✅ | ✅ | 🔇 | 🔇 |  |
 | `support_bottom_z_distance` | ✅ | ✅ | ✅ | ✅ |  |
-| `support_critical_regions_only` | ✅ | ✅ | 🔔 | ✅ | є лише `0` |
-| `support_expansion` | ✅ | ✅ | 🔔 | ✅ | є лише `0` |
+| `support_critical_regions_only` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
+| `support_expansion` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `support_fast_purge_mode` | ✅ | ✅ | 🔇 | 🔇 |  |
-| `support_flow_ratio` | ✅ | — | 🔔 | ✅ | є лише `1` |
-| `support_interface_bottom_layers` | ✅ | ✅ | 🔔 | ✅ | є лише `0` |
-| `support_interface_flow_ratio` | ✅ | — | 🔔 | ✅ | є лише `1` |
-| `support_interface_loop_pattern` | ✅ | ✅ | 🔔 | ✅ | є лише `0` |
-| `support_interface_pattern` | ✅ | ✅ | ◐ | ◐ | лише прямі лінії; Blood: порожнє |
+| `support_flow_ratio` | ✅ | — | 🔔 | 🔔 | є лише `1` |
+| `support_interface_bottom_layers` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
+| `support_interface_flow_ratio` | ✅ | — | 🔔 | 🔔 | є лише `1` |
+| `support_interface_loop_pattern` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
+| `support_interface_pattern` | ✅ | ✅ | ◐ | ◐ | лише прямі лінії |
 | `support_interface_spacing` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_interface_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_interface_top_layers` | ✅ | ✅ | ✅ | ✅ |  |
-| `support_ironing` | ✅ | ✅ | 🔔 | ✅ | є лише `0`; у Bambu `enable_support_ironing` |
+| `support_ironing` | ✅ | ✅ | 🔔 | 🔔 | є лише `0`; у Bambu `enable_support_ironing` |
 | `support_ironing_direction` | — | ✅ | ↳ | ↳ | прасування |
 | `support_ironing_flow` | ✅ | ✅ | ↳ | ↳ | прасування |
 | `support_ironing_inset` | — | ✅ | ↳ | ↳ | прасування |
@@ -72,13 +72,13 @@
 | `support_ironing_spacing` | ✅ | ✅ | ↳ | ↳ | прасування |
 | `support_ironing_speed` | — | ✅ | ↳ | ↳ | прасування |
 | `support_line_width` | ✅ | ✅ | ✅ | ✅ |  |
-| `support_material_interface_fan_speed` | ✅ | — | 🔔 | ✅ | є лише `-1` |
+| `support_material_interface_fan_speed` | ✅ | — | 🔔 | 🔔 | є лише `-1` |
 | `support_object_first_layer_gap` | ✅ | ✅ | 🔇 | 🔇 |  |
 | `support_object_xy_distance` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_on_build_plate_only` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_remove_small_overhang` | ✅ | ✅ | 🔇 | 🔇 |  |
 | `support_speed` | ✅ | ✅ | ✅ | ✅ |  |
-| `support_style` | ✅ | ✅ | ◐ | ◐ | лише своє дерево; Blood: порожнє |
+| `support_style` | ✅ | ✅ | ◐ | ◐ | лише своє дерево |
 | `support_threshold_angle` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_threshold_overlap` | ✅ | — | 🔇 | 🔇 |  |
 | `support_top_z_distance` | ✅ | ✅ | ✅ | ✅ |  |
@@ -95,7 +95,7 @@
 | `tree_support_brim_width` | ✅ | — | 🔇 | 🔇 |  |
 | `tree_support_tip_diameter` | ✅ | ✅ | ✅ | ✅ |  |
 | `tree_support_top_rate` | ✅ | — | 🔇 | 🔇 |  |
-| `tree_support_wall_count` | ✅ | ✅ | 🔔 | ✅ | є лише `0`, `1` |
+| `tree_support_wall_count` | ✅ | ✅ | 🔔 | 🔔 | є лише `0`, `1` |
 | `tree_support_with_infill` | ✅ | — | 🔇 | 🔇 |  |
 | `unsupported_wall_last` | ✅ | — | 🔇 | 🔇 |  |
 

@@ -96,11 +96,13 @@ def rattle():
 
 def blood():
     text = (ROOT / "blood" / "printer.blood").read_text("utf-8")
-    at = text.index("fn plain_values()")
-    end = text.index("\n}\n", at)
-    told = dict(re.findall(r'\("(\w+)", "([^"]*)"\)', text[at:end]))
+    # Every function that gives such pairs lists what is not followed.
+    lists = re.findall(r"fn \w+\(\) -> Vec<\(str, str\)> \{.*?\n\}\n", text, re.S)
+    told = dict(re.findall(r'\("(\w+)", "([^"]*)"\)', "".join(lists)))
+    for part in lists:
+        text = text.replace(part, "")
     refused = set(REFUSED) | set(re.findall(r'"(\w+) = 1 is not supported yet"', text))
-    return with_lists(set(re.findall(r'"(\w+)"', text[:at] + text[end:])), re.findall(r'axes_of\(c, "(\w+)"', text)), told, refused
+    return with_lists(set(re.findall(r'"(\w+)"', text)), re.findall(r'axes_of\(c, "(\w+)"', text)), told, refused
 
 
 def with_lists(read, axes):
