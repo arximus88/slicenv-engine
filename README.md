@@ -8,7 +8,7 @@ The slicing engine of [Slicenv](https://github.com/arximus88/slicenv), written i
 slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]
                  [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]
 slicenv-engine slice MODEL.stl OUT.gcode --settings FILE [--progress]
-slicenv-engine capabilities # {"preview":1,"slice":1,"progress":1}
+slicenv-engine capabilities # {"preview":1,"slice":1,"progress":1,"labels":1}
 slicenv-engine --version    # slicenv-engine 0.5.0 protocol 1
 ```
 
@@ -48,6 +48,8 @@ Places too narrow for a line, down to 0.12 mm, get one along their middle that i
 `slice` is an experiment. It writes a whole file for one filament: machine limits, temperatures, speed and acceleration of each feature, retraction with a wipe and a lift, the fan, and slower lines on layers that would not have time to cool.
 
 `FILE` has the settings under OrcaSlicer's names, one `name = value` on a line, as in the `CONFIG_BLOCK` of its G-code. A missing setting, a value out of range or a model that does not fit on the plate is an error. So are vase mode, rafts, more than one nozzle and G-code flavours other than Marlin and Klipper. Settings that the engine knows but does not follow, such as ironing or a `honeycomb` infill, are listed under `ignored` in the report if they ask for something else than it does.
+
+The two spare bytes of each STL triangle may have the number of the object that it belongs to, 0 for none. With 2 to 64 objects and a Bambu Lab printer, what belongs to each of them, its supports included, is in a block of its own on every layer (`M624` ... `M625`), so the printer can leave out one that went wrong. Nothing after a block counts on anything in it. The brim, the skirt and supports that hold several objects are in no block.
 
 With `--progress`, lines like `progress 40` go to stderr, in percent. If the lowest point of the model is not at 0, the model is put on the plate anyway, and the report says by how much in `moved_z_mm`.
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Writes the STL and reads the G-code of the tests."""
-import math, re, struct
+import base64, math, re, struct
 
 
 class Layer:
@@ -8,10 +8,11 @@ class Layer:
         self.z, self.height, self.walls, self.lines, self.plastic = z, None, {}, {}, 0.0
 
 
-def stl(tris):
+def stl(tris, labels=None):
+    """A binary STL, with the number of the object of each triangle in the two bytes that are left."""
     out = [bytes(80), struct.pack("<I", len(tris))]
-    for t in tris:
-        out.append(struct.pack("<12fH", 0, 0, 0, *(c for p in t for c in p), 0))
+    for i, t in enumerate(tris):
+        out.append(struct.pack("<12fH", 0, 0, 0, *(c for p in t for c in p), labels[i] if labels else 0))
     return b"".join(out)
 
 
@@ -48,6 +49,22 @@ def layers(text):
     for layer in out:
         assert all(p[0] == p[-1] for ws in layer.walls.values() for p in ws), "a wall is not closed"
     return out
+
+
+def without(text, label):
+    """What a printer does that skips one of the objects."""
+    names = re.search(r"; model label id: (.*)", text)[1].split(",")
+    out, skip = [], False
+    for line in text.splitlines():
+        if line.startswith("M624 "):
+            bits = int.from_bytes(base64.b64decode(line.split()[1]), "little")
+            assert bits and bits < 1 << len(names), line
+            skip = bits == 1 << names.index(str(label))
+        if not skip:
+            out.append(line)
+        if line == "M625":
+            skip = False
+    return "\n".join(out) + "\n"
 
 
 def area(p):

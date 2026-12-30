@@ -1167,6 +1167,8 @@ enum Step {
     Move(String, f64, f64, bool),
     /// Whether the fan is for a bridge.
     Fan(bool),
+    /// Here nobody knows what the speed and the fan are, because the printer may have left something out.
+    Free,
 }
 
 /// Where the nozzle is, and what it did on this layer.
@@ -1371,6 +1373,30 @@ impl<'a> Pen<'a> {
             self.steps.push(Step::Move(format!("G1 Z{}", mm(z as i64)), d as f64 / 1000.0, self.p.lift_speed, false));
             self.z = z;
         }
+    }
+
+    /// Goes to a state that does not depend on what was printed last: the filament is back and the nozzle over everything.
+    fn settle(&mut self) {
+        self.pull();
+        // Over an empty plate it is not known how high the start G-code left it.
+        if !self.first || self.at.is_some() {
+            self.lift((self.top + self.p.hop.max(400)).min(self.p.tall));
+        }
+    }
+
+    /// Starts or ends what belongs to one object. The printer may leave that out, so nothing after it may count on
+    /// anything in it, and the other way round.
+    fn border(&mut self, text: String) {
+        self.settle();
+        self.steps.push(Step::Text(text));
+        self.steps.push(Step::Free);
+        self.steps.push(Step::Fan(false));
+        self.push = 0.0;
+        self.jerk = 0.0;
+        self.at = None;
+        self.way.clear();
+        self.beside_inner = false;
+        self.goal = None;
     }
 
     /// Goes up to `z` before the way to `to`, as the printer is asked to.
@@ -2227,12 +2253,14 @@ fn rings(d: &Drawing) -> Vec<Ring> {
 
 /// A part of a layer: all its lines, and its walls in the order in which they are printed.
 struct Island {
+    /// The object that it belongs to, or 0.
+    label: u16,
     lines: Arc<Drawing>,
     rings: Vec<Ring>,
 }
 
 /// The lines of each of the `parts`, so that the nozzle can finish one before it goes to the next.
-fn divide(now: &Drawing, parts: &[Part]) -> Vec<Drawing> {
+fn divide(now: &Drawing, parts: &[Part]) -> Vec<(usize, Drawing)> {
     if parts.len() < 2 {
         return Vec::new();
     }
@@ -2266,7 +2294,8 @@ fn divide(now: &Drawing, parts: &[Part]) -> Vec<Drawing> {
     for g in now.thin.iter().filter(|g| !g.0.is_empty()) {
         out[of(g.0[0])].thin.push(g.clone());
     }
-    out.retain(|d| !(d.outer.is_empty() && d.inner.is_empty() && d.gaps.is_empty() && d.thin.is_empty() && d.fill.iter().all(|f| f.1.is_empty())));
+    let mut out: Vec<(usize, Drawing)> = out.into_iter().enumerate().collect();
+    out.retain(|(_, d)| !(d.outer.is_empty() && d.inner.is_empty() && d.gaps.is_empty() && d.thin.is_empty() && d.fill.iter().all(|f| f.1.is_empty())));
     out
 }
 
@@ -2308,6 +2337,96 @@ fn tour(places: &[Point], from: Option<Point>) -> Vec<usize> {
         }
     }
     way
+}
+
+/// The bit of an object in the list of all, as the printer reads it: 8 bytes from the lowest, in Base64.
+fn mask(names: &[u16], label: u16) -> String {
+    let place = names.iter().position(|&n| n == label).unwrap_or(0);
+    let bits = 1u64 << place;
+    let letters = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let byte = |i: usize| if i < 8 { bits >> (8 * i) & 255 } else { 0 };
+    let mut out = String::new();
+    for k in 0..3 {
+        let three = byte(3 * k) << 16 | byte(3 * k + 1) << 8 | byte(3 * k + 2);
+        for j in 0..4 {
+            out.push(if k == 2 && j == 3 { '=' } else { letters[(three >> (18 - 6 * j) & 63) as usize] as char });
+        }
+    }
+    out
+}
+
+/// The objects that the parts of the support hold on each layer, first of the body and then of the skin. 0 stands for
+/// several, or for none that is known.
+fn held_by(found: &support::Support, layers: &Layers, gap: usize) -> Vec<(Vec<u16>, Vec<u16>)> {
+    let n = layers.of.len().min(found.of.len());
+    let mut out: Vec<(Vec<u16>, Vec<u16>)> = (0..n).map(|_| (Vec::new(), Vec::new())).collect();
+    let touch = |a: &Part, b: &Part| contours::overlap(contours::frame(a), contours::frame(b), 0) && contours::shares(a, std::slice::from_ref(b)).unwrap_or(false);
+    for k in (0..n).rev() {
+        let of = |q: &Part| -> u16 {
+            let mut label: Option<u16> = None;
+            let mut add = |l: u16| label = Some(if label.unwrap_or(l) == l { l } else { 0 });
+            for i in k + 1..(k + gap + 2).min(n) {
+                let s = layers.of[i];
+                for (j, part) in layers.shapes[s].iter().enumerate() {
+                    if j < layers.labels[s].len() && touch(q, part) {
+                        add(layers.labels[s][j]);
+                    }
+                }
+            }
+            if k + 1 < n {
+                let place = &found.places[found.of[k + 1]];
+                for (parts, labels) in [(&place.body, &out[k + 1].0), (&place.skin, &out[k + 1].1)] {
+                    for (part, &l) in parts.iter().zip(labels.iter()) {
+                        if touch(q, part) {
+                            add(l);
+                        }
+                    }
+                }
+            }
+            label.unwrap_or(0)
+        };
+        let place = &found.places[found.of[k]];
+        let one = (place.body.iter().map(of).collect(), place.skin.iter().map(of).collect());
+        out[k] = one;
+    }
+    out
+}
+
+type Props = (u16, Vec<Vec<Point>>, Vec<Vec<Point>>, u64);
+
+/// The lines of the support of a layer by the object that they hold. Without objects all of them are together.
+fn shared(support: &Option<(Vec<Vec<Point>>, Vec<Vec<Point>>, u64)>, whose: Option<&(Vec<u16>, Vec<u16>)>, place: Option<&support::Place>) -> Vec<Props> {
+    let (body, skin, wide) = match support {
+        Some(s) => s,
+        None => return Vec::new(),
+    };
+    let (labels, place) = match (whose, place) {
+        (Some(w), Some(p)) => (w, p),
+        _ => return vec![(0, body.clone(), skin.clone(), *wide)],
+    };
+    let mut out: Vec<Props> = Vec::new();
+    for (roof, paths, parts, labels) in [(false, body, &place.body, &labels.0), (true, skin, &place.skin, &labels.1)] {
+        let frames: Vec<[i64; 4]> = parts.iter().map(|p| frame(p[0].iter())).collect();
+        for path in paths.iter().filter(|p| !p.is_empty()) {
+            let q = path[path.len() / 2];
+            let i = (0..parts.len()).find(|&i| beside(q, frames[i]) == 0.0 && contours::holds(&parts[i], q));
+            let i = i.or_else(|| (0..parts.len()).min_by(|&i, &j| beside(q, frames[i]).total_cmp(&beside(q, frames[j]))));
+            let label = i.filter(|&i| i < labels.len()).map(|i| labels[i]).unwrap_or(0);
+            let at = match out.iter().position(|o| o.0 == label) {
+                Some(at) => at,
+                None => {
+                    out.push((label, Vec::new(), Vec::new(), *wide));
+                    out.len() - 1
+                }
+            };
+            if roof {
+                out[at].2.push(path.clone());
+            } else {
+                out[at].1.push(path.clone());
+            }
+        }
+    }
+    out
 }
 
 /// What a layer needs before the nozzle goes there.
@@ -2356,11 +2475,12 @@ impl Ready {
                 }
             }
         }
-        let mut islands: Vec<Arc<Drawing>> = divide(&lines, &layers.shapes[layers.of[k]]).into_iter().map(Arc::new).collect();
+        let mut islands: Vec<(usize, Arc<Drawing>)> = divide(&lines, &layers.shapes[layers.of[k]]).into_iter().map(|(i, d)| (i, Arc::new(d))).collect();
         if islands.is_empty() {
-            islands.push(lines.clone());
+            islands.push((0, lines.clone()));
         }
-        let islands = islands.into_iter().map(|d| Island { rings: rings(&d), lines: d }).collect();
+        let labels = &layers.labels[layers.of[k]];
+        let islands = islands.into_iter().map(|(i, d)| Island { label: if i < labels.len() { labels[i] } else { 0 }, rings: rings(&d), lines: d }).collect();
         Ok(Ready { lines, islands, below, support })
     }
 }
@@ -2635,6 +2755,11 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         body.push_str(&format!("M106 P3 S{}\n", (p.exhaust.0 * 2.55) as u64));
     }
 
+    let names = if p.looks { crate::names(&model.labels) } else { Vec::new() };
+    let whose = match &hold {
+        Some(found) if !names.is_empty() => held_by(found, &layers, p.support.as_ref().map(|s| s.0.above).unwrap_or(0)),
+        _ => Vec::new(),
+    };
     p.done(35);
     let mut painter = Painter::new(&layers, set);
     let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, jerk: 0.0, curled: HashSet::new(), way: Vec::new(), drawn: 0.0, beside_inner: false, goal: None, steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1 };
@@ -2696,9 +2821,12 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         if k == 0 {
             pen.lines(now, "Brim", &brim, true, round, h, None)?;
         }
-        if let Some((body, skin, wide)) = &ready.support {
-            pen.lines(now, "Support", body, false, *wide, h, None)?;
-            pen.lines(now, "Support interface", skin, false, *wide, h, None)?;
+        let props = shared(&ready.support, whose.get(k), hold.as_ref().map(|f| &f.places[f.of[k]]));
+        for (label, body, skin, wide) in &props {
+            if *label == 0 {
+                pen.lines(now, "Support", body, false, *wide, h, None)?;
+                pen.lines(now, "Support interface", skin, false, *wide, h, None)?;
+            }
         }
         // One part of the layer after the other, so that the nozzle does not go from one to the next more than once.
         let middles: Vec<Point> = ready
@@ -2711,7 +2839,39 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             })
             .collect();
         let order = tour(&middles, pen.at);
-        for (n, &i) in order.iter().enumerate() {
+        let mut groups: Vec<(u16, Vec<usize>)> = Vec::new();
+        for &i in &order {
+            let label = if names.is_empty() { 0 } else { ready.islands[i].label };
+            match groups.iter_mut().find(|g| g.0 == label) {
+                Some(g) => g.1.push(i),
+                None => groups.push((label, vec![i])),
+            }
+        }
+        for (label, ..) in &props {
+            if *label != 0 && groups.iter().all(|g| g.0 != *label) {
+                groups.push((*label, Vec::new()));
+            }
+        }
+        // What belongs to an object is in a block of its own.
+        let steps: Vec<(u16, usize, bool, bool)> = groups
+            .iter()
+            .flat_map(|(label, all)| (0..all.len().max(1)).map(move |n| (*label, if n < all.len() { all[n] } else { usize::MAX }, n == 0, n + 1 >= all.len())))
+            .collect();
+        let mut printed = 0;
+        for (label, i, opens, closes) in steps {
+            if label != 0 && opens {
+                pen.border(format!("; start printing object, unique label id: {}\nM624 {}\n", label, mask(&names, label)));
+                for (_, body, skin, wide) in props.iter().filter(|s| s.0 == label) {
+                    pen.lines(now, "Support", body, false, *wide, h, None)?;
+                    pen.lines(now, "Support interface", skin, false, *wide, h, None)?;
+                }
+            }
+            let end = format!("; stop printing object, unique label id: {}\nM625\n", label);
+            if i == usize::MAX {
+                pen.border(end);
+                continue;
+            }
+            printed += 1;
             let (island, rings) = (&*ready.islands[i].lines, &ready.islands[i].rings);
             // The walls of another part may be in the way.
             pen.beside_inner = false;
@@ -2742,7 +2902,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
                 }
             }
             pen.strips(island, true, h, ready.below.as_ref())?;
-            if n + 1 == order.len() {
+            if names.is_empty() && printed == order.len() {
                 // The infill hides it if a drop comes back with the nozzle.
                 if moves(&lapse) {
                     pen.pull();
@@ -2754,6 +2914,16 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
                 pen.lines(island, feature, paths, false, w.of(feature), h, None)?;
             }
             pen.strips(island, false, h, None)?;
+            if label != 0 && closes {
+                pen.border(end);
+            }
+        }
+        if !names.is_empty() {
+            // Here no object is left out with it.
+            if moves(&lapse) {
+                pen.settle();
+            }
+            pen.custom(lapse.clone());
         }
 
         // A layer that would take too little time to cool gets slower lines, the fastest first.
@@ -2783,6 +2953,10 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
                         fan = u64::MAX;
                     }
                 }
+                Step::Free => {
+                    fan = u64::MAX;
+                    speed = 0;
+                }
                 Step::Fan(b) => {
                     let v = if *b { bridge } else { normal };
                     let v = (if v > 0.0 { v.max(p.fan_least) } else { v } * 2.55).round() as u64;
@@ -2809,7 +2983,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         match s {
             Step::Text(t) => body.push_str(t),
             Step::Move(t, _, v, _) => body.push_str(&format!("{} F{}\n", t, (v * 60.0).round() as u64)),
-            Step::Fan(_) => {}
+            Step::Fan(_) | Step::Free => {}
         }
     }
     body.push_str("M106 S0\n");
@@ -2840,7 +3014,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let mut out = String::new();
     out.push_str("; HEADER_BLOCK_START\n; generated by slicenv-engine\n");
     out.push_str(&format!("; model printing time: {}; total estimated time: {}\n", clock::words(total - prepare), clock::words(total)));
-    out.push_str(&format!("; total layer number: {}\n; filament_diameter: {}\n; max_z_height: {}\n; HEADER_BLOCK_END\n\n", count, ((p.filament as f64 / std::f64::consts::PI).sqrt() / 5.0).round() / 100.0, mm(height as i64)));
+    out.push_str(&format!("; total layer number: {}\n; filament_diameter: {}\n; max_z_height: {}\n{}; HEADER_BLOCK_END\n\n", count, ((p.filament as f64 / std::f64::consts::PI).sqrt() / 5.0).round() / 100.0, mm(height as i64), if names.is_empty() { String::new() } else { format!("; model label id: {}\n", names.iter().map(|n| n.to_string()).collect::<Vec<String>>().join(",")) }));
     out.push_str("; EXECUTABLE_BLOCK_START\n");
     out.push_str(&p.limits);
     out.push_str(&body);
