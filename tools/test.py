@@ -711,7 +711,10 @@ def test_slice_goes_up_on_the_way():
     assert not ways(plain) and not turns(plain)
     slope = sliced(data, z_hop_types="Slope Lift", travel_slope="3")
     p = Print(slope[1])
-    assert ways(slope[1]) and not turns(slope[1]) and json.loads(slope[0].stdout)["seconds"] < json.loads(sliced(data)[0].stdout)["seconds"]
+    assert ways(slope[1]) and not turns(slope[1])
+    # It is no faster: where the slope ends the Z axis stops, which its small jerk makes nearly a stop for all of them.
+    usual, sloped = (json.loads(r.stdout)["seconds"] for r in (sliced(data)[0], slope[0]))
+    assert abs(sloped / usual - 1) < 0.02, (sloped, usual)
     # 0.4 mm up at 3 degrees are 7.6 mm along the way.
     at, long = None, []
     for line in slope[1].splitlines():

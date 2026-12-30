@@ -17,27 +17,14 @@ engine.ENGINE = PROGRAM
 NOT_YET = {
     "test_slice_leaves_tiny_overhangs_alone",
     "test_slice_support_has_a_floor_on_the_part",
-    "test_slice_moves_by_the_offset_of_the_nozzle",
     "test_slice_does_not_pull_back_inside_a_support",
     "test_slice_any_object_can_be_left_out",
     "test_slice_keeps_details_inside",
     "test_slice_fills_narrow_places",
     "test_slice_is_solid_behind_slopes",
-    "test_slice_says_more",
     "test_slice_draws_one_line_in_thin_places",
     # It reads the preview, where lines of Blood have more plastic.
     "test_slice_draws_what_the_preview_draws",
-    # Settings that it does not follow yet.
-    "test_slice_jerk",
-    "test_slice_goes_up_on_the_way",
-    "test_slice_hops_only_between_two_heights",
-    "test_slice_keeps_the_filament_between_layers",
-    "test_slice_small_loops_go_slower",
-    "test_slice_flow_of_each_feature",
-    "test_slice_walls_go_the_other_way",
-    "test_slice_fans_start_slowly_and_turn",
-    "test_slice_small_infill_and_short_gaps",
-    "test_slice_is_silent_about_nothing",
     # It still goes from part to part more than once on a layer.
     "test_slice_finishes_one_part_after_the_other",
     "test_slice_goes_from_the_inner_wall_to_the_seam_beside_it",

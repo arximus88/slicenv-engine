@@ -219,7 +219,7 @@ priv fn part_way(a: XY, b: XY, t: f64) -> Point {
 // Cuts the wall in `points` where it hangs over more or less than before.
 // `off` is how far its middle is from the outline of its own layer: a line
 // that is as far from that of the last one hangs over nothing.
-priv fn cut_wall(mut points: Vec<XY>, mut gaits: Vec<Gait>, mut below: Outline, usual: f64, width: f64, off: f64, p: Printer) {
+priv fn cut_wall(mut points: Vec<XY>, mut gaits: Vec<Gait>, mut curled: Map<u64, bool>, mut below: Outline, usual: f64, width: f64, off: f64, p: Printer) {
     let whole_way = std.mem.take(mut points)
     gaits.clear()
     points.push(whole_way[0])
@@ -246,6 +246,10 @@ priv fn cut_wall(mut points: Vec<XY>, mut gaits: Vec<Gait>, mut below: Outline, 
             }
             if long == 1 {
                 let hangs = (outside(mut below, part_way(a, b, (k.to_f64() + 0.5) / count), 2.0 * width) + off) / width
+                if hangs >= 0.5 && p.hop_way == .Auto {
+                    let m = part_way(a, b, (k.to_f64() + 0.5) / count)
+                    curled.insert(square_of(XY { x: whole(m.x * 1000.0), y: whole(m.y * 1000.0) }), true)
+                }
                 g = Gait { speed: most(hanging_speed(p, usual, hangs).round(), 1.0), blow: p.fan_bridge.is_some() && hangs >= most(p.fan_hanging, 0.05) }
             }
             if k == 0 { last = g }

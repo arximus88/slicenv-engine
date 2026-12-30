@@ -155,6 +155,18 @@ priv fn is_number(s: str) -> bool {
     v.abs() < 1.0e12
 }
 
+// The first of a list of points. What is missing is 0, as in OrcaSlicer.
+priv fn spot_of(c: Config, name: str) -> XY fails { Invalid } {
+    let text = first_value(c, name)
+    let out: [f64; 2] = [0.0, 0.0]
+    let parts = text.replace("X", "x").split("x")
+    for i in 0..std.num.min(parts.len(), 2) {
+        out[i] = std.num.parse_f64(parts[i].trim()) ?? 0.0
+        if !(out[i].abs() <= 1000.0) { fail Invalid { reason: "$name = $text is too far" } }
+    }
+    XY { x: whole(out[0] * 1000.0), y: whole(out[1] * 1000.0) }
+}
+
 // The box round a list of points such as `0x0,256x0,256x256,0x256`, in micrometres.
 priv fn area_of(c: Config, name: str) -> Option<[i64; 4]> fails { Invalid } {
     let text = bare(setting(c, name) ?? "")
