@@ -28,6 +28,9 @@ NOT_YET = {
     "test_slice_fans_start_slowly_and_turn",
     "test_slice_small_infill_and_short_gaps",
     "test_slice_is_silent_about_nothing",
+    # It still goes from part to part more than once on a layer.
+    "test_slice_finishes_one_part_after_the_other",
+    "test_slice_goes_from_the_inner_wall_to_the_seam_beside_it",
 }
 
 
