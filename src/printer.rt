@@ -10,7 +10,7 @@ use crate::gaps::Strip;
 use crate::support::{self, Joints, Need};
 use crate::tree::Growth;
 use crate::template::{self, Names, Value};
-use crate::{infill, threads, uncrossed, gap_width, heights, mm, InnerBridge, plastic, spacing, survey, Drawing, Layers, Model, Painter, Pattern, Settings, Widths, AHEAD, LIMIT};
+use crate::{infill, threads, uncrossed, gap_width, heights, mm, Beads, InnerBridge, plastic, spacing, survey, Drawing, Layers, Model, Painter, Pattern, Settings, Widths, AHEAD, LIMIT};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -39,7 +39,7 @@ const UNKNOWN: &[(&str, &str)] = &[
     ("change_extrusion_role_gcode", ""), ("process_change_extrusion_role_gcode", ""), ("filament_change_extrusion_role_gcode", ""), ("file_start_gcode", ""),
     // Here the usual value is not quite what the engine does, but near to it (docs/SETTINGS.md). Another one changes nothing.
     ("infill_anchor", "400%"), ("infill_anchor_max", "20"), ("top_bottom_infill_wall_overlap", "15%|25%"), ("min_width_top_surface", "300%"),
-    ("ensure_vertical_shell_thickness", "ensure_all"), ("precise_outer_wall", "1"), ("detect_thin_wall", "0"), ("resolution", "0.01|0.012"),
+    ("ensure_vertical_shell_thickness", "ensure_all"), ("precise_outer_wall", "1"), ("resolution", "0.01|0.012"),
     ("slice_closing_radius", "0.049"), ("slicing_mode", "regular"), ("bridge_line_width", "100%"), ("dont_filter_internal_bridges", "disabled"),
     ("relative_bridge_angle", "0"), ("infill_complete_top", "0"), ("separated_infills", "0"), ("align_infill_direction_to_model", "0"),
     ("center_of_surface_pattern", "each_surface"), ("top_surface_fill_order", "default"), ("bottom_surface_fill_order", "default"),
@@ -51,6 +51,11 @@ const UNKNOWN_SUPPORT: &[(&str, &str)] = &[
     ("support_angle", "0"), ("support_interface_loop_pattern", "0"), ("support_ironing", "0"), ("support_remove_small_overhang", "1"),
     ("support_object_first_layer_gap", "0.2"), ("tree_support_angle_slow", "25"), ("tree_support_auto_brim", "1"), ("tree_support_brim_width", "3"), ("tree_support_with_infill", "0"),
     ("enforce_support_layers", "0"), ("tree_support_wall_count", "0|1"), ("support_material_interface_fan_speed", "-1"),
+];
+/// The same for walls of variable width.
+const UNKNOWN_BEADS: &[(&str, &str)] = &[
+    ("wall_transition_length", "100%"), ("wall_transition_filter_deviation", "25%"), ("wall_transition_angle", "10"), ("wall_distribution_count", "1"),
+    ("min_length_factor", "0.5"), ("wall_maximum_deviation", "0.025"), ("wall_maximum_resolution", "0.5"),
 ];
 
 /// What is left between round threads next to each other, in micrometres.
@@ -536,7 +541,7 @@ impl Printer {
         for (name, plain) in [
             ("draft_shield", "disabled"), ("ironing_type", "no ironing"), ("fuzzy_skin", "none"),
             ("xy_contour_compensation", "0"), ("xy_hole_compensation", "0"), ("seam_slope_type", "none"),
-            ("slow_down_layers", "0"), ("wall_generator", "classic"),
+            ("slow_down_layers", "0"),
             ("use_firmware_retraction", "0"), ("thick_bridges", "0"),
         ] {
             let v = c.first(name);
@@ -549,6 +554,13 @@ impl Printer {
         for (name, same) in UNKNOWN {
             if c.asks(name, same) {
                 ignored.push(*name);
+            }
+        }
+        if c.first("wall_generator") == "arachne" {
+            for (name, same) in UNKNOWN_BEADS {
+                if c.asks(name, same) {
+                    ignored.push(*name);
+                }
             }
         }
         if c.on("enable_support") {
@@ -610,6 +622,24 @@ impl Printer {
         };
         let threads = c.on("thick_internal_bridges");
         let solid_width = width("internal_solid_infill_line_width")?;
+        // Where a place has room for one line and most of another, it gets two narrower ones.
+        let narrowest = |name: &str| -> Result<f64, String> { Ok(if c.first(name).is_empty() { 0.85 } else { c.part(name, nozzle_width)? / nozzle_width }.max(0.1).min(1.0)) };
+        let outer_width = width("outer_wall_line_width")?;
+        let beads = if c.first("wall_generator") == "arachne" {
+            let narrow = narrowest("min_bead_width")? * nozzle_width * 1000.0;
+            Beads {
+                visible: true,
+                most: (2.0 * narrow / outer_width as f64).max(1.05).min(1.7),
+                least: (if c.first("min_feature_size").is_empty() { 0.25 } else { c.part("min_feature_size", nozzle_width)? / nozzle_width } * nozzle_width * 1000.0).max(50.0).min(nozzle_width * 1000.0),
+                narrow,
+                first_narrow: narrowest("initial_layer_min_bead_width")? * nozzle_width * 1000.0,
+            }
+        } else if c.on("detect_thin_wall") {
+            let narrow = nozzle_width * 1000.0 / 3.0;
+            Beads { visible: true, most: 1.7, least: narrow, narrow, first_narrow: narrow }
+        } else {
+            Beads { visible: false, most: 1.7, least: 0.0, narrow: 0.0, first_narrow: 0.0 }
+        };
         let set = Settings {
             first,
             layer: height,
@@ -636,6 +666,7 @@ impl Printer {
             single_bottom: c.first("bottom_surface_pattern") == "monotonicline",
             lone_top: c.on("only_one_wall_top"),
             lone_first: c.on("only_one_wall_first_layer"),
+            beads: Some(beads),
             small: c.or("minimum_sparse_infill_area", 0.0, 1.0e5, infill::SMALL / 1.0e6)? * 1.0e6,
             sparse: match c.first("sparse_infill_pattern") {
                 "grid" => Pattern::Grid,
@@ -1523,23 +1554,27 @@ impl<'a> Pen<'a> {
         Ok(())
     }
 
-    /// Prints lines whose width changes on the way.
-    fn strips(&mut self, now: &Drawing, height: u64) -> Result<(), String> {
-        let all = &now.gaps;
-        let least = self.p.least_gap;
+    /// Prints lines whose width changes on the way: gaps, or walls in thin places.
+    fn strips(&mut self, now: &Drawing, thin: bool, height: u64, below: Option<&Overhang>) -> Result<(), String> {
+        let (all, feature) = if thin { (&now.thin, "Outer wall") } else { (&now.gaps, "Gap infill") };
+        let least = if thin { 0.0 } else { self.p.least_gap };
         let long = |points: &[Point]| (1..points.len()).map(|i| far(points[i - 1], points[i])).sum::<f64>();
-        let mut left: Vec<usize> = (0..all.len()).filter(|&i| least == 0.0 || long(&all[i].0) >= least).collect();
+        let mut left: Vec<Strip> = all.iter().filter(|s| least == 0.0 || long(&s.0) >= least).cloned().collect();
         if left.is_empty() {
             return Ok(());
         }
-        self.steps.push(Step::Text("; FEATURE: Gap infill\n".to_string()));
-        let speed = self.p.pace("Gap infill", self.first).speed;
+        self.steps.push(Step::Text(format!("; FEATURE: {}\n", feature)));
+        if thin {
+            for s in left.iter_mut() {
+                self.begin(s);
+            }
+        }
         let mut before = 0;
         while !left.is_empty() {
             let (mut best, mut back, mut least) = (0, false, f64::MAX);
             if let Some(at) = self.at {
                 for n in 0..left.len().min(2000) {
-                    let p = &all[left[n]].0;
+                    let p = &left[n].0;
                     for end in [false, true] {
                         let d = far(at, p[if end { p.len() - 1 } else { 0 }]);
                         if d < least {
@@ -1548,28 +1583,60 @@ impl<'a> Pen<'a> {
                     }
                 }
             }
-            let (mut points, mut widths) = all[left.remove(best)].clone();
+            let (mut points, mut widths) = left.remove(best);
             if back {
                 points.reverse();
                 widths.reverse();
             }
             let inside = match self.at {
-                Some(at) if self.p.lazy && !self.back => covered(at, points[0], now) || clear(at, points[0], now),
+                Some(at) if !thin && self.p.lazy && !self.back => covered(at, points[0], now) || clear(at, points[0], now),
                 _ => false,
             };
             self.travel(points[0], inside);
-            for i in 0..widths.len() {
-                let wide = gap_width(widths[i], height);
-                if wide != before {
-                    before = wide;
-                    self.steps.push(Step::Text(format!("; LINE_WIDTH: {}\n", mm(wide as i64))));
+            let speed = self.p.speed(feature, self.first, long(&points));
+            // Between other lines the plastic takes all the room, but a line on its own is as wide as it is.
+            let wide: Vec<u64> = widths.iter().map(|&w| if thin { (w / 10.0).round() as u64 * 10 } else { gap_width(w, height) }).collect();
+            let mut i = 0;
+            while i < wide.len() {
+                let mut end = i + 1;
+                while thin && end < wide.len() && wide[end] == wide[i] {
+                    end += 1;
                 }
-                self.draw(&points[i..i + 2], &[(speed, false)], "Gap infill", wide, height)?;
+                if wide[i] != before {
+                    before = wide[i];
+                    self.steps.push(Step::Text(format!("; LINE_WIDTH: {}\n", mm(before as i64))));
+                }
+                let (some, paces) = self.cut(points[i..end + 1].to_vec(), speed, before, below);
+                self.draw(&some, &paces, feature, before, height)?;
+                i = end;
             }
             points.reverse();
             self.way = points;
         }
+        self.beside_inner = false;
         Ok(())
+    }
+
+    /// Turns a line round a hollow part so that it starts where the seam is, and ends a little before that.
+    fn begin(&mut self, s: &mut Strip) {
+        let n = s.1.len();
+        if n < 3 || s.0[0] != s.0[n] {
+            return;
+        }
+        let start = match self.p.seam {
+            Seam::Back => rearmost(&s.0[..n]),
+            Seam::Aligned => corner(&s.0[..n], &self.seams[0]),
+            _ => 0,
+        };
+        self.seams[1].push(s.0[start]);
+        s.0.pop();
+        s.0.rotate_left(start);
+        s.1.rotate_left(start);
+        s.0.push(s.0[0]);
+        let last = far(s.0[n - 1], s.0[n]);
+        if self.p.seam_gap >= 1.0 && last > self.p.seam_gap + 1.0 {
+            s.0[n] = along(s.0[n], s.0[n - 1], self.p.seam_gap);
+        }
     }
 
     /// Where the visible wall `outer` will start, if that does not depend on where the nozzle is.
@@ -1982,7 +2049,7 @@ fn reaches(a: Point, b: Point, path: &[Point]) -> bool {
 /// The way from the end `a` of an inner wall to `b` on the visible one: straight, or first along the inner wall, which
 /// starts and ends at `a`. Gives the points before `b`, or None if it would leave the part.
 fn slide(a: Point, b: Point, wall: &[Point], now: &Drawing) -> Option<Vec<Point>> {
-    let free = |q: Point| now.outer.iter().all(|p| reaches(q, b, p));
+    let free = |q: Point| now.outer.iter().all(|p| reaches(q, b, p)) && now.thin.iter().all(|s| misses(q, b, &s.0, false));
     if free(a) {
         return Some(Vec::new());
     }
@@ -2018,7 +2085,7 @@ fn slide(a: Point, b: Point, wall: &[Point], now: &Drawing) -> Option<Vec<Point>
 
 /// Whether the short way from `a` to `b` stays inside the part, below what can be seen. It may cross inner walls.
 fn covered(a: Point, b: Point, now: &Drawing) -> bool {
-    far(a, b) < COVERED && now.fill.iter().all(|f| hidden(f.0) || f.1.is_empty()) && now.outer.iter().all(|p| misses(a, b, p, true))
+    far(a, b) < COVERED && now.fill.iter().all(|f| hidden(f.0) || f.1.is_empty()) && now.outer.iter().all(|p| misses(a, b, p, true)) && now.thin.iter().all(|s| misses(a, b, &s.0, false))
 }
 
 /// Whether nothing of a feature can be seen from outside.
@@ -2029,7 +2096,7 @@ fn hidden(feature: &str) -> bool {
 /// Whether the way from `a` to `b` meets no wall and no line that could be seen.
 fn clear(a: Point, b: Point, now: &Drawing) -> bool {
     let seen = now.fill.iter().filter(|f| !hidden(f.0));
-    now.outer.iter().chain(now.inner.iter()).all(|p| misses(a, b, p, true)) && seen.flat_map(|f| f.1.iter()).all(|p| misses(a, b, p, false))
+    now.outer.iter().chain(now.inner.iter()).all(|p| misses(a, b, p, true)) && seen.flat_map(|f| f.1.iter()).chain(now.thin.iter().map(|s| &s.0)).all(|p| misses(a, b, p, false))
 }
 
 fn misses(a: Point, b: Point, path: &[Point], closed: bool) -> bool {
@@ -2081,7 +2148,7 @@ fn free(now: &Drawing, round: &[Loop], body: &[Vec<Point>], skin: &[Vec<Point>])
     let mut fill: Vec<(&'static str, Vec<Loop>)> = now.fill.iter().map(|f| (f.0, all(&f.1))).collect();
     fill.push(("Support", all(body)));
     fill.push(("Support interface", all(skin)));
-    uncrossed(&Drawing { outer: all(&now.outer).into_iter().chain(all(round)).collect(), inner: all(&now.inner), fill, gaps: now.gaps.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), grid: now.grid })
+    uncrossed(&Drawing { outer: all(&now.outer).into_iter().chain(all(round)).collect(), inner: all(&now.inner), fill, gaps: now.gaps.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), thin: now.thin.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), grid: now.grid })
 }
 
 /// The box round some points.
@@ -2156,7 +2223,7 @@ fn divide(now: &Drawing, parts: &[Part]) -> Vec<Drawing> {
         let within = (0..parts.len()).find(|&i| beside(p, frames[i]) == 0.0 && contours::holds(&parts[i], p));
         within.unwrap_or_else(|| (0..parts.len()).min_by(|&i, &j| beside(p, frames[i]).total_cmp(&beside(p, frames[j]))).unwrap_or(0))
     };
-    let mut out: Vec<Drawing> = parts.iter().map(|_| Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), grid: now.grid }).collect();
+    let mut out: Vec<Drawing> = parts.iter().map(|_| Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), grid: now.grid }).collect();
     for l in now.outer.iter().filter(|l| !l.is_empty()) {
         out[of(l[0])].outer.push(l.clone());
     }
@@ -2177,7 +2244,10 @@ fn divide(now: &Drawing, parts: &[Part]) -> Vec<Drawing> {
     for g in now.gaps.iter().filter(|g| !g.0.is_empty()) {
         out[of(g.0[0])].gaps.push(g.clone());
     }
-    out.retain(|d| !(d.outer.is_empty() && d.inner.is_empty() && d.gaps.is_empty() && d.fill.iter().all(|f| f.1.is_empty())));
+    for g in now.thin.iter().filter(|g| !g.0.is_empty()) {
+        out[of(g.0[0])].thin.push(g.clone());
+    }
+    out.retain(|d| !(d.outer.is_empty() && d.inner.is_empty() && d.gaps.is_empty() && d.thin.is_empty() && d.fill.iter().all(|f| f.1.is_empty())));
     out
 }
 
@@ -2281,7 +2351,7 @@ fn apart(brim: &[Loop], skirt: &[Loop]) -> Result<(), String> {
     let all = |loops: &[Loop], low: i64| -> Vec<Loop> { loops.iter().map(|l| l.iter().map(|p| (p.0 - low, p.1 - low)).collect()).collect() };
     // They may go below 0, where the check cannot follow.
     let low = brim.iter().chain(skirt.iter()).flatten().map(|p| p.0.min(p.1)).min().unwrap_or(0);
-    if uncrossed(&Drawing { outer: all(brim, low), inner: all(skirt, low), fill: Vec::new(), gaps: Vec::new(), grid: false }) {
+    if uncrossed(&Drawing { outer: all(brim, low), inner: all(skirt, low), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), grid: false }) {
         Ok(())
     } else {
         Err("the lines of the skirt or the brim cross".to_string())
@@ -2610,13 +2680,15 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             .iter()
             .map(|island| {
                 let d = &island.lines;
-                let b = frame(d.outer.iter().chain(d.inner.iter()).flatten());
+                let b = frame(d.outer.iter().chain(d.inner.iter()).chain(d.thin.iter().map(|s| &s.0)).flatten());
                 if b[0] > b[2] { (0, 0) } else { ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) }
             })
             .collect();
         let order = tour(&middles, pen.at);
         for (n, &i) in order.iter().enumerate() {
             let (island, rings) = (&*ready.islands[i].lines, &ready.islands[i].rings);
+            // The walls of another part may be in the way.
+            pen.beside_inner = false;
             let seams: Vec<Option<Point>> = rings.iter().map(|ring| pen.seam(&ring.outer)).collect();
             let known: Vec<Point> = seams.iter().flatten().copied().collect();
             let mut left: Vec<usize> = if known.len() == rings.len() { tour(&known, pen.at) } else { (0..rings.len()).collect() };
@@ -2643,6 +2715,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
                     pen.lines(island, feature, group, true, w.of(feature), h, ready.below.as_ref())?;
                 }
             }
+            pen.strips(island, true, h, ready.below.as_ref())?;
             if n + 1 == order.len() {
                 // The infill hides it if a drop comes back with the nozzle.
                 if moves(&lapse) {
@@ -2654,7 +2727,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             for (feature, paths) in &island.fill {
                 pen.lines(island, feature, paths, false, w.of(feature), h, None)?;
             }
-            pen.strips(island, h)?;
+            pen.strips(island, false, h, None)?;
         }
 
         // A layer that would take too little time to cool gets slower lines, the fastest first.
