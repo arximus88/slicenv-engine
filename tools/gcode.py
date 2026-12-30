@@ -71,7 +71,7 @@ def area(p):
     return sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(p, p[1:])) / 2
 
 
-HIDDEN = "Sparse infill", "Internal solid infill", "Internal Bridge", "Gap infill"
+HIDDEN = "Sparse infill", "Internal solid infill", "Internal Bridge", "Gap infill", "Support", "Support interface"
 
 
 def crosses(a, b, c, d):
