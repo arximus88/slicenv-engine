@@ -1340,6 +1340,28 @@ def test_slice_says_more():
     assert "M981" not in sliced(stl(box(100, 100, 0, 120, 120, 2)), printer_model="Generic")[1]
 
 
+def test_slice_support_has_a_floor_on_the_part():
+    # A roof over a wide foot: the support stands on the foot, and on the plate beside it.
+    shape = stl(box(100, 100, 0, 130, 130, 2) + box(100, 100, 2, 104, 130, 10) + box(100, 100, 10, 145, 130, 12))
+    def close(kind, **c):
+        r, text = sliced(shape, **{**SUPPORT, "support_type": kind, "support_interface_top_layers": "2", **c})
+        assert r.returncode == 0 and json.loads(r.stdout)["ignored"] == [], r
+        found = {}
+        for l in Print(text).lines:
+            if l[1] == "Support interface" and l[0] < 40:
+                found.setdefault(l[0], []).append(l)
+        return found
+    for kind in ("normal(auto)", "tree(auto)"):
+        assert close(kind) == close(kind, support_interface_bottom_layers="0") == {}
+        # The foot has 10 layers, and there is one of air over it.
+        three = close(kind, support_interface_bottom_layers="3")
+        assert sorted(three) == [11, 12, 13] and sorted(close(kind, support_interface_bottom_layers="-1")) == [11, 12], (kind, sorted(three))
+        assert all(l[2][0] < 131.5 for ls in three.values() for l in ls), kind
+        assert close(kind, support_interface_bottom_layers="3", support_on_build_plate_only="1") == {}
+    long = lambda **c: sum(math.dist(l[2], l[3]) for l in close("normal(auto)", support_interface_bottom_layers="1", **c)[11])
+    assert long(support_bottom_interface_spacing="0") > 1.8 * long()
+
+
 def test_slice_moves_by_the_offset_of_the_nozzle():
     # All of the model goes where the printer has to go for it, and nothing else changes.
     shape = stl(box(100, 100, 0, 120, 120, 3))

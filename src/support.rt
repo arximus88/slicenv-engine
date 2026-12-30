@@ -19,6 +19,8 @@ pub struct Need {
     pub below: usize,
     /// How many layers at the top have lines close together.
     pub skin: usize,
+    /// And how many where it stands on the part.
+    pub floor: usize,
     /// Whether it may not stand on the part.
     pub plate_only: bool,
     pub line: f64,
@@ -27,6 +29,7 @@ pub struct Need {
     /// How far apart the lines are.
     pub step: f64,
     pub skin_step: f64,
+    pub floor_step: f64,
     /// Whether the lines there cross those of the next layer, so that they come off in one piece.
     pub crossed: bool,
     /// Branches instead of upright walls.
@@ -36,6 +39,8 @@ pub struct Need {
 pub struct Place {
     pub body: Vec<Part>,
     pub skin: Vec<Part>,
+    /// How many of the last parts of the skin are not at the top, but where it stands on the part.
+    pub floors: usize,
     /// Whether its lines go the other way.
     pub turned: bool,
 }
@@ -142,7 +147,7 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
             lowest.push(if k > 0 && of[k] == of[k - 1] { None } else { Some(contours::outset(&all, need.beside)?) });
         }
     }
-    let mut places: Vec<Place> = vec![Place { body: Vec::new(), skin: Vec::new(), turned: false }];
+    let mut places: Vec<Place> = vec![Place { body: Vec::new(), skin: Vec::new(), floors: 0, turned: false }];
     let mut which = vec![0; n];
     let mut now: Vec<Part> = Vec::new();
     // The layers that the last place depends on.
@@ -216,11 +221,11 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
                 left = contours::without(&left, &shapes[s])?;
             }
             body = clean(&left, need.first_line, least)?;
-            places.push(Place { body, skin: Vec::new(), turned: false });
+            places.push(Place { body, skin: Vec::new(), floors: 0, turned: false });
         } else {
             // Every other layer down from the top.
             let deep = (0..need.skin).find(|&i| j + i < n && ends[j + i]).unwrap_or(0);
-            places.push(Place { body, skin, turned: need.crossed && deep % 2 == 1 });
+            places.push(Place { body, skin, floors: 0, turned: need.crossed && deep % 2 == 1 });
         }
         which[j] = places.len() - 1;
         now = upright;
@@ -258,11 +263,85 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
         }
         if !lost.is_empty() {
             let place = &places[which[j]];
-            let place = Place { body: contours::without(&place.body, &lost)?, skin: contours::without(&place.skin, &lost)?, turned: place.turned };
+            let place = Place { body: contours::without(&place.body, &lost)?, skin: contours::without(&place.skin, &lost)?, floors: 0, turned: place.turned };
             places[which[j]] = place;
         }
     }
+    if need.floor > 0 {
+        // The place, what is under it, and whether the lines go the other way.
+        let mut keys: Vec<(usize, Vec<usize>, bool)> = Vec::new();
+        let mut index: Vec<Option<usize>> = vec![None; n];
+        for j in need.below + 1..n {
+            if places[which[j]].body.is_empty() {
+                continue;
+            }
+            let mut under: Vec<usize> = (0..need.floor).filter(|&i| j > need.below + i).map(|i| of[j - 1 - need.below - i]).filter(|&s| s != of[j]).collect();
+            under.dedup();
+            if under.is_empty() {
+                continue;
+            }
+            let key = (which[j], under, need.crossed && j % 2 == 1);
+            // Layers with the same key are close to each other.
+            let from = keys.len().max(4) - 4;
+            index[j] = match keys[from..].iter().position(|k| *k == key) {
+                Some(i) => Some(from + i),
+                None => {
+                    keys.push(key);
+                    Some(keys.len() - 1)
+                }
+            };
+        }
+        let made = threads::all(keys.len(), |i| floored(&places[keys[i].0], shapes, &keys[i].1, keys[i].2, need, least));
+        let mut new: Vec<Option<usize>> = Vec::new();
+        for place in made {
+            new.push(match place? {
+                Some(p) => {
+                    places.push(p);
+                    Some(places.len() - 1)
+                }
+                None => None,
+            });
+        }
+        for j in 0..n {
+            if let Some(p) = index[j].and_then(|i| new[i]) {
+                which[j] = p;
+            }
+        }
+    }
     Some(Support { places, of: which })
+}
+
+/// The place with lines close together where its body is over one of the shapes `under`. None if it is over none.
+fn floored(place: &Place, shapes: &[Vec<Part>], under: &[usize], turned: bool, need: &Need, least: f64) -> Option<Option<Place>> {
+    let mut body = Vec::new();
+    let mut floor = Vec::new();
+    for part in &place.body {
+        let b = contours::frame(part);
+        let near: Vec<Part> = under.iter().flat_map(|&s| shapes[s].iter()).filter(|q| contours::overlap(b, contours::frame(q), 0)).cloned().collect();
+        let one = std::slice::from_ref(part);
+        // Beside a slope it is over the part by less than two lines, and does not stand there.
+        let on = if near.is_empty() { Vec::new() } else { clean(&contours::covered(one, &[contours::joined(&near)?.as_slice()])?, 2.0 * need.line, least)? };
+        if on.is_empty() {
+            body.push(part.clone());
+            continue;
+        }
+        let mut left = clean(&contours::without(one, &on)?, need.line, least)?;
+        // A branch stays in one piece.
+        if left.is_empty() || need.tree.is_some() && 2.0 * on.iter().map(contours::area).sum::<f64>() > contours::area(part) {
+            floor.push(part.clone());
+        } else {
+            body.append(&mut left);
+            floor.extend(on);
+        }
+    }
+    if floor.is_empty() {
+        return Some(None);
+    }
+    let floors = floor.len();
+    let mut skin = place.skin.clone();
+    skin.append(&mut floor);
+    // The skin at the top keeps its direction.
+    Some(Some(Place { body, floors, turned: if place.skin.is_empty() { turned } else { place.turned }, skin }))
 }
 
 /// How the lines of a support go on from one to the next.
@@ -345,8 +424,18 @@ pub fn lines(place: &Place, need: &Need, line: f64, first: bool, joints: Joints)
             body.append(&mut linked(rings, inside, if joints == Joints::All { 1.5 * line } else { -1.0 }));
         }
     }
-    Some((
-        body,
-        infill::hatch(&place.skin, need.skin_step, line / 2.0, line, !place.turned, joined)?,
-    ))
+    let (top, floor) = place.skin.split_at(place.skin.len() - place.floors);
+    let mut skin = infill::hatch(top, need.skin_step, line / 2.0, line, !place.turned, joined)?;
+    for part in floor {
+        // With a line all round, or short lines under a branch would hold on to nothing.
+        let mut rings: Vec<Path> = Vec::new();
+        for ring in contours::inset(part, line / 2.0)?.into_iter().flatten() {
+            let mut ring = ring;
+            ring.push(ring[0]);
+            rings.push(ring);
+        }
+        let inside = infill::hatch(std::slice::from_ref(part), need.floor_step, 1.5 * line, line, !place.turned, joined)?;
+        skin.append(&mut linked(rings, inside, if joints == Joints::All { 1.5 * line } else { -1.0 }));
+    }
+    Some((body, skin))
 }
