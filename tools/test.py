@@ -672,7 +672,7 @@ def test_slice_is_silent_about_nothing():
     for name, value in [("wipe_inward", "1"), ("infill_anchor", "2"), ("precise_outer_wall", "0"), ("gap_fill_target", "everywhere"), ("slicing_mode", "even_odd"), ("extra_brim_width", "2")]:
         assert left(**{name: value}) == [name], name
     assert left(set_other_flow_ratios="1", overhang_flow_ratio="0.9") == ["overhang_flow_ratio"] and left(overhang_flow_ratio="0.9") == []
-    assert left(support_remove_small_overhang="0") == [] and left(**SUPPORT, support_remove_small_overhang="0") == ["support_remove_small_overhang"]
+    assert left(support_ironing="1") == [] and left(**SUPPORT, support_ironing="1") == ["support_ironing"]
 
 
 def test_slice_jerk():
@@ -1338,6 +1338,20 @@ def test_slice_says_more():
     text = sliced(stl(box(100, 100, 0, 120, 120, 2)), printer_model="Bambu Lab A1")[1]
     assert text.count("M981") == 2 and text.index("M981 S1") < text.index("CHANGE_LAYER") < text.rindex("; FEATURE: Internal") < text.index("M981 S0")
     assert "M981" not in sliced(stl(box(100, 100, 0, 120, 120, 2)), printer_model="Generic")[1]
+
+
+def test_slice_leaves_tiny_overhangs_alone():
+    def held(tris, **c):
+        r, text = sliced(stl(tris), **{**SUPPORT, **c})
+        assert r.returncode == 0 and json.loads(r.stdout)["ignored"] == [], r
+        return any(l[1].startswith("Support") for l in Print(text, lazy=True).lines)
+    post = box(100, 100, 0, 110, 110, 12)
+    knob = lambda x, y: post + box(109, 104, 8, 110 + x, 104 + y, 9)
+    for kind in ("normal(auto)", "tree(auto)"):
+        assert not held(knob(0.7, 1.4), support_type=kind) and held(knob(0.7, 3), support_type=kind) and held(knob(1.6, 1.4), support_type=kind), kind
+        # A tip that starts in the air has nothing else to stand on.
+        assert held(post + box(112, 104, 8, 113.4, 105.4, 12) + box(109, 104, 10, 113.4, 105.4, 12), support_type=kind), kind
+    assert held(knob(0.7, 1.4), support_remove_small_overhang="0")
 
 
 def test_slice_support_has_a_floor_on_the_part():

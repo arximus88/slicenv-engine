@@ -12,6 +12,8 @@ use crate::tree::{self, Growth};
 pub struct Need {
     /// How far a layer may reach over the one below it.
     pub reach: f64,
+    /// Whether places that a print can do without are left alone.
+    pub spare: bool,
     /// The gap beside the part.
     pub beside: f64,
     /// The gaps under what is held, and over what the support stands on.
@@ -51,6 +53,9 @@ pub struct Support {
     pub of: Vec<usize>,
 }
 
+/// What reaches out further than this always needs one.
+const FAR: f64 = 3000.0;
+
 /// How much wider it is on the plate.
 const FOOT: f64 = 2000.0;
 
@@ -79,6 +84,83 @@ fn under(over: &[Part], shape: &[Part], walls: &[Part], line: f64) -> Option<Vec
     Some(out)
 }
 
+/// Of the places `over` that hang over in the layers `new`, those that need a support. Places in layers one after
+/// the other that touch belong together. If all of them together are less than two lines wide and five long, the
+/// print can do without, unless something starts there in the air or reaches out far.
+fn needed(over: Vec<Vec<Part>>, new: &[usize], shapes: &[Vec<Part>], of: &[usize], need: &Need) -> Option<Vec<Vec<Part>>> {
+    // For each place whether it is needed by itself, and which places of the layer before it touches.
+    let looked = threads::all(new.len(), |i| {
+        let below = &shapes[of[new[i] - 1]];
+        let mut out: Vec<(bool, Vec<usize>)> = Vec::new();
+        for part in &over[i] {
+            let one = std::slice::from_ref(part);
+            let mut keep = !contours::without(one, &contours::outset(below, FAR)?)?.is_empty();
+            if !keep {
+                let b = contours::frame(part);
+                for whole in &shapes[of[new[i]]] {
+                    if contours::overlap(b, contours::frame(whole), 0) && !contours::covered(one, &[std::slice::from_ref(whole)])?.is_empty() {
+                        keep = contours::covered(std::slice::from_ref(whole), &[below.as_slice()])?.is_empty();
+                        break;
+                    }
+                }
+            }
+            let mut touches = Vec::new();
+            if i > 0 && new[i - 1] + 1 == new[i] {
+                let wide = contours::outset(one, need.line)?;
+                let frames: Vec<[i64; 4]> = wide.iter().map(contours::frame).collect();
+                for (n, other) in over[i - 1].iter().enumerate() {
+                    let f = contours::frame(other);
+                    if frames.iter().any(|&w| contours::overlap(w, f, 0)) && !contours::covered(&wide, &[std::slice::from_ref(other)])?.is_empty() {
+                        touches.push(n);
+                    }
+                }
+            }
+            out.push((keep, touches));
+        }
+        Some(out)
+    });
+    // Each place points to another one of its group, and the first one to itself.
+    let mut group: Vec<usize> = Vec::new();
+    let mut keep: Vec<bool> = Vec::new();
+    let mut from: Vec<usize> = Vec::new();
+    for (i, places) in looked.into_iter().enumerate() {
+        from.push(group.len());
+        for (kept, touches) in places? {
+            let me = group.len();
+            group.push(me);
+            keep.push(kept);
+            for t in touches {
+                let (a, b) = (root(&group, from[i - 1] + t), root(&group, me));
+                group[a.max(b)] = a.min(b);
+                keep[a.min(b)] = keep[a] || keep[b];
+            }
+        }
+    }
+    let mut boxes = vec![[i64::MAX, i64::MAX, i64::MIN, i64::MIN]; group.len()];
+    for (i, part) in over.iter().flatten().enumerate() {
+        let (f, b) = (contours::frame(part), &mut boxes[root(&group, i)]);
+        *b = [b[0].min(f[0]), b[1].min(f[1]), b[2].max(f[2]), b[3].max(f[3])];
+    }
+    for (i, b) in boxes.iter().enumerate() {
+        if group[i] == i {
+            let (x, y) = ((b[2] - b[0]) as f64, (b[3] - b[1]) as f64);
+            keep[i] = keep[i] || x.min(y) >= 2.0 * need.line || x.max(y) >= 5.0 * need.line;
+        }
+    }
+    let mut out = Vec::new();
+    for (i, parts) in over.iter().enumerate() {
+        out.push((0..parts.len()).filter(|&n| keep[root(&group, from[i] + n)]).map(|n| parts[n].clone()).collect());
+    }
+    Some(out)
+}
+
+fn root(group: &[usize], mut i: usize) -> usize {
+    while group[i] != i {
+        i = group[i];
+    }
+    i
+}
+
 /// `shapes[of[k]]` are the parts of layer `k`. The support stays in `plate` and out of `closed`.
 pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], closed: &[Part]) -> Option<Support> {
     let plate = &[vec![vec![(frame[0], frame[1]), (frame[2], frame[1]), (frame[2], frame[3]), (frame[0], frame[3])]]];
@@ -88,17 +170,25 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
     // What has to be held, at the layer that does it.
     let mut held: Vec<Vec<Part>> = (0..n).map(|_| Vec::new()).collect();
     let mut lowest = Vec::new();
-    let over = |k: usize| -> Option<Vec<Part>> {
-        let steady = contours::outset(&shapes[of[k - 1]], need.reach)?;
-        // Less than 0.02 mm is only rounding.
-        let over = contours::opened(&contours::without(&shapes[of[k]], &steady)?, 10.0)?;
-        if over.is_empty() {
-            return Some(over);
-        }
-        under(&over, &shapes[of[k]], &contours::outset(&shapes[of[k - 1]], need.beside)?, need.line)
-    };
     let new: Vec<usize> = (need.above + 1..n).filter(|&k| of[k] != of[k - 1]).collect();
-    for (&k, parts) in new.iter().zip(threads::all(new.len(), |i| over(new[i]))) {
+    let mut over: Vec<Vec<Part>> = Vec::new();
+    for parts in threads::all(new.len(), |i| {
+        let steady = contours::outset(&shapes[of[new[i] - 1]], need.reach)?;
+        // Less than 0.02 mm is only rounding.
+        contours::opened(&contours::without(&shapes[of[new[i]]], &steady)?, 10.0)
+    }) {
+        over.push(parts?);
+    }
+    if need.spare {
+        over = needed(over, &new, shapes, of, need)?;
+    }
+    let made = threads::all(new.len(), |i| {
+        if over[i].is_empty() {
+            return Some(Vec::new());
+        }
+        under(&over[i], &shapes[of[new[i]]], &contours::outset(&shapes[of[new[i] - 1]], need.beside)?, need.line)
+    });
+    for (&k, parts) in new.iter().zip(made) {
         held[k - 1 - need.above] = parts?;
     }
     // With branches, what they hold gets a roof, and only the rest goes down upright.

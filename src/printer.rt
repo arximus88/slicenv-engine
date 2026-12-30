@@ -48,7 +48,7 @@ const UNKNOWN: &[(&str, &str)] = &[
 ];
 const UNKNOWN_SUPPORT: &[(&str, &str)] = &[
     ("support_style", "default|organic"), ("support_base_pattern", "default|rectilinear"), ("support_interface_pattern", "auto|rectilinear"),
-    ("support_angle", "0"), ("support_interface_loop_pattern", "0"), ("support_ironing", "0"), ("support_remove_small_overhang", "1"),
+    ("support_angle", "0"), ("support_interface_loop_pattern", "0"), ("support_ironing", "0"),
     ("support_object_first_layer_gap", "0.2"), ("tree_support_angle_slow", "25"), ("tree_support_auto_brim", "1"), ("tree_support_brim_width", "3"), ("tree_support_with_infill", "0"),
     ("enforce_support_layers", "0"), ("tree_support_wall_count", "0|1"), ("support_material_interface_fan_speed", "-1"),
 ];
@@ -796,6 +796,7 @@ impl Printer {
                     tree,
                     // Without an angle it counts how much of a wall lies on the layer below.
                     reach: if angle > 0.0 { height as f64 / angle.max(1.0).to_radians().tan() } else { set.widths.outer as f64 * (1.0 - if c.first("support_threshold_overlap").is_empty() { 0.5 } else { (c.part("support_threshold_overlap", nozzle_width)? / if c.first("support_threshold_overlap").ends_with('%') { nozzle_width } else { set.widths.outer as f64 / 1000.0 }).max(0.0).min(0.95) }) },
+                    spare: c.first("support_remove_small_overhang") != "0",
                     beside,
                     above: gap("support_top_z_distance")?,
                     below: gap("support_bottom_z_distance")?,
