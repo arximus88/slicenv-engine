@@ -1136,6 +1136,10 @@ struct Pen<'a> {
     /// The way to wipe from where the nozzle is, and the speed of the last line.
     way: Vec<Point>,
     drawn: f64,
+    /// Whether that was an inner wall.
+    beside_inner: bool,
+    /// Where the visible wall will start that comes after the inner ones.
+    goal: Option<Point>,
     steps: Vec<Step>,
     /// All the filament so far, in hundredths of a micrometre.
     used: u64,
@@ -1520,7 +1524,8 @@ impl<'a> Pen<'a> {
     }
 
     /// Prints lines whose width changes on the way.
-    fn strips(&mut self, all: &[Strip], height: u64) -> Result<(), String> {
+    fn strips(&mut self, now: &Drawing, height: u64) -> Result<(), String> {
+        let all = &now.gaps;
         let least = self.p.least_gap;
         let long = |points: &[Point]| (1..points.len()).map(|i| far(points[i - 1], points[i])).sum::<f64>();
         let mut left: Vec<usize> = (0..all.len()).filter(|&i| least == 0.0 || long(&all[i].0) >= least).collect();
@@ -1548,7 +1553,11 @@ impl<'a> Pen<'a> {
                 points.reverse();
                 widths.reverse();
             }
-            self.travel(points[0], false);
+            let inside = match self.at {
+                Some(at) if self.p.lazy && !self.back => covered(at, points[0], now) || clear(at, points[0], now),
+                _ => false,
+            };
+            self.travel(points[0], inside);
             for i in 0..widths.len() {
                 let wide = gap_width(widths[i], height);
                 if wide != before {
@@ -1563,6 +1572,16 @@ impl<'a> Pen<'a> {
         Ok(())
     }
 
+    /// Where the visible wall `outer` will start, if that does not depend on where the nozzle is.
+    fn seam(&self, outer: &[Loop]) -> Option<Point> {
+        let p = outer.first().filter(|p| !p.is_empty())?;
+        match self.p.seam {
+            Seam::Aligned => Some(p[corner(p, &self.seams[0])]),
+            Seam::Back => Some(p[rearmost(p)]),
+            _ => None,
+        }
+    }
+
     /// Prints the lines of a feature, each time the nearest one.
     fn lines(&mut self, now: &Drawing, feature: &str, paths: &[Vec<Point>], closed: bool, width: u64, height: u64, below: Option<&Overhang>) -> Result<(), String> {
         let mut left: Vec<usize> = (0..paths.len()).filter(|&i| paths[i].len() > 1).collect();
@@ -1574,8 +1593,7 @@ impl<'a> Pen<'a> {
         if bridge {
             self.steps.push(Step::Fan(true));
         }
-        let lazy = self.p.lazy && feature == "Sparse infill";
-        let mut started = false;
+        let lazy = self.p.lazy && hidden(feature);
         // The visible seam has its place, the others are where the nozzle is.
         let back = feature == "Outer wall" && self.p.seam != Seam::Nearest;
         let mut seams: Vec<usize> = vec![0; paths.len()];
@@ -1632,9 +1650,18 @@ impl<'a> Pen<'a> {
             // The order of the others stays, because neighbours are next to each other in it.
             let line = left.remove(best);
             done[line] = true;
-            let p = &paths[line];
-            if closed && feature == "Inner wall" && self.p.seam != Seam::Nearest && (least > NEXT || self.back) {
-                start = aside(p, start, self.at, &self.seams[0]);
+            let mut p = &paths[line];
+            let mut cut;
+            if closed && feature == "Inner wall" && self.p.seam != Seam::Nearest && (least > NEXT || self.back || self.goal.is_some() && !self.beside_inner) {
+                // Not beside the seam, but not far from it either, since the nozzle goes there next.
+                cut = p.clone();
+                match self.goal.and_then(|goal| leave(&mut cut, goal, &self.seams[0])) {
+                    Some(i) => {
+                        start = i;
+                        p = &cut;
+                    }
+                    None => start = aside(p, start, self.at, &self.seams[0]),
+                }
             }
             let mut points: Vec<Point> = Vec::with_capacity(p.len() + 1);
             let wall = feature == "Outer wall" || feature == "Inner wall";
@@ -1661,11 +1688,21 @@ impl<'a> Pen<'a> {
                 }
             }
             let inside = match self.at {
-                Some(at) if lazy && started && !self.back => clear(at, points[0], now),
+                Some(at) if lazy && !self.back => covered(at, points[0], now) || clear(at, points[0], now),
+                // From an inner wall to the visible one beside it there is no time for a drop.
+                Some(at) if closed && feature == "Outer wall" && self.beside_inner && !self.back && far(at, points[0]) < BESIDE => match slide(at, points[0], &self.way, now) {
+                    Some(way) => {
+                        for q in way {
+                            self.travel(q, true);
+                        }
+                        true
+                    }
+                    None => false,
+                },
                 _ => false,
             };
             self.travel(points[0], inside);
-            started = true;
+            self.beside_inner = feature == "Inner wall";
             let long = if closed { far(points[points.len() - 1], points[0]) } else { 0.0 } + (1..points.len()).map(|i| far(points[i - 1], points[i])).sum::<f64>();
             let usual = self.p.speed(feature, self.first, long);
             let (points, paces) = self.cut(points, usual, width, below);
@@ -1767,6 +1804,12 @@ fn somewhere(p: &mut Vec<Point>, t: f64) -> usize {
     0
 }
 
+/// A way inside the part that is shorter may cross inner walls without pulling back.
+const COVERED: f64 = 5000.0;
+
+/// A way from an inner wall to the visible one that is shorter needs no pulling back.
+const BESIDE: f64 = 3000.0;
+
 /// From this far away the nozzle comes with a drop on it.
 const NEXT: f64 = 1000.0;
 
@@ -1792,6 +1835,42 @@ fn aside(p: &[Point], start: usize, at: Option<Point>, seams: &[Point]) -> usize
         }
     }
     best.map(|b| b.1).unwrap_or(start)
+}
+
+/// Puts a point into the loop `p` just as far from `goal` as an inner wall has to start from a seam, and says where
+/// it is. None if all of the loop is nearer, or if another one of the `seams` is there.
+fn leave(p: &mut Vec<Point>, goal: Point, seams: &[Point]) -> Option<usize> {
+    let n = p.len();
+    let side = (0..n).min_by(|&i, &j| off(goal, p[i], p[(i + 1) % n]).total_cmp(&off(goal, p[j], p[(j + 1) % n])))?;
+    // A little more, since the seam below is not quite in the same place.
+    let d = ASIDE + 200.0;
+    for forward in [true, false] {
+        for k in 0..n {
+            // Away from the nearest point, the way there on the first side may begin in the middle.
+            let i = if forward { (side + k) % n } else { (side + n - k) % n };
+            let (a, b) = if forward { (p[i], p[(i + 1) % n]) } else { (p[(i + 1) % n], p[i]) };
+            if far(goal, b) < d {
+                continue;
+            }
+            // Where the side leaves the circle round the goal.
+            let (u, v) = (((b.0 - a.0) as f64, (b.1 - a.1) as f64), ((a.0 - goal.0) as f64, (a.1 - goal.1) as f64));
+            let (l, m, c) = (u.0 * u.0 + u.1 * u.1, u.0 * v.0 + u.1 * v.1, v.0 * v.0 + v.1 * v.1 - d * d);
+            let root = (m * m - l * c).max(0.0).sqrt();
+            let q = part_way(a, b, ((root - m) / l.max(1.0)).max(0.0).min(1.0));
+            if far(goal, q) < ASIDE || seams.iter().any(|&s| far(s, q) < ASIDE) {
+                break;
+            }
+            if q == p[i] {
+                return Some(i);
+            }
+            if q == p[(i + 1) % n] {
+                return Some((i + 1) % n);
+            }
+            p.insert(i + 1, q);
+            return Some(i + 1);
+        }
+    }
+    None
 }
 
 /// How far a seam may move from one layer to the next.
@@ -1888,9 +1967,68 @@ fn sweep(paths: &[Vec<Point>]) -> Vec<Vec<usize>> {
     before
 }
 
+/// Whether the way from `a` to `b` meets the loop at most at `b`, if that is one of its corners.
+fn reaches(a: Point, b: Point, path: &[Point]) -> bool {
+    let n = path.len();
+    match path.iter().position(|&p| p == b) {
+        Some(i) => {
+            let rest: Vec<Point> = (1..n).map(|k| path[(i + k) % n]).collect();
+            rest.len() < 2 || misses(a, b, &rest, false)
+        }
+        None => misses(a, b, path, true),
+    }
+}
+
+/// The way from the end `a` of an inner wall to `b` on the visible one: straight, or first along the inner wall, which
+/// starts and ends at `a`. Gives the points before `b`, or None if it would leave the part.
+fn slide(a: Point, b: Point, wall: &[Point], now: &Drawing) -> Option<Vec<Point>> {
+    let free = |q: Point| now.outer.iter().all(|p| reaches(q, b, p));
+    if free(a) {
+        return Some(Vec::new());
+    }
+    let n = wall.len();
+    for forward in [true, false] {
+        let (mut at, mut long, mut way) = (a, 0.0, Vec::new());
+        for k in 0..n {
+            let to = wall[if forward { k } else { n - 1 - k }];
+            // Where this side is nearest to the goal, if it is not at its end.
+            let (u, v) = (((to.0 - at.0) as f64, (to.1 - at.1) as f64), ((b.0 - at.0) as f64, (b.1 - at.1) as f64));
+            let t = (u.0 * v.0 + u.1 * v.1) / (u.0 * u.0 + u.1 * u.1).max(1.0);
+            let q = if t < 1.0 { part_way(at, to, t.max(0.0)) } else { to };
+            long += far(at, q);
+            if long > BESIDE {
+                break;
+            }
+            if q != at {
+                way.push(q);
+            }
+            if far(q, b) < NEXT && free(q) {
+                return Some(way);
+            }
+            if t < 1.0 && q != to {
+                way.pop();
+                long += far(q, to);
+                way.push(to);
+            }
+            at = to;
+        }
+    }
+    None
+}
+
+/// Whether the short way from `a` to `b` stays inside the part, below what can be seen. It may cross inner walls.
+fn covered(a: Point, b: Point, now: &Drawing) -> bool {
+    far(a, b) < COVERED && now.fill.iter().all(|f| hidden(f.0) || f.1.is_empty()) && now.outer.iter().all(|p| misses(a, b, p, true))
+}
+
+/// Whether nothing of a feature can be seen from outside.
+fn hidden(feature: &str) -> bool {
+    matches!(feature, "Sparse infill" | "Internal solid infill" | "Internal Bridge" | "Gap infill")
+}
+
 /// Whether the way from `a` to `b` meets no wall and no line that could be seen.
 fn clear(a: Point, b: Point, now: &Drawing) -> bool {
-    let seen = now.fill.iter().filter(|f| !matches!(f.0, "Sparse infill" | "Internal solid infill" | "Internal Bridge"));
+    let seen = now.fill.iter().filter(|f| !hidden(f.0));
     now.outer.iter().chain(now.inner.iter()).all(|p| misses(a, b, p, true)) && seen.flat_map(|f| f.1.iter()).all(|p| misses(a, b, p, false))
 }
 
@@ -1946,9 +2084,148 @@ fn free(now: &Drawing, round: &[Loop], body: &[Vec<Point>], skin: &[Vec<Point>])
     uncrossed(&Drawing { outer: all(&now.outer).into_iter().chain(all(round)).collect(), inner: all(&now.inner), fill, gaps: now.gaps.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), grid: now.grid })
 }
 
+/// The box round some points.
+fn frame<'b>(points: impl Iterator<Item = &'b Point>) -> [i64; 4] {
+    points.fold([i64::MAX, i64::MAX, i64::MIN, i64::MIN], |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)])
+}
+
+/// How far a point is from a box, squared.
+fn beside(p: Point, b: [i64; 4]) -> f64 {
+    let (x, y) = ((b[0] - p.0).max(p.0 - b[2]).max(0) as f64, (b[1] - p.1).max(p.1 - b[3]).max(0) as f64);
+    x * x + y * y
+}
+
+/// How far a point is from a line, squared.
+fn off(p: Point, a: Point, b: Point) -> f64 {
+    let (x, y, u, v) = ((p.0 - a.0) as f64, (p.1 - a.1) as f64, (b.0 - a.0) as f64, (b.1 - a.1) as f64);
+    let t = ((x * u + y * v) / (u * u + v * v).max(1.0)).max(0.0).min(1.0);
+    (x - t * u) * (x - t * u) + (y - t * v) * (y - t * v)
+}
+
+/// A visible wall and the walls inside it.
+struct Ring {
+    outer: Vec<Loop>,
+    inner: Vec<Loop>,
+}
+
+impl Ring {
+    /// The square of how far the nearest point is, if it is less than `most`.
+    fn near(&self, at: Point, most: f64) -> f64 {
+        self.outer.iter().chain(self.inner.iter()).fold(most, |best, l| {
+            if beside(at, frame(l.iter())) >= best { best } else { l.iter().map(|&q| off(at, q, q)).fold(best, f64::min) }
+        })
+    }
+}
+
+/// The walls of a part, each inner one with the visible one that it is nearest to.
+fn rings(d: &Drawing) -> Vec<Ring> {
+    let mut out: Vec<Ring> = d.outer.iter().map(|l| Ring { outer: vec![l.clone()], inner: Vec::new() }).collect();
+    if out.is_empty() {
+        out.push(Ring { outer: Vec::new(), inner: Vec::new() });
+    }
+    let frames: Vec<[i64; 4]> = d.outer.iter().map(|l| frame(l.iter())).collect();
+    for l in d.inner.iter().filter(|l| !l.is_empty()) {
+        let (mut best, mut least) = (0, f64::MAX);
+        for (i, o) in d.outer.iter().enumerate() {
+            if beside(l[0], frames[i]) < least {
+                let d = (0..o.len()).map(|j| off(l[0], o[j], o[(j + 1) % o.len()])).fold(f64::MAX, f64::min);
+                if d < least {
+                    (best, least) = (i, d);
+                }
+            }
+        }
+        out[best].inner.push(l.clone());
+    }
+    out
+}
+
+/// A part of a layer: all its lines, and its walls in the order in which they are printed.
+struct Island {
+    lines: Arc<Drawing>,
+    rings: Vec<Ring>,
+}
+
+/// The lines of each of the `parts`, so that the nozzle can finish one before it goes to the next.
+fn divide(now: &Drawing, parts: &[Part]) -> Vec<Drawing> {
+    if parts.len() < 2 {
+        return Vec::new();
+    }
+    let frames: Vec<[i64; 4]> = parts.iter().map(|p| frame(p[0].iter())).collect();
+    let of = |p: Point| -> usize {
+        // A line in a thin place may lie on the edge, and rounding puts it outside.
+        let within = (0..parts.len()).find(|&i| beside(p, frames[i]) == 0.0 && contours::holds(&parts[i], p));
+        within.unwrap_or_else(|| (0..parts.len()).min_by(|&i, &j| beside(p, frames[i]).total_cmp(&beside(p, frames[j]))).unwrap_or(0))
+    };
+    let mut out: Vec<Drawing> = parts.iter().map(|_| Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), grid: now.grid }).collect();
+    for l in now.outer.iter().filter(|l| !l.is_empty()) {
+        out[of(l[0])].outer.push(l.clone());
+    }
+    for l in now.inner.iter().filter(|l| !l.is_empty()) {
+        out[of(l[0])].inner.push(l.clone());
+    }
+    for (feature, paths) in &now.fill {
+        for d in out.iter_mut() {
+            d.fill.push((*feature, Vec::new()));
+        }
+        for l in paths.iter().filter(|l| !l.is_empty()) {
+            let i = of(l[0]);
+            if let Some(last) = out[i].fill.last_mut() {
+                last.1.push(l.clone());
+            }
+        }
+    }
+    for g in now.gaps.iter().filter(|g| !g.0.is_empty()) {
+        out[of(g.0[0])].gaps.push(g.clone());
+    }
+    out.retain(|d| !(d.outer.is_empty() && d.inner.is_empty() && d.gaps.is_empty() && d.fill.iter().all(|f| f.1.is_empty())));
+    out
+}
+
+/// A short way through all `places`, starting near `from`: each time to the nearest one, and then every piece of
+/// the way that is shorter when it is walked backwards is turned.
+fn tour(places: &[Point], from: Option<Point>) -> Vec<usize> {
+    let mut left: Vec<usize> = (0..places.len()).collect();
+    let mut way: Vec<usize> = Vec::with_capacity(places.len());
+    let mut at = from;
+    while !left.is_empty() {
+        let best = match at {
+            Some(a) => (0..left.len()).min_by(|&i, &j| far(a, places[left[i]]).total_cmp(&far(a, places[left[j]]))).unwrap_or(0),
+            None => 0,
+        };
+        let i = left.remove(best);
+        at = Some(places[i]);
+        way.push(i);
+    }
+    let n = way.len();
+    if n > 300 {
+        return way;
+    }
+    for _ in 0..20 {
+        let mut better = false;
+        for i in 0..n {
+            let before = if i > 0 { Some(places[way[i - 1]]) } else { from };
+            for j in i + 1..n {
+                let (a, b) = (places[way[i]], places[way[j]]);
+                let after = if j + 1 < n { Some(places[way[j + 1]]) } else { None };
+                let d = |p: Option<Point>, q: Point| p.map(|p| far(p, q)).unwrap_or(0.0);
+                if d(before, b) + d(after, a) + 1.0 < d(before, a) + d(after, b) {
+                    way[i..j + 1].reverse();
+                    better = true;
+                }
+            }
+        }
+        if !better {
+            break;
+        }
+    }
+    way
+}
+
 /// What a layer needs before the nozzle goes there.
 struct Ready {
     lines: Arc<Drawing>,
+    /// The same lines by the part they belong to.
+    islands: Vec<Island>,
     below: Option<Overhang>,
     /// The lines of the support, those of its roof, and how wide they are.
     support: Option<(Vec<Vec<Point>>, Vec<Vec<Point>>, u64)>,
@@ -1990,7 +2267,12 @@ impl Ready {
                 }
             }
         }
-        Ok(Ready { lines, below, support })
+        let mut islands: Vec<Arc<Drawing>> = divide(&lines, &layers.shapes[layers.of[k]]).into_iter().map(Arc::new).collect();
+        if islands.is_empty() {
+            islands.push(lines.clone());
+        }
+        let islands = islands.into_iter().map(|d| Island { rings: rings(&d), lines: d }).collect();
+        Ok(Ready { lines, islands, below, support })
     }
 }
 
@@ -2260,7 +2542,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     }
 
     let mut painter = Painter::new(&layers, set);
-    let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, jerk: 0.0, curled: HashSet::new(), way: Vec::new(), drawn: 0.0, steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1 };
+    let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, jerk: 0.0, curled: HashSet::new(), way: Vec::new(), drawn: 0.0, beside_inner: false, goal: None, steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1 };
     let mut fan = 0;
     let mut beside = 0;
     let mut ahead = Vec::new().into_iter();
@@ -2322,24 +2604,58 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             pen.lines(now, "Support", body, false, *wide, h, None)?;
             pen.lines(now, "Support interface", skin, false, *wide, h, None)?;
         }
-        let mut groups = [("Inner wall", &now.inner), ("Outer wall", &now.outer)];
-        // From a brim the way goes inwards.
-        if !p.inner_first || k == 0 && !brim.is_empty() {
-            groups.reverse();
+        // One part of the layer after the other, so that the nozzle does not go from one to the next more than once.
+        let middles: Vec<Point> = ready
+            .islands
+            .iter()
+            .map(|island| {
+                let d = &island.lines;
+                let b = frame(d.outer.iter().chain(d.inner.iter()).flatten());
+                if b[0] > b[2] { (0, 0) } else { ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) }
+            })
+            .collect();
+        let order = tour(&middles, pen.at);
+        for (n, &i) in order.iter().enumerate() {
+            let (island, rings) = (&*ready.islands[i].lines, &ready.islands[i].rings);
+            let seams: Vec<Option<Point>> = rings.iter().map(|ring| pen.seam(&ring.outer)).collect();
+            let known: Vec<Point> = seams.iter().flatten().copied().collect();
+            let mut left: Vec<usize> = if known.len() == rings.len() { tour(&known, pen.at) } else { (0..rings.len()).collect() };
+            while !left.is_empty() {
+                let (mut best, mut least) = (0, f64::MAX);
+                if let (Some(at), false) = (pen.at, known.len() == rings.len()) {
+                    for n in 0..left.len().min(2000) {
+                        let d = rings[left[n]].near(at, least);
+                        if d < least {
+                            (best, least) = (n, d);
+                        }
+                    }
+                }
+                let this = left.remove(best);
+                let ring = &rings[this];
+                let mut groups = [("Inner wall", &ring.inner), ("Outer wall", &ring.outer)];
+                // From a brim the way goes inwards.
+                pen.goal = seams[this];
+                if !p.inner_first || k == 0 && !brim.is_empty() {
+                    groups.reverse();
+                    pen.goal = None;
+                }
+                for (feature, group) in groups {
+                    pen.lines(island, feature, group, true, w.of(feature), h, ready.below.as_ref())?;
+                }
+            }
+            if n + 1 == order.len() {
+                // The infill hides it if a drop comes back with the nozzle.
+                if moves(&lapse) {
+                    pen.pull();
+                    pen.lift((top + p.hop.max(400)).min(p.tall));
+                }
+                pen.custom(lapse.clone());
+            }
+            for (feature, paths) in &island.fill {
+                pen.lines(island, feature, paths, false, w.of(feature), h, None)?;
+            }
+            pen.strips(island, h)?;
         }
-        for (feature, group) in groups {
-            pen.lines(now, feature, group, true, w.of(feature), h, ready.below.as_ref())?;
-        }
-        // The infill hides it if a drop comes back with the nozzle.
-        if moves(&lapse) {
-            pen.pull();
-            pen.lift((top + p.hop.max(400)).min(p.tall));
-        }
-        pen.custom(lapse);
-        for (feature, paths) in &now.fill {
-            pen.lines(now, feature, paths, false, w.of(feature), h, None)?;
-        }
-        pen.strips(&now.gaps, h)?;
 
         // A layer that would take too little time to cool gets slower lines, the fastest first.
         let mut cap = f64::MAX;

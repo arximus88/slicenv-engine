@@ -822,6 +822,34 @@ def test_slice_small_infill_and_short_gaps():
     assert gaps(filter_out_gap_fill="1") == gaps() > 0 == gaps(filter_out_gap_fill="99999")
 
 
+def test_slice_finishes_one_part_after_the_other():
+    """The nozzle comes to each part once on a layer, and to each hole with all its walls."""
+    data = stl([t for x in (60, 100, 140) for y in (60, 100) for t in box(x, y, 0, x + 20, y + 20, 2)])
+    p = Print(sliced(data, reduce_infill_retraction="1")[1], lazy=True)
+    for k in range(10):
+        parts = [(l[2][0] // 40, l[2][1] // 40) for l in p.lines if l[0] == k]
+        assert len(set(parts)) == 6 and sum(a != b for a, b in zip(parts, parts[1:])) == 5, k
+    holes = [t for x in range(4) for y in range(3) for t in prism([(105 + 10 * x + 2 * math.cos(math.tau * i / 24), 105 + 10 * y - 2 * math.sin(math.tau * i / 24)) for i in range(24)], 2)]
+    text = sliced(stl(box(100, 100, 0, 140, 130, 2) + holes), reduce_infill_retraction="1")[1]
+    p = Print(text, lazy=True)
+    for k in range(1, 9):
+        walls = [l for l in p.lines if l[0] == k and l[1].endswith("wall")]
+        for x in range(4):
+            for y in range(3):
+                at = [i for i, l in enumerate(walls) if math.dist(l[2], (105 + 10 * x, 105 + 10 * y)) < 3.5]
+                assert at[-1] - at[0] == len(at) - 1 and [walls[i][1] for i in at] == sorted(walls[i][1] for i in at), (k, x, y)
+    # Once for each of the 13 rings of walls, and a few times for what is between them.
+    assert text.count("WIPE_START") < 10 * 24, text.count("WIPE_START")
+
+
+def test_slice_goes_from_the_inner_wall_to_the_seam_beside_it():
+    for data in (stl(box(100, 100, 0, 140, 130, 3)), stl(prism([(120 + 20 * math.cos(math.tau * i / 90), 120 + 20 * math.sin(math.tau * i / 90)) for i in range(90)], 3))):
+        p = Print(sliced(data)[1])
+        for a, b in zip(p.lines, p.lines[1:]):
+            if a[0] == b[0] > 0 and (a[1], b[1]) == ("Inner wall", "Outer wall"):
+                assert math.dist(a[3], b[2]) < 3, (a, b)
+
+
 def test_table_of_settings():
     """After a change of what the engine reads, tools/settings.py writes docs/SETTINGS.md again."""
     tool = Path(__file__).with_name("settings.py")

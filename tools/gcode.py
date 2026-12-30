@@ -54,6 +54,15 @@ def area(p):
     return sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(p, p[1:])) / 2
 
 
+HIDDEN = "Sparse infill", "Internal solid infill", "Internal Bridge", "Gap infill"
+
+
+def crosses(a, b, c, d):
+    """Whether two lines go through each other, and do not only touch."""
+    side = lambda p, q, r: (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    return side(a, b, c) * side(a, b, d) < -1e-9 and side(c, d, a) * side(c, d, b) < -1e-9
+
+
 class Print:
     """What a printer would do with a file. Fails on a command that could harm it or the part."""
 
@@ -64,6 +73,8 @@ class Print:
         x = y = None
         z, e, back, speed, layer, feature, push, fan = 0.0, 0.0, 0.0, 0.0, -1, None, None, 0
         relative = printing = False
+        # Ways without pulling back: none may be seen.
+        self.low, last = [], None
         depth = 0
         for line in text.splitlines():
             if line == "; CHANGE_LAYER":
@@ -126,6 +137,7 @@ class Print:
                 if feed > 0 and "X" in word:
                     assert self.heat.get("M109", 0) >= 150, "cold extrusion"
                     assert back == 0 and abs(z - top) < 1e-9, line
+                    last = feature
                     for p, q in zip(way, way[1:]):
                         self.lines.append((layer, feature, p, q, feed / (len(way) - 1), speed / 60, push, fan))
                 elif feed > 0:
@@ -134,10 +146,22 @@ class Print:
                     back = 0.0
                 elif feed < 0:
                     back = round(back - feed, 5)
-                elif "X" in word and x is not None and far >= least and not (lazy and feature == "Sparse infill"):
+                elif "X" in word and x is not None and far >= least and back == 0 and z == to[2] and (feature == "Outer wall" and last == "Inner wall" and far < 3 or lazy and feature in HIDDEN):
+                    self.low.append((layer, (x, y), to[:2], line, len(self.lines)))
+                elif "X" in word and x is not None and far >= least:
                     # A long way over the part is made high and with the filament pulled back.
                     high = back > 0 and (z >= min(top + hop, top + 100) - 1e-9 or to[2] > z >= top - 0.6)
                     assert high, line
                 x, y, z = to
+        seen = {}
+        for i, l in enumerate(self.lines if self.low else ()):
+            if l[1] not in HIDDEN and l[1] != "Inner wall":
+                # A visible wall is the edge of the part, other lines only matter once they are there.
+                seen.setdefault(l[0], []).append((l[2], l[3], -1 if l[1] == "Outer wall" else i))
+        for k, a, b, line, when in self.low:
+            low, high = [min(p) for p in zip(a, b)], [max(p) for p in zip(a, b)]
+            for c, d, i in seen.get(k, ()):
+                if i < when and min(c[0], d[0]) < high[0] and max(c[0], d[0]) > low[0] and min(c[1], d[1]) < high[1] and max(c[1], d[1]) > low[1]:
+                    assert not crosses(a, b, c, d), (k, line, "crosses what is seen", c, d)
         assert back > 0, "the filament is left in the nozzle"
         assert self.heat["M104"] == 0 and self.heat["M140"] == 0, "the heaters stay on"
