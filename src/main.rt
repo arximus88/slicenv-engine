@@ -94,6 +94,8 @@ struct Settings {
     lone_first: bool,
     /// Where the walls are too near to each other for two lines, one of the right width takes their place.
     beads: Option<Beads>,
+    /// Whether the inside is solid behind the walls of the layers nearby, too.
+    behind: bool,
     sparse: Pattern,
     /// Smaller places for sparse infill are solid, in square micrometres.
     small: f64,
@@ -102,9 +104,8 @@ struct Settings {
 /// How walls get into thin places.
 #[derive(Clone, Copy)]
 struct Beads {
-    /// Whether that goes for the visible walls as well.
-    visible: bool,
-    /// Up to how many lines wide a place gets only one.
+    /// Up to how many lines wide a place gets only one: between the visible walls, and between the inner ones.
+    outer: f64,
     most: f64,
     /// Thinner places stay empty, and no visible line is narrower than the second, in micrometres. The third is for the
     /// first layer.
@@ -461,8 +462,8 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
     for (part, &count) in parts.iter().zip(counts.iter()) {
         let split;
         let mut rest: &[Part] = std::slice::from_ref(part);
-        if let Some(b) = beads.filter(|b| b.visible) {
-            let (wide, mut strips) = one_line(rest, width, b, b.least, b.narrow, &mut full_places)?;
+        if let Some(b) = beads {
+            let (wide, mut strips) = one_line(rest, width, b.outer, b.least, b.narrow, &mut full_places)?;
             split = wide;
             rest = &split;
             single.append(&mut strips);
@@ -473,7 +474,9 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
             let (mut some, lost) = contours::inside(part, width / 2.0)?;
             if lost {
                 // Of a detail thinner than a line, the contour itself is drawn.
-                let thin = contours::thin(part, &some, width, beads.filter(|b| b.visible).map(|b| b.least).unwrap_or(100.0))?;
+                let thin = contours::thin(part, &some, width, beads.map(|b| b.least).unwrap_or(100.0))?;
+                // A dot is drawn only if nothing else is left of a part: beside other walls its line would stick out.
+                let thin = if beads.is_some() && (!some.is_empty() || !single.is_empty() || rest.len() > 1) { Vec::new() } else { thin };
                 outer.extend(thin.iter().flatten().cloned());
                 details.extend(thin);
             }
@@ -488,7 +491,7 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
             if full && missed {
                 let mut deep = contours::inset(part, left)?;
                 if let (Some(b), false) = (beads, more.is_empty()) {
-                    let (wide, mut strips) = one_line(&deep, line, b, GAP_WIDTH, GAP_WIDTH, &mut full_places)?;
+                    let (wide, mut strips) = one_line(&deep, line, b.most, GAP_WIDTH, GAP_WIDTH, &mut full_places)?;
                     if !strips.is_empty() {
                         gaps.append(&mut strips);
                         more.clear();
@@ -510,11 +513,24 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
             // The infill does not go where a line does not fit.
             // What is too narrow for sparse infill is solid.
             let half = spacing(w.solid.min(w.top), height) / 2.0 - OVERLAP * line;
+            let mut deep: Option<Vec<Part>> = None;
+            if beads.is_some() && contours::inside(part, left + CHANNEL * line / 2.0)?.1 {
+                // Between two walls near to each other infill would be only crumbs.
+                let (wide, mut strips) = one_line(&contours::inset(part, left)?, line, CHANNEL, GAP_WIDTH, GAP_WIDTH, &mut full_places)?;
+                if !strips.is_empty() {
+                    gaps.append(&mut strips);
+                    deep = Some(wide);
+                }
+            }
             let (_, missed) = contours::inside(part, left + half)?;
             if missed {
+                let deep = match deep {
+                    Some(d) => d,
+                    None => contours::inset(part, left)?,
+                };
                 // Here the thinnest hair counts, because it gets infill.
                 let more = contours::inset(part, left + half)?;
-                narrow.append(&mut unreached(&contours::inset(part, left)?, &more, half)?);
+                narrow.append(&mut unreached(&deep, &more, half)?);
             }
         }
         outer.extend(middle.into_iter().flatten());
@@ -534,8 +550,8 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
 
 /// Splits `parts` into places for walls `line` wide on both sides, and lines through the middle of the places that are
 /// too narrow for that, which `full` gets. What is thinner than `least` gets no line, and no line is narrower than `narrow`.
-fn one_line(parts: &[Part], line: f64, b: &Beads, least: f64, narrow: f64, full: &mut Vec<Part>) -> Option<(Vec<Part>, Vec<Strip>)> {
-    let half = b.most * line / 2.0;
+fn one_line(parts: &[Part], line: f64, most: f64, least: f64, narrow: f64, full: &mut Vec<Part>) -> Option<(Vec<Part>, Vec<Strip>)> {
+    let half = most * line / 2.0;
     let (mut rest, mut strips) = (Vec::new(), Vec::new());
     for part in parts {
         let (all, lost) = contours::inside(part, half)?;
@@ -608,6 +624,9 @@ fn extend(s: &mut Strip, wide: &[Part], far: f64) {
     }
 }
 
+/// Up to how many lines wide a place between walls, or a solid strip, gets one line along it.
+const CHANNEL: f64 = 2.0;
+
 /// How much of a line the infill goes into the walls.
 const OVERLAP: f64 = 0.15;
 
@@ -630,26 +649,28 @@ fn within(parts: &[Part], counts: &[u64], w: Widths, height: u64, beads: Option<
     let mut out = Vec::new();
     for (part, &count) in parts.iter().zip(counts.iter()) {
         let walls = walls(count);
-        let least = beads.filter(|b| b.visible).map(|b| b.most * w.outer as f64 / 2.0).unwrap_or(0.0).max(walls / 2.0);
+        let least = beads.map(|b| b.outer * w.outer as f64 / 2.0).unwrap_or(0.0).max(walls / 2.0);
         out.append(&mut contours::inset(part, (walls - OVERLAP * line).max(least))?);
     }
     Some(out)
 }
 
 /// Where layer `k`, `height` high, gets which infill. Its parts are `parts`, and `shapes[of[i]]` are those of layer `i`.
-fn sorted_out(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64], filled: &[Part], shapes: &[Vec<Part>], of: &[usize], set: &Settings) -> Option<Places> {
+fn sorted_out(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64], filled: &[Part], shapes: &[Vec<Part>], deep: &[Vec<Part>], of: &[usize], set: &Settings) -> Option<Places> {
     let w = set.widths(k);
-    let inner = contours::without(&within(parts, counts, w, height, set.beads.as_ref())?, filled)?;
+    let inner = contours::without(&within(parts, counts, w, height, set.beads.as_ref())?, &if filled.is_empty() { Vec::new() } else { contours::outset(filled, OVERLAP * spacing(w.inner, height) + 2.0)? })?;
     if inner.is_empty() {
-        return Some(Places { top: Vec::new(), bottom: Vec::new(), solid: Vec::new(), sparse: Vec::new() });
+        return Some(Places { top: Vec::new(), bottom: Vec::new(), solid: Vec::new(), sparse: Vec::new(), strips: Vec::new() });
     }
     let none: &[Part] = &[];
     let layer = |i: usize| if i < of.len() { shapes[of[i]].as_slice() } else { none };
+    // Behind a sloping wall as well it is solid, if a wall of a layer nearby is there.
+    let cover = |i: usize| if i >= of.len() { none } else if deep.is_empty() { layer(i) } else { deep[of[i]].as_slice() };
     let mut near: Vec<&[Part]> = Vec::new();
     let mut last = of[k];
     for i in 1..set.top as usize + 1 {
         if k + i >= of.len() || of[k + i] != last {
-            near.push(layer(k + i));
+            near.push(cover(k + i));
             last = if k + i < of.len() { of[k + i] } else { usize::MAX };
         }
         if last == usize::MAX {
@@ -664,7 +685,7 @@ fn sorted_out(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64
         }
         if of[k - i] != last {
             last = of[k - i];
-            near.push(layer(k - i));
+            near.push(cover(k - i));
         }
     }
     let line = spacing(w.inner, height);
@@ -673,6 +694,13 @@ fn sorted_out(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64
     if density == 100 {
         places.solid.append(&mut places.sparse);
         places.solid = contours::joined(&places.solid)?;
+    }
+    if set.beads.is_some() && !places.solid.is_empty() {
+        let (wide, strips) = one_line(&places.solid, line, CHANNEL, GAP_WIDTH, GAP_WIDTH, &mut Vec::new())?;
+        if !strips.is_empty() {
+            places.solid = wide;
+            places.strips = strips;
+        }
     }
     Some(places)
 }
@@ -1008,6 +1036,8 @@ const BACK: usize = 3;
 /// whose infill has the same direction, is drawn once.
 struct Painter<'a> {
     layers: &'a Layers,
+    /// What is inside the walls of each shape, if that counts.
+    deep: Vec<Vec<Part>>,
     set: &'a Settings,
     /// Of the layers from `start`, and of `BACK` before them. The numbers tell which are the same.
     start: usize,
@@ -1019,7 +1049,15 @@ struct Painter<'a> {
 
 impl<'a> Painter<'a> {
     fn new(layers: &'a Layers, set: &'a Settings) -> Painter<'a> {
-        Painter { layers, set, start: 0, walls: Vec::new(), places: Vec::new(), fills: Vec::new(), ready: Vec::new() }
+        let mut deep = Vec::new();
+        if set.behind && set.infill.map(|d| d < 100).unwrap_or(false) {
+            deep = threads::all(layers.shapes.len(), |i| {
+                let parts = &layers.shapes[i];
+                // The parts themselves are the way out, as if there were no slopes.
+                within(parts, &vec![set.walls; parts.len()], set.widths, set.layer, set.beads.as_ref()).unwrap_or_else(|| parts.clone())
+            });
+        }
+        Painter { deep, layers, set, start: 0, walls: Vec::new(), places: Vec::new(), fills: Vec::new(), ready: Vec::new() }
     }
 
     /// Whether some parts of layer `k` may have only one wall.
@@ -1103,14 +1141,14 @@ impl<'a> Painter<'a> {
     fn places(&self, k: usize, walls: &Walls) -> Result<Places, String> {
         let density = match self.set.infill {
             Some(d) => d,
-            None => return Ok(Places { top: Vec::new(), bottom: Vec::new(), solid: Vec::new(), sparse: Vec::new() }),
+            None => return Ok(Places { top: Vec::new(), bottom: Vec::new(), solid: Vec::new(), sparse: Vec::new(), strips: Vec::new() }),
         };
         let of = &self.layers.like;
         let round: &[Part] = match &walls.pulled {
             Some(p) => p,
             None => &self.layers.shapes[of[k]],
         };
-        sorted_out(k, heights(k as u64, self.set).0, density, round, &walls.counts, &walls.filled, &self.layers.shapes, of, self.set).ok_or_else(|| format!("the infill of layer {} could not be drawn", k + 1))
+        sorted_out(k, heights(k as u64, self.set).0, density, round, &walls.counts, &walls.filled, &self.layers.shapes, &self.deep, of, self.set).ok_or_else(|| format!("the infill of layer {} could not be drawn", k + 1))
     }
 
     /// Whether the infill of layer `k` is the same as that of layer `k - 2`, which has the same direction. `places`
@@ -1133,7 +1171,7 @@ impl<'a> Painter<'a> {
     /// The lines of layer `k`, after a proved check that they do not cross.
     fn together(&self, k: usize, walls: &Walls, places: &Places, below: Option<&Places>, fill: &Fill) -> Result<Drawing, String> {
         let w = &walls.lines;
-        let mut now = Drawing { outer: w.outer.clone(), inner: w.inner.clone(), fill: fill.clone(), gaps: w.gaps.clone(), thin: w.thin.clone(), grid: w.grid };
+        let mut now = Drawing { outer: w.outer.clone(), inner: w.inner.clone(), fill: fill.clone(), gaps: w.gaps.iter().chain(places.strips.iter()).cloned().collect(), thin: w.thin.clone(), grid: w.grid };
         // Lines on their own are the way out if rounding makes the ends that join them cross something.
         // Before that, the gaps that are in the way stay empty, and then all of them. In the end lines are left out.
         for tries in 0..5 {
@@ -1331,7 +1369,7 @@ fn save(path: &str, text: &str) -> Result<(), String> {
 }
 
 fn usage() -> ExitCode {
-    eprintln!("usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]\n           [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]\n       slicenv-engine slice MODEL.stl OUT.gcode --settings FILE\n       slicenv-engine capabilities\n       slicenv-engine --version");
+    eprintln!("usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]\n           [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]\n       slicenv-engine slice MODEL.stl OUT.gcode --settings FILE [--progress]\n       slicenv-engine capabilities\n       slicenv-engine --version");
     ExitCode::from(2)
 }
 
@@ -1343,17 +1381,18 @@ fn main() -> ExitCode {
     }
     if args.len() == 2 && args[1] == "capabilities" {
         // What programs can ask for, and the version of the options and the output of each command.
-        println!("{{\"preview\":1,\"slice\":1}}");
+        println!("{{\"preview\":1,\"slice\":1,\"progress\":1}}");
         return ExitCode::SUCCESS;
     }
-    if args.len() == 6 && args[1] == "slice" && args[4] == "--settings" {
-        return finish(slice(&args[2], &args[3], &args[5]));
+    let progress = args.len() == 7 && args[6] == "--progress";
+    if (args.len() == 6 || progress) && args[1] == "slice" && args[4] == "--settings" {
+        return finish(slice(&args[2], &args[3], &args[5], progress));
     }
     if args.len() < 4 || args[1] != "preview" {
         return usage();
     }
     let widths = Widths::all(420);
-    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3, bridge: None, inner_bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false, beads: None, sparse: Pattern::Lines, small: infill::SMALL };
+    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3, bridge: None, inner_bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false, beads: None, behind: false, sparse: Pattern::Lines, small: infill::SMALL };
     let (mut width, mut inner_width) = (420, None);
     let mut i = 4;
     while i < args.len() {
@@ -1392,12 +1431,13 @@ fn open(path: &str) -> Result<Model, String> {
     }
 }
 
-fn slice(model: &str, out: &str, settings: &str) -> Result<(), String> {
+fn slice(model: &str, out: &str, settings: &str, progress: bool) -> Result<(), String> {
     let text = match std::fs::read(settings) {
         Ok(data) => String::from_utf8_lossy(&data).to_string(),
         Err(_) => return Err(format!("cannot read {}", settings)),
     };
-    let printer = printer::Printer::read(&text)?;
+    let mut printer = printer::Printer::read(&text)?;
+    printer.progress = progress;
     printer::print(&open(model)?, &printer, out)
 }
 

@@ -132,7 +132,7 @@ def test_slice_odd_corners():
 def test_capabilities():
     ask = lambda *a: subprocess.run([ENGINE, *a], capture_output=True, text=True, timeout=60)
     r = ask("capabilities")
-    assert r.returncode == 0 and r.stdout.count("\n") == 1 and json.loads(r.stdout) == {"preview": 1, "slice": 1}, r
+    assert r.returncode == 0 and r.stdout.count("\n") == 1 and json.loads(r.stdout) == {"preview": 1, "slice": 1, "progress": 1}, r
     # Slicenv 0.2.0 looks for this end of the line.
     assert ask("--version").stdout.strip().endswith("protocol 1") and ask("capabilities", "more").returncode == 2
 
@@ -1289,6 +1289,55 @@ def test_slice_draws_one_line_in_thin_places():
     lines = lambda **c: sum(l[1] == "Outer wall" and l[2][1] < 105 and l[0] == 3 for l in Print(sliced(sheet, wall_generator="arachne", **c)[1]).lines)
     assert lines() > 0 == lines(min_feature_size="75%") == 0
     assert json.loads(sliced(sheet, wall_generator="arachne", wall_distribution_count="2")[0].stdout)["ignored"] == ["wall_distribution_count"]
+
+
+def test_slice_keeps_details_inside():
+    # Ribs between engraved lines, thinner than a line: one line in each, no wider than it has to be, and none outside.
+    ribs = [t for i in range(5) for t in box(105 + 2 * i, 108, 1, 105.3 + 2 * i, 112, 2)]
+    p = Print(sliced(stl(box(100, 100, 0, 120, 120, 1) + ribs))[1])
+    lines = [l for l in p.lines if l[0] == 7]
+    assert len(lines) >= 5 and all(l[1] == "Outer wall" and abs((l[2][0] - 105.15 + 1) % 2 - 1) < 0.01 and 107.99 < l[2][1] < 112.01 for l in lines), lines
+    # A tip at a wall does not get a line round it.
+    spike = [(100, 100), (120, 100), (120, 110), (110.15, 110), (110.15, 110.3), (109.85, 110.3), (109.85, 110), (100, 110)]
+    assert max(max(l[2][1], l[3][1]) for l in Print(sliced(stl(prism(spike, 2)))[1]).lines if l[0] > 1) < 110.05
+
+
+def test_slice_fills_narrow_places():
+    # A frame with room for one line and a half between its walls: one line all along, and no crumbs of infill.
+    ring = lambda a, way: [(120 + x, 120 + y) for x, y in ((-a, -a), (a, -a), (a, a), (-a, a))][::way]
+    thick = 0.84 + 0.81 + 0.6
+    p = Print(sliced(stl(prism(ring(12, 1), 4) + prism(ring(12 - thick, -1), 4)), elefant_foot_compensation="0")[1])
+    for k in range(6, 14):
+        lines = [l for l in p.lines if l[0] == k]
+        assert {l[1] for l in lines} == {"Outer wall", "Inner wall", "Gap infill"}, k
+        used = sum(l[4] for l in lines) * math.pi * 0.875 ** 2 / 0.98 / 0.2
+        assert 0.93 < used / (24 ** 2 - (24 - 2 * thick) ** 2) < 1.03, (k, used)
+
+
+def test_slice_is_solid_behind_slopes():
+    # A pyramid without its top: behind its walls it is solid where the wall of a layer nearby is.
+    low, high = [[(120 + x * a, 120 + y * a, z) for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1))] for a, z in ((15, 0), (9, 6))]
+    v = low + high
+    shape = stl([tuple(v[i] for i in f) for f in FACES])
+    solid = lambda **c: sum(l[4] for l in Print(sliced(shape, **c)[1]).lines if l[0] == 12 and l[1] in ("Gap infill", "Internal solid infill"))
+    assert solid() > 3 and solid(ensure_vertical_shell_thickness="none") < solid() / 2, (solid(), solid(ensure_vertical_shell_thickness="none"))
+
+
+def test_slice_says_more():
+    with tempfile.TemporaryDirectory() as d:
+        model, out, conf = Path(d, "m.stl"), Path(d, "o.gcode"), Path(d, "s.txt")
+        model.write_bytes(stl(box(100, 100, -1.5, 120, 120, 10)))
+        code = {"machine_start_gcode": "G28\\n; bed {print_bed_max[0]} {print_bed_max[1]} {max_print_height} {first_layer_height}"}
+        conf.write_text("".join(f"; {k} = {v}\n" for k, v in {**PRINTER, **code}.items() if v is not None), encoding="utf-8")
+        r = subprocess.run([ENGINE, "slice", str(model), str(out), "--settings", str(conf), "--progress"], capture_output=True, text=True, timeout=60)
+        steps = [int(l.split()[1]) for l in r.stderr.splitlines()]
+        assert r.returncode == 0 and steps == sorted(steps) and steps[-1] == 100 and len(steps) > 3, r
+        assert json.loads(r.stdout)["moved_z_mm"] == 1.5 and "moved_z_mm" not in sliced(stl(box(100, 100, 0, 120, 120, 2)))[0].stdout
+        assert "; bed 256 256 " in out.read_text(), re.findall("; bed.*", out.read_text())
+    # The printer looks for spaghetti only while it prints.
+    text = sliced(stl(box(100, 100, 0, 120, 120, 2)), printer_model="Bambu Lab A1")[1]
+    assert text.count("M981") == 2 and text.index("M981 S1") < text.index("CHANGE_LAYER") < text.rindex("; FEATURE: Internal") < text.index("M981 S0")
+    assert "M981" not in sliced(stl(box(100, 100, 0, 120, 120, 2)), printer_model="Generic")[1]
 
 
 def test_slice_draws_arcs():
