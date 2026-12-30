@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The way of the nozzle through one layer. A layer begins and ends with the
 // filament pulled back, and gives its heights as absolute numbers, so each
-// one can be planned without the others: only the length of the way to its
-// first line is not known until the layer below is done.
+// one can be planned without the others: only the way to its first line is
+// not known until the layer below is done, so there is room left for it.
 namespace slicenv
 
 @derive(Copy, Eq)
@@ -16,8 +16,11 @@ priv enum Kind {
     Left, Right
     // Up or down, filament alone, and along a line while pulling it back.
     Lift, Feed, Wipe
-    // M204, and the fan for a bridge or back to normal.
-    Push, Blow
+    // Up along a line, and in a circle to the right round `to`, which is
+    // from where it starts. `a` is the height and `b` how much it goes up.
+    Rise, Turn
+    // M204, M205, and the fan for a bridge or back to normal.
+    Push, Shake, Blow
 }
 
 @derive(Copy)
@@ -27,7 +30,7 @@ priv struct Act {
     // Filament in hundredths of a micrometre.
     e: i64 = 0
     length: f64 = 0.0
-    // Also the acceleration of `Push`.
+    // Also the acceleration of `Push` and the jerk of `Shake`.
     speed: f64 = 0.0
     // A part of the text, the height of `Lift`, or 1 to blow on a bridge.
     a: u64 = 0
@@ -45,6 +48,10 @@ priv struct Pen {
     back: bool = false
     layer: u64
     push: f64 = 0.0
+    jerk: f64 = 0.0
+    // Where walls of this layer hang over by half or more, in squares of a
+    // millimetre.
+    curled: Map<u64, bool> = Map.new<u64, bool>()
     // The way to wipe from where the nozzle is.
     way: Vec<XY> = []
     // The speed of the last line.
@@ -54,10 +61,16 @@ priv struct Pen {
     points: Vec<XY> = []
     // The speed of each piece between them, if they are not all the same.
     gaits: Vec<Gait> = []
-    // The first way of the layer, if it comes straight from the last one.
+    // Whether it comes straight from the last layer, the room for the way
+    // from there, and where that way ends.
+    arrives: bool = false
     entry: u64 = NONE
+    gate: XY = XY { x: 0, y: 0 }
     begun: bool = false
 }
+
+// The most steps on the way to the next layer, if the filament is back.
+priv const ROOM: u64 = 8
 
 priv fn note(mut n: Pen, from: u64) { n.steps.push(Act { kind: .Note, a: from, b: n.text.len() }) }
 
@@ -72,6 +85,22 @@ priv fn accelerate(mut n: Pen, push: f64) {
         n.push = push
         n.steps.push(Act { kind: .Push, speed: push })
     }
+}
+
+// How fast the nozzle may go through corners, if the printer is told that.
+priv fn shake(mut n: Pen, jerk: f64) {
+    if jerk > 0.0 && jerk != n.jerk {
+        n.jerk = jerk
+        n.steps.push(Act { kind: .Shake, speed: jerk })
+    }
+}
+
+priv fn travel_jerk(p: Printer, k: u64) -> f64 {
+    if p.jerk is .Some(j) { if k == 0 { j.first_travel } else { j.travel } } else { 0.0 }
+}
+
+priv fn line_jerk(p: Printer, f: u64, k: u64) -> f64 {
+    if p.jerk is .Some(j) { if k == 0 { j.first } else { j.paces[f] } } else { 0.0 }
 }
 
 // Pulls the filament back, over the end of the last line if it is to be wiped.
@@ -107,7 +136,8 @@ priv fn pull(mut n: Pen, p: Printer) {
     let fits = (total / speed * p.retract_speed * 100000.0).to_i64()
     let before = std.num.max(std.num.max(p.retract - fits, 0), (p.retract.to_f64() * p.pull_first).to_i64())
     if before > 0 { n.steps.push(Act { kind: .Feed, e: -before, length: before.to_f64() / 100000.0, speed: p.retract_speed }) }
-    let rest = p.retract - before
+    let after = ((p.retract - before).to_f64() * p.pull_last).to_i64()
+    let rest = p.retract - before - after
     say(mut n, "; WIPE_START\n")
     let done = 0.0
     let pulled: i64 = 0
@@ -119,6 +149,7 @@ priv fn pull(mut n: Pen, p: Printer) {
         n.at = points[i]
     }
     say(mut n, "; WIPE_END\n")
+    if after > 0 { n.steps.push(Act { kind: .Feed, e: -after, length: after.to_f64() / 100000.0, speed: p.retract_speed }) }
 }
 
 // The first word of each command, without comments.
@@ -152,7 +183,9 @@ priv fn insert_own(mut n: Pen, text: str) {
     n.steps.push(Act { kind: .Own, a: from, b: n.text.len() })
     say(mut n, "G90\nM83\n")
     n.push = 0.0
+    n.jerk = 0.0
     if may_move(text) {
+        n.arrives = false
         n.known = false
         n.z = 0
         n.way.clear()
@@ -167,26 +200,147 @@ priv fn lift(mut n: Pen, z: u64, p: Printer) {
     n.z = z
 }
 
+// The square of a millimetre with the point.
+@inline
+priv fn square_of(p: XY) -> u64 { (packed(p.x) / 1000) << 32 ^ (packed(p.y) / 1000) }
+
+// Whether the edge below may have curled up on the first `long` of the way.
+priv fn may_curl(n: Pen, to: XY, long: f64) -> bool {
+    if n.curled.is_empty() { return false }
+    let count = (long / 0.5).ceil().to_u64()
+    for i in 0..=count { if n.curled.contains(square_of(towards(n.at, to, least(i.to_f64() * 0.5, long)))) { return true } }
+    false
+}
+
+// Goes up to `z` before the way to `to`, as the printer is asked to.
+priv fn rise(mut n: Pen, z: u64, to: XY, pace: Pace, p: Printer) {
+    if !n.known || z <= n.z || n.at == to || p.hop_way == .Upright { lift(mut n, z, p); return }
+    let from = n.at
+    let b = z - n.z
+    let up = b.to_f64() / 1000.0
+    let d = apart(from, to)
+    let long = up / p.slope
+    if p.hop_way == .Spiral || (p.hop_way == .Auto && may_curl(n, to, least(long, d))) {
+        // It starts in the direction of the way, if there is room for it.
+        let r = long / (2.0 * std.f64.PI)
+        let centre = XY { x: whole((to.y - from.y).to_f64() * r / d), y: whole((from.x - to.x).to_f64() * r / d) }
+        let far = micrometres(r).to_i64() + 2
+        let x = from.x + centre.x
+        let y = from.y + centre.y
+        let fits = x - far >= p.plate[0] && y - far >= p.plate[1] && x + far <= p.plate[2] && y + far <= p.plate[3]
+        if p.exclude is .Some(e) { if x + far > e[0] && x - far < e[2] && y + far > e[1] && y - far < e[3] { fits = false } }
+        if !fits || (centre.x == 0 && centre.y == 0) { lift(mut n, z, p); return }
+        accelerate(mut n, pace.push)
+        shake(mut n, travel_jerk(p, n.layer))
+        n.steps.push(Act { kind: .Turn, to: centre, length: (long * long + up * up).sqrt(), speed: pace.speed, a: z, b })
+    } else {
+        accelerate(mut n, pace.push)
+        shake(mut n, travel_jerk(p, n.layer))
+        let end = if long < d { towards(from, to, long) } else { to }
+        let flat = apart(from, end)
+        n.steps.push(Act { kind: .Rise, to: end, length: (flat * flat + up * up).sqrt(), speed: pace.speed, a: z, b })
+        n.at = end
+    }
+    n.z = z
+}
+
+// Leaves room for the way from the last layer to `to`, and goes on as if the
+// nozzle had come there.
+priv fn leave_room(mut n: Pen, to: XY, pace: Pace, p: Printer) {
+    n.entry = n.steps.len()
+    n.gate = to
+    for _ in 0..ROOM { note(mut n, n.text.len()) }
+    n.begun = true
+    n.at = to
+    n.known = true
+    n.z = n.top
+    n.back = false
+    n.push = pace.push
+    n.jerk = travel_jerk(p, n.layer)
+    n.way.clear()
+}
+
+// Puts in the way from where the last layer ended, which is known now.
+priv fn arrive(mut n: Pen, last: Pen, p: Printer) {
+    let steps = std.mem.take(mut n.steps)
+    let way = std.mem.take(mut n.way)
+    let curled = std.mem.take(mut n.curled)
+    let at = n.at
+    let known = n.known
+    let z = n.z
+    let back = n.back
+    let push = n.push
+    let jerk = n.jerk
+    let drawn = n.drawn
+    n.at = last.at
+    n.known = last.known
+    n.z = last.z
+    n.back = last.back
+    n.push = 0.0
+    n.jerk = 0.0
+    n.drawn = last.drawn
+    n.way = last.way.clone()
+    let from: u64 = 0
+    let room: u64 = 0
+    if n.entry != NONE {
+        from = n.entry
+        room = ROOM
+        n.arrives = false
+        let gate = n.gate
+        travel(mut n, gate, false, p)
+    } else { pull(mut n, p) }
+    let ways = std.mem.take(mut n.steps)
+    // With nothing on this layer the nozzle is still there.
+    if !n.arrives {
+        n.at = at
+        n.known = known
+        n.z = z
+    }
+    n.back = back
+    n.push = push
+    n.jerk = jerk
+    n.drawn = drawn
+    n.way = move way
+    n.curled = move curled
+    if ways.len() <= room {
+        for i in 0..ways.len() { steps[from + i] = ways[i] }
+        n.steps = move steps
+        return
+    }
+    let all = Vec.with_capacity<Act>(steps.len() + ways.len())
+    for i in 0..from { all.push(steps[i]) }
+    for s in ways { all.push(s) }
+    for i in (from + room)..steps.len() { all.push(steps[i]) }
+    n.steps = move all
+}
+
 // Moves without printing. `free` tells that the way stays in the infill,
 // where drops do no harm.
 priv fn travel(mut n: Pen, to: XY, free: bool, p: Printer) {
-    let d = if n.known { apart(n.at, to) } else { std.f64.INFINITY }
-    let pulls = n.z != n.top || !(d < p.least_travel || free)
-    if d == 0.0 && !pulls && !n.back { return }
     let pace = if n.layer == 0 { p.first_travel } else { p.travel }
+    if n.arrives && !n.begun { leave_room(mut n, to, pace, p); return }
+    let d = if n.known { apart(n.at, to) } else { std.f64.INFINITY }
+    let pulls = (n.z != n.top && (p.pull_up || !n.known)) || !(d < p.least_travel || free)
+    if d == 0.0 && !pulls && !n.back { return }
     if pulls {
         pull(mut n, p)
         // Nobody knows where the start G-code leaves the nozzle. The plate is
         // empty, so it comes down only over the part. Later it must be above
         // the part before it goes back there.
-        let hop = if n.known { p.hop } else { std.num.max(p.hop, 400) }
-        if n.layer > 0 || n.known { lift(mut n, std.num.max(n.z, std.num.min(n.top + hop, p.tall)), p) }
-    }
+        let hop = if !n.known { std.num.max(p.hop, 400) } else if n.z >= p.hop_from && n.z <= p.hop_to { p.hop } else { 0u64 }
+        if n.layer > 0 || n.known { rise(mut n, std.num.max(n.z, std.num.min(n.top + hop, p.tall)), to, pace, p) }
+    // Straight up to a new layer, not through what is there.
+    } else { lift(mut n, n.top, p) }
     // For a hop to the next line another acceleration is not worth it.
-    if pulls || d > p.least_travel || n.push == 0.0 || n.push > pace.push { accelerate(mut n, pace.push) }
-    if !n.begun && n.known && n.layer > 0 { n.entry = n.steps.len() }
+    if pulls || d > p.least_travel || n.push == 0.0 || n.push > pace.push {
+        accelerate(mut n, pace.push)
+        shake(mut n, travel_jerk(p, n.layer))
+    }
     n.begun = true
-    n.steps.push(Act { kind: .Travel, to, length: if n.known { apart(n.at, to) } else { 0.0 }, speed: pace.speed })
+    // A short way may end where the nozzle got up.
+    if d == 0.0 || !n.known || n.at != to {
+        n.steps.push(Act { kind: .Travel, to, length: if n.known { apart(n.at, to) } else { 0.0 }, speed: pace.speed })
+    }
     n.at = to
     n.known = true
     n.way.clear()
@@ -218,13 +372,14 @@ priv fn packed(v: i64) -> u64 { (v + SHIFT).to_u64() }
 priv fn unpacked(v: u64) -> i64 { v.to_i64() - SHIFT }
 
 // Prints a line through `n.points`, where the nozzle already is.
-priv fn draw(mut n: Pen, pace: Pace, p: Printer) {
+priv fn draw(mut n: Pen, f: u64, pace: Pace, p: Printer) {
     let h = height_of(p.shell, n.layer)
     let whole_line = if pace.round { std.f64.PI * (pace.width * pace.width).to_f64() / 4000000.0 } else { spacing(pace.width, h) * h.to_f64() / 1000.0 }
     let cross = whole_line * p.flow * pace.flow
     // No faster than the plastic melts.
     let limit = p.melt / cross
     accelerate(mut n, pace.push)
+    shake(mut n, line_jerk(p, f, n.layer))
     // The filament of the whole line so far is rounded, so what one move
     // loses goes to the next one.
     let scale = cross / p.filament * 100000.0
@@ -338,11 +493,28 @@ priv fn aside(q: [XY], corner: u64, at: XY, starts: [Start]) -> u64 {
     best
 }
 
+priv fn length_of(q: [XY]) -> f64 {
+    let sum = 0.0
+    for i in 1..q.len() { sum += apart(q[i - 1], q[i]) }
+    sum
+}
+
+// The speed of a line, where `usual` is that of longer ones.
+priv fn line_speed(p: Printer, f: u64, usual: f64, q: [XY], closed: bool) -> f64 {
+    let wall = f == OUTER || f == INNER
+    let prop = f == PROP || f == PROP_SKIN
+    let least_long = if wall { p.small.0 } else if prop { p.small_support.0 } else { 0.0 }
+    if least_long == 0.0 || length_of(q) + (if closed { apart(q[q.len() - 1], q[0]) } else { 0.0 }) > least_long { return usual }
+    least(usual, if wall { p.small.1 } else { most(usual * p.small_support.1, 1.0) })
+}
+
 // Prints the lines of a feature, each time the nearest one.
 priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, starts: [Start], mut below: Outline, p: Printer) {
     let count = paths.ends.len()
     if count == 0 { return }
     let pace = paces_of(p, n.layer)[f]
+    let usual = pace.speed
+    let backwards = wall_goes_back(p, f)
     start_feature(mut n, f, pace)
     let blows = (f == BRIDGE || f == OVER) && p.fan_bridge.is_some()
     if blows { n.steps.push(Act { kind: .Blow, a: 1 }) }
@@ -396,7 +568,7 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, starts: [Start]
             if placed { corner = starts[i].corner }
             n.points.push(first)
             for j in 1..=q.len() {
-                let r = q[(corner + j) % q.len()]
+                let r = q[(if backwards { corner + q.len() + 1 - j } else { corner + j }) % q.len()]
                 if r != n.points[n.points.len() - 1] { n.points.push(r) }
             }
             if n.points[n.points.len() - 1] != first { n.points.push(first) }
@@ -416,12 +588,13 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, starts: [Start]
         let free = lazy && begun && !n.back && n.known && way_is_clear(n.at, n.points[0], d)
         travel(mut n, n.points[0], free, p)
         begun = true
+        pace.speed = line_speed(p, f, usual, n.points, closed)
         if wall && below.there {
             let width = pace.width.to_f64() / 1000.0
             let off = if f == OUTER && d.thin[i] { 0.0 } else { 0.5 * width }
-            cut_wall(mut n.points, mut n.gaits, mut below, pace.speed, width, off, p)
+            cut_wall(mut n.points, mut n.gaits, mut n.curled, mut below, pace.speed, width, off, p)
         }
-        draw(mut n, pace, p)
+        draw(mut n, f, pace, p)
         n.gaits.clear()
         n.way.clear()
         let m = n.points.len()
@@ -430,18 +603,28 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, starts: [Start]
     if blows { n.steps.push(Act { kind: .Blow, a: 0 }) }
 }
 
+@inline
+priv fn wall_goes_back(p: Printer, f: u64) -> bool { p.clockwise && (f == OUTER || f == INNER) }
+
 // Prints lines whose width changes on the way.
 priv fn draw_strips(mut n: Pen, s: Strips, p: Printer) {
     let paths = s.lines
     let count = paths.ends.len()
-    if count == 0 { return }
+    let done = Vec.filled(count, false)
+    let left = count
+    if p.least_gap > 0.0 {
+        for i in 0..count {
+            done[i] = length_of(paths.points.view_of()[path_start(paths, i)..paths.ends[i]]) < p.least_gap
+            if done[i] { left -= 1 }
+        }
+    }
+    if left == 0 { return }
     say(mut n, "; FEATURE: Gap infill\n")
     let pace = paces_of(p, n.layer)[GAP]
     pace.width = 0
-    let done = Vec.filled(count, false)
     let line: Vec<XY> = []
     let first: u64 = 0
-    for _ in 0..count {
+    for _ in 0..left {
         while done[first] { first += 1 }
         let best = first
         let back = false
@@ -478,7 +661,7 @@ priv fn draw_strips(mut n: Pen, s: Strips, p: Printer) {
             n.points.clear()
             n.points.push(line[j - 1])
             n.points.push(line[j])
-            draw(mut n, pace, p)
+            draw(mut n, GAP, pace, p)
         }
         n.way.clear()
         for j in 0..m { n.way.push(line[m - 1 - j]) }
@@ -534,8 +717,9 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
     if k > 0 {
         n.back = p.retract > 0
         n.z = top - p.shell.step
-        // Of the way there only the length is wrong, and that is put right
-        // later. So begin as if the last layer had ended at the seam.
+        n.arrives = true
+        // The way there is put in later. So begin as if the last layer had
+        // ended at the seam.
         if !starts.is_empty() {
             n.at = starts[0].at
             n.known = true
@@ -545,9 +729,11 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
         }
     }
     if p.side_fan is .Some(fan) {
-        // Once, and before the layer change G-code: some printers set this
-        // fan there by themselves.
-        if k == fan.1 && fan.0 > 0.0 { say(mut n, "M106 P2 S${(fan.0 * 2.55).to_u64()}\n") }
+        // Only when it changes, and before the layer change G-code: some
+        // printers set this fan there by themselves.
+        let v = (ramp(k, fan.0, fan.1, p.side_full) * 2.55).to_u64()
+        let last = if k == 0 { 0u64 } else { (ramp(k - 1, fan.0, fan.1, p.side_full) * 2.55).to_u64() }
+        if v != last { say(mut n, "M106 P2 S$v\n") }
     }
     let from = n.text.len()
     n.text.push_str("; CHANGE_LAYER\n; Z_HEIGHT: ")
@@ -590,7 +776,7 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
     insert_own(mut n, lapse)
     for f in OVER..=SPARSE { draw_group(mut n, d, f, d.groups[f], starts, mut below, p) }
     draw_strips(mut n, d.gaps, p)
-    // Before the nozzle goes up.
-    pull(mut n, p)
+    // Before the nozzle goes up, or away to the end.
+    if p.pull_up || k + 1 == job.count { pull(mut n, p) }
     n
 }

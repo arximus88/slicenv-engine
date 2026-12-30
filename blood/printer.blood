@@ -18,8 +18,8 @@ priv fn plain_values() -> Vec<(str, str)> {
         ("infill_wall_overlap", "15%"), ("infill_combination", "0"), ("fill_multiline", "1"), ("is_infill_first", "0"),
         ("top_surface_density", "100%"), ("bottom_surface_density", "100%"), ("top_surface_expansion", "0"),
         ("bridge_density", "100%"), ("internal_bridge_density", "100%"), ("enable_extra_bridge_layer", "disabled"),
-        ("set_other_flow_ratios", "0"), ("small_area_infill_flow_compensation", "0"), ("filter_out_gap_fill", "0"),
-        ("alternate_extra_wall", "0"), ("extra_perimeters_on_overhangs", "0"), ("overhang_reverse", "0"), ("small_perimeter_threshold", "0"),
+        ("small_area_infill_flow_compensation", "0"), ("gap_fill_target", "nowhere"),
+        ("alternate_extra_wall", "0"), ("extra_perimeters_on_overhangs", "0"), ("overhang_reverse", "0"), ("unsupported_wall_last", "0"),
         ("slowdown_for_curled_perimeters", "0"), ("dont_slow_down_outer_wall", "0"), ("reduce_crossing_wall", "0"),
         ("staggered_inner_seams", "0"), ("wipe_on_loops", "0"), ("wipe_before_external_loop", "0"),
         ("hole_to_polyhole", "0"), ("counterbore_hole_bridging", "none"), ("make_overhang_printable", "0"), ("elefant_foot_compensation_layers", "1"),
@@ -27,11 +27,20 @@ priv fn plain_values() -> Vec<(str, str)> {
         ("print_sequence", "by layer"), ("skirt_type", "combined"), ("post_process", ""),
         ("max_volumetric_extrusion_rate_slope", "0"), ("resonance_avoidance", "0"), ("input_shaping_emit", "0"),
         ("fan_kickstart", "0"), ("fan_speedup_time", "0"), ("initial_layer_fan_speed", "-1"), ("internal_bridge_fan_speed", "-1"),
-        ("retract_lift_enforce", "All Surfaces"), ("retract_lift_above", "0"),
+        ("retract_lift_enforce", "All Surfaces"), ("wipe_inward", "0"), ("machine_min_travel_rate", "0"), ("machine_min_extruding_rate", "0"),
         ("filament_shrink", "100%"), ("filament_shrinkage_compensation_z", "100%"), ("adaptive_pressure_advance", "0"),
         ("filament_adaptive_volumetric_speed", "0"),
         ("change_extrusion_role_gcode", ""), ("process_change_extrusion_role_gcode", ""),
         ("filament_change_extrusion_role_gcode", ""), ("file_start_gcode", ""),
+        // Here the usual value is not quite what the engine does, but near
+        // to it (docs/SETTINGS.md). Another one changes nothing.
+        ("infill_anchor", "400%"), ("infill_anchor_max", "20"), ("top_bottom_infill_wall_overlap", "15%|25%"), ("min_width_top_surface", "300%"),
+        ("ensure_vertical_shell_thickness", "ensure_all"), ("precise_outer_wall", "1"), ("detect_thin_wall", "0"), ("resolution", "0.01|0.012"),
+        ("slice_closing_radius", "0.049"), ("slicing_mode", "regular"), ("bridge_line_width", "100%"), ("dont_filter_internal_bridges", "disabled"),
+        ("relative_bridge_angle", "0"), ("infill_complete_top", "0"), ("separated_infills", "0"), ("align_infill_direction_to_model", "0"),
+        ("center_of_surface_pattern", "each_surface"), ("top_surface_fill_order", "default"), ("bottom_surface_fill_order", "default"),
+        ("elefant_foot_layers_density", "100%"), ("adaptive_layer_height", "0"), ("farthest_point_timelapse", "0"),
+        ("extra_brim_width", "0"), ("leading_brim_length", "0"), ("combine_brims", "0"), ("brim_use_efc_outline", "0"), ("skirt_start_angle", "-135"),
     ]
 }
 
@@ -39,8 +48,9 @@ priv fn plain_values() -> Vec<(str, str)> {
 priv fn plain_support_values() -> Vec<(str, str)> {
     [
         ("support_style", "default|organic"), ("support_base_pattern", "default|rectilinear"), ("support_interface_pattern", "auto|rectilinear"),
-        ("support_angle", "0"), ("support_interface_loop_pattern", "0"), ("support_ironing", "0"), ("support_flow_ratio", "1"),
-        ("support_interface_flow_ratio", "1"), ("enforce_support_layers", "0"), ("tree_support_wall_count", "0|1"),
+        ("support_angle", "0"), ("support_interface_loop_pattern", "0"), ("support_ironing", "0"), ("support_remove_small_overhang", "1"),
+        ("support_object_first_layer_gap", "0.2"), ("tree_support_angle_slow", "25"), ("tree_support_auto_brim", "1"),
+        ("tree_support_brim_width", "3"), ("tree_support_with_infill", "0"), ("enforce_support_layers", "0"), ("tree_support_wall_count", "0|1"),
         ("support_material_interface_fan_speed", "-1"), ("support_interface_bottom_layers", "0"), ("bridge_no_support", "0"),
         ("support_critical_regions_only", "0"), ("support_expansion", "0"),
     ]
@@ -62,6 +72,20 @@ priv enum Seam { Aligned, Back, Nearest, Random }
 // directions on each layer, or curves that are different on each.
 @derive(Copy, Eq)
 priv enum Infill { Lines, Grid, Gyroid }
+
+// How the nozzle goes up before a way without printing: on the spot, on the
+// way, in a circle, or on the way but in a circle where the edge below may
+// have curled up.
+@derive(Copy, Eq)
+priv enum Hop { Upright, Slope, Spiral, Auto }
+
+// How fast the nozzle may go through a corner, in mm/s.
+priv struct Jerk {
+    paces: [f64; 13]
+    first: f64
+    travel: f64
+    first_travel: f64
+}
 
 // The layers and what is in them. Heights are in micrometres.
 @derive(Copy)
@@ -92,6 +116,20 @@ priv struct Printer {
     travel: Pace
     first_travel: Pace
     lift_speed: f64
+    jerk: Option<Jerk>
+    klipper: bool
+    // Klipper: how fast it may slow down compared with how it speeds up.
+    settle: Option<f64>
+    // Loops up to this long, in millimetres, and their speed; the same for
+    // the lines of supports, compared with the usual speed.
+    small: (f64, f64)
+    small_support: (f64, f64)
+    // Whether the walls go the other way round.
+    clockwise: bool
+    // Smaller places for sparse infill are solid, in square millimetres.
+    least_sparse: f64
+    // Shorter gaps stay empty, in millimetres.
+    least_gap: f64
     // The most plastic that melts in a second, in cubic millimetres.
     melt: f64
     flow: f64
@@ -116,7 +154,15 @@ priv struct Printer {
     // Whether short of a wall the filament stays where it is between two
     // lines of sparse infill.
     lazy: bool
+    // Whether it is pulled back before the nozzle goes up to the next layer.
+    pull_up: bool
     hop: u64
+    hop_way: Hop
+    // How much it goes up in a millimetre of the way.
+    slope: f64
+    // Between these heights.
+    hop_from: u64
+    hop_to: u64
     skirt: Skirt
     brim: Brim
     support: Option<Need>
@@ -134,6 +180,8 @@ priv struct Printer {
     // before that, from 0 to 1.
     wipe_as_line: bool
     pull_first: f64
+    // How much of what is left then is pulled back after it.
+    pull_last: f64
     // Percent of the fan.
     fan_low: f64
     fan_high: f64
@@ -144,6 +192,10 @@ priv struct Printer {
     fan_always: bool
     // The second fan beside the part: percent and the first layer with it.
     side_fan: Option<(f64, u64)>
+    // The first layer where it is at that.
+    side_full: u64
+    // The least percent with which a fan starts to turn.
+    fan_least: f64
     // Percent of the fan that draws the air out, while printing and after.
     exhaust: (f64, f64)
     // Seconds for a layer: below the first the fan is at its highest, above
@@ -169,6 +221,10 @@ priv struct Printer {
     lapse: str
     plate: [i64; 4]
     exclude: Option<[i64; 4]>
+    // How far the nozzle is from where the printer thinks it is.
+    offset: XY
+    // Whether the printer looks for a print that went wrong.
+    looks: bool
     tall: u64
     // Settings that ask for something the engine does not do.
     ignored: Vec<str>
@@ -237,6 +293,44 @@ priv fn push_axes(mut out: std.bytes.Bytes, name: str, v: [f64; 4]) {
     out.push_byte('\n')
 }
 
+// How much plastic a feature gets, if it may have a ratio of its own.
+priv fn ratio_of(c: Config, name: str) -> f64 fails { Invalid } {
+    if is_on(c, "set_other_flow_ratios") { within_or(c, name, 0.01, 3.0, 1.0)? } else { 1.0 }
+}
+
+// 0 stands for `usual`, and none is more than the printer allows.
+priv fn jerk_of(c: Config, name: str, full: f64, usual: f64, limit: f64) -> f64 fails { Invalid } {
+    let v = if first_value(c, name).is_empty() { 0.0 } else { part_of(c, name, full)? }
+    if !(v >= 0.0 && v <= 1000.0) { fail Invalid { reason: "$name = $v is not a jerk" } }
+    if v == 0.0 { v = usual }
+    if limit > 0.0 { least(v, limit) } else { v }
+}
+
+priv fn read_jerk(c: Config, limits: Limits) -> Option<Jerk> fails { Invalid } {
+    let usual = within_or(c, "default_jerk", 0.0, 1000.0, 0.0)?
+    if usual == 0.0 { return .None }
+    let limit = least(limits.jerk[0], limits.jerk[1])
+    let every = jerk_of(c, "default_jerk", 0.0, usual, limit)?
+    let outer = jerk_of(c, "outer_wall_jerk", 0.0, usual, limit)?
+    let inner = jerk_of(c, "inner_wall_jerk", 0.0, usual, limit)?
+    let infill = jerk_of(c, "infill_jerk", 0.0, usual, limit)?
+    let top = jerk_of(c, "top_surface_jerk", 0.0, usual, limit)?
+    let travel = jerk_of(c, "travel_jerk", 0.0, usual, limit)?
+    let first_travel = travel
+    if !first_value(c, "initial_layer_travel_jerk").is_empty() {
+        first_travel = jerk_of(c, "initial_layer_travel_jerk", within_or(c, "travel_jerk", 0.0, 1000.0, usual)?, usual, limit)?
+    }
+    .Some(Jerk {
+        paces: [outer, inner, infill, infill, infill, infill, top, infill, every, every, every, every, every]
+        first: jerk_of(c, "initial_layer_jerk", 0.0, usual, limit)?
+        travel
+        first_travel
+    })
+}
+
+// The longest loop that is a small one, in millimetres.
+priv fn small_loop(c: Config, name: str) -> f64 fails { Invalid } { within_or(c, name, 0.0, 10000.0, 0.0)? * 2.0 * std.f64.PI }
+
 priv fn limit_commands(p: Limits) -> str {
     let out = std.bytes.Bytes.new()
     push_axes(mut out, "M201", p.push)
@@ -270,6 +364,8 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
     }
     let ignored: Vec<str> = []
     for (name, plain) in plain_values() { if asks(c, name, plain) { ignored.push(name.clone()) } }
+    // This one matters only together with the others.
+    if is_on(c, "set_other_flow_ratios") && asks(c, "overhang_flow_ratio", "1") { ignored.push("overhang_flow_ratio") }
 
     let lapse = setting_text(c, "time_lapse_gcode")
     if !lapse.trim().is_empty() && asks(c, "timelapse_type", "0") {
@@ -344,10 +440,11 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
     round.speed = if skirt_speed > 0.0 { skirt_speed } else { outer.speed }
     round.push = solid.push
     let hanging: Option<[f64; 4]> = .None
-    if is_on(c, "enable_overhang_speed") {
+    if is_on(c, "enable_overhang_speed") && !asks(c, "detect_overhang_wall", "1") {
         let all: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+        let names: [str; 4] = ["overhang_1_4_speed", "overhang_2_4_speed", "overhang_3_4_speed", "overhang_4_4_speed"]
         for i in 0..4u64 {
-            let name = "overhang_${i + 1}_4_speed"
+            let name = names[i]
             if first_value(c, name).is_empty() { continue }
             let v = part_of(c, name, outer.speed)?
             if !(v == 0.0 || (v >= 1.0 && v <= 2000.0)) { fail Invalid { reason: "$name = $v is not a speed" } }
@@ -463,13 +560,42 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
     let angle = within_or(c, "bridge_angle", 0.0, 360.0, 0.0)?
     let over_angle = within_or(c, "internal_bridge_angle", 0.0, 360.0, 0.0)?
 
+    let slow_loop = if first_value(c, "small_perimeter_speed").is_empty() { 0.0 } else { part_of(c, "small_perimeter_speed", outer.speed)? }
+    let slow_prop = if first_value(c, "small_support_perimeter_speed").is_empty() { 0.0 } else { part_of(c, "small_support_perimeter_speed", 1.0)? }
+    let below = micrometres(within_or(c, "retract_lift_below", 0.0, 100000.0, 0.0)?)
+
+    let paces: [Pace; 13] = [outer, inner, over, under, bridge, solid, top, sparse, narrow, round, round, prop, prop_skin]
+    let first_paces: [Pace; 13] =
+        [first_wall, first_wall, first_fill, first_under, first_fill, first_fill, first_top, first_fill, first_fill, first_wall, first_wall, first_wall, first_fill]
+    // A share of the plastic for each feature, and one for all of the first
+    // layer but what is round the part.
+    let shares: [f64; 13] = [
+        ratio_of(c, "outer_wall_flow_ratio")?, ratio_of(c, "inner_wall_flow_ratio")?, 1.0, 1.0, 1.0, ratio_of(c, "internal_solid_infill_flow_ratio")?, 1.0,
+        ratio_of(c, "sparse_infill_flow_ratio")?, ratio_of(c, "gap_fill_flow_ratio")?, 1.0, within_or(c, "brim_flow_ratio", 0.01, 3.0, 1.0)?,
+        ratio_of(c, "support_flow_ratio")?, ratio_of(c, "support_interface_flow_ratio")?,
+    ]
+    let first_share = ratio_of(c, "first_layer_flow_ratio")?
+    for f in 0..13u64 {
+        paces[f].flow *= shares[f]
+        first_paces[f].flow *= shares[f] * (if f == SKIRT || f == BRIM { 1.0 } else { first_share })
+    }
+
     Printer {
         shell
+        jerk: read_jerk(c, pace)?
+        klipper: flavor == "klipper"
+        settle: if flavor == "klipper" && is_on(c, "accel_to_decel_enable") { .Some(within_or(c, "accel_to_decel_factor", 1.0, 100.0, 50.0)? / 100.0) } else { .None }
+        // Without a speed it is half as fast.
+        small: (small_loop(c, "small_perimeter_threshold")?, if slow_loop > 0.0 { most(slow_loop, 1.0) } else { 0.5 * outer.speed })
+        small_support: (small_loop(c, "small_support_perimeter_threshold")?, if slow_prop > 0.0 { slow_prop } else { 0.5 })
+        clockwise: first_value(c, "wall_direction") == "cw"
+        least_sparse: within_or(c, "minimum_sparse_infill_area", 0.0, 100000.0, SMALL)?
+        least_gap: within_or(c, "filter_out_gap_fill", 0.0, 1000000.0, 0.0)?
         bridge_angle: if angle > 0.0 { .Some(angle * std.f64.PI / 180.0) } else { .None }
         over_angle: if over_angle > 0.0 { .Some(over_angle * std.f64.PI / 180.0) } else { .None }
         over_step: if over.round { nozzle + THREADS_APART } else { spacing(over.width, step) }
-        paces: [outer, inner, over, under, bridge, solid, top, sparse, narrow, round, round, prop, prop_skin]
-        first_paces: [first_wall, first_wall, first_fill, first_under, first_fill, first_fill, first_top, first_fill, first_fill, first_wall, first_wall, first_wall, first_fill]
+        paces
+        first_paces
         travel
         first_travel
         lift_speed: least(if lift_speed > 0.0 { lift_speed } else { travel.speed }, lift_limit)
@@ -492,7 +618,17 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         return_speed: if return_speed > 0.0 { return_speed } else { retract_speed }
         least_travel: within_or(c, "retraction_minimum_travel", 0.0, 100.0, 0.0)?
         lazy: is_on(c, "reduce_infill_retraction")
+        pull_up: first_value(c, "retract_when_changing_layer").is_empty() || is_on(c, "retract_when_changing_layer")
         hop: micrometres(within_or(c, "z_hop", 0.0, 5.0, 0.0)?)
+        hop_way: match first_value(c, "z_hop_types") {
+            "Slope Lift" => .Slope,
+            "Spiral Lift" => .Spiral,
+            "Auto Lift" => .Auto,
+            _ => .Upright,
+        }
+        slope: std.f64.tan(least(within_or(c, "travel_slope", 1.0, 90.0, 3.0)?, 89.0) * std.f64.PI / 180.0)
+        hop_from: micrometres(within_or(c, "retract_lift_above", 0.0, 100000.0, 0.0)?)
+        hop_to: if below > 0 { below } else { NONE }
         skirt: Skirt {
             loops: whole(within_or(c, "skirt_loops", 0.0, 100.0, 0.0)?).to_u64()
             distance: within_or(c, "skirt_distance", 0.0, 1000.0, 0.0)?
@@ -507,6 +643,7 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         wipe: if is_on(c, "wipe") { within_or(c, "wipe_distance", 0.0, 50.0, 0.0)? } else { 0.0 }
         wipe_as_line: first_value(c, "role_based_wipe_speed").is_empty() || is_on(c, "role_based_wipe_speed")
         pull_first: if first_value(c, "retract_before_wipe").is_empty() { 0.0 } else { least(most(part_of(c, "retract_before_wipe", 1.0)?, 0.0), 1.0) }
+        pull_last: if first_value(c, "retract_after_wipe").is_empty() { 0.0 } else { least(most(part_of(c, "retract_after_wipe", 1.0)?, 0.0), 1.0) }
         wipe_speed: if first_value(c, "wipe_speed").is_empty() { travel.speed }
             else { least(most(part_of(c, "wipe_speed", travel.speed)?, 1.0), travel.speed) }
         fan_low: within(c, "fan_min_speed", 0.0, 100.0)?
@@ -517,6 +654,8 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         fan_full: layers_of(c, "full_fan_speed_layer")?
         fan_always: is_on(c, "reduce_fan_stop_start_freq")
         side_fan
+        side_full: layers_of(c, "additional_fan_full_speed_layer")?
+        fan_least: within_or(c, "part_cooling_fan_min_pwm", 0.0, 100.0, 0.0)?
         exhaust
         short: within(c, "slow_down_layer_time", 0.0, 10000.0)?
         long: within(c, "fan_cooling_layer_time", 0.0, 10000.0)?
@@ -542,6 +681,9 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         lapse
         plate
         exclude: area_of(c, "bed_exclude_area")?
+        // Of several nozzles only the first one is used.
+        offset: spot_of(c, "extruder_offset")?
+        looks: first_value(c, "printer_model").starts_with("Bambu Lab")
         tall: micrometres(within(c, "printable_height", 1.0, 100000.0)?)
         ignored: move ignored
         config: move c
@@ -551,6 +693,14 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
 // A gap over or under something, in whole layers.
 priv fn gap_layers(c: Config, name: str, step: u64) -> u64 fails { Invalid } {
     most((within_or(c, name, 0.0, 10.0, 0.2)? * 1000.0 / step.to_f64() - 0.01).ceil(), 0.0).to_u64()
+}
+
+// OrcaSlicer has settings of their own for the style of trees that it takes
+// by itself, Bambu Studio has not.
+priv fn own_name(c: Config, own: str, other: str) -> str {
+    let style = first_value(c, "support_style")
+    let organic = style == "" || style == "default" || style == "organic"
+    if organic && !first_value(c, own).is_empty() { own.clone() } else { other.clone() }
 }
 
 priv fn read_need(c: Config, s: Shell, width: u64, wall: u64, first_width: u64) -> Need fails { Invalid } {
@@ -566,16 +716,20 @@ priv fn read_need(c: Config, s: Shell, width: u64, wall: u64, first_width: u64) 
     if first_value(c, "support_type").starts_with("tree") {
         let tip = least(most(within_or(c, "tree_support_tip_diameter", 0.1, 10.0, 0.8)? * 0.5, line), 0.5)
         let taper = high * std.f64.tan(within_or(c, "tree_support_branch_diameter_angle", 0.0, 15.0, 5.0)? * std.f64.PI / 180.0)
-        let apart = within_or(c, "tree_support_branch_distance", 1.0, 10.0, 5.0)? * 0.6
+        let distance = own_name(c, "tree_support_branch_distance_organic", "tree_support_branch_distance")
+        let apart = if distance == "tree_support_branch_distance" { within_or(c, distance, 1.0, 10.0, 5.0)? * 0.6 }
+            else { most(within(c, distance, 0.1, 10.0)? * 3.0, 1.0) }
+        let angle_name = own_name(c, "tree_support_branch_angle_organic", "tree_support_branch_angle")
+        let thick = own_name(c, "tree_support_branch_diameter_organic", "tree_support_branch_diameter")
         tree = .Some(Growth {
-            lean: (high * std.f64.tan(within_or(c, "tree_support_branch_angle", 5.0, 60.0, 45.0)? * std.f64.PI / 180.0)).to_f32()
+            lean: (high * std.f64.tan(within_or(c, angle_name, 5.0, 60.0, 45.0)? * std.f64.PI / 180.0)).to_f32()
             // The lines of the roof reach from one to the next.
             apart: if skin == 0 { least(apart, 1.8) } else { apart }
             tip
             swell: most(taper, 0.3 * high).to_f32()
             taper: taper.to_f32()
             head: (within_or(c, "tree_support_top_rate", 0.0, 100.0, 30.0)? / 100.0).to_f32()
-            thin: most(within_or(c, "tree_support_branch_diameter", 0.5, 7.0, 2.0)? * 0.5, tip).to_f32()
+            thin: most(within_or(c, thick, 0.5, 7.0, 2.0)? * 0.5, tip).to_f32()
             beside: beside.to_f32()
             above: above.to_u32()
             below: below.to_u32()
@@ -583,9 +737,12 @@ priv fn read_need(c: Config, s: Shell, width: u64, wall: u64, first_width: u64) 
             plate_only
         })
     }
+    // Without an angle it counts how much of a wall lies on the layer below.
+    let lies = 0.5
+    let overlap = first_value(c, "support_threshold_overlap")
+    if !overlap.is_empty() { lies = least(most(part_of(c, "support_threshold_overlap", 1.0)? / (if overlap.ends_with("%") { 1.0 } else { wall.to_f64() / 1000.0 }), 0.0), 0.95) }
     Need {
-        // Without an angle a wall may hang over by half.
-        reach: if angle > 0.0 { high / std.f64.tan(most(angle, 1.0) * std.f64.PI / 180.0) } else { 0.0005 * wall.to_f64() }
+        reach: if angle > 0.0 { high / std.f64.tan(most(angle, 1.0) * std.f64.PI / 180.0) } else { 0.001 * wall.to_f64() * (1.0 - lies) }
         beside
         above
         below
@@ -701,6 +858,9 @@ priv fn look_up(k: Known, now: Moment, name: str, index: Option<u64>) -> Option<
         // OrcaSlicer 2.5.0 did not ask for it with PLA; it only lets the
         // chamber warm up for longer.
         "hold_chamber_temp_for_flat_print" => .Some(setting_value(c, name, index) ?? Value.Bool(false)),
+        "print_bed_max" => .Some(thousandth(k.printer.plate[if second { 3u64 } else { 2u64 }])),
+        "max_print_height" => .Some(Value.Int((k.printer.tall / 1000).to_i64())),
+        "first_layer_height" => setting_value(c, "initial_layer_print_height", index),
         "wipe_tower_center_pos_valid" => .Some(Value.Bool(false)),
         _ => setting_value(c, name, index),
     }

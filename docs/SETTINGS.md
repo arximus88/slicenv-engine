@@ -9,12 +9,12 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **473** | **398** | | |
-| ✅ працює | | | 227 | 172 |
+| ✅ працює | | | 227 | 219 |
 | ◐ працює частково | | | 15 | 15 |
-| 🔔 не працює, рушій про це каже | | | 115 | 80 |
+| 🔔 не працює, рушій про це каже | | | 115 | 112 |
 | ≈ рушій робить по-своєму | | | 2 | 2 |
-| 🔇 не працює, а рушій мовчить | | | 0 | 71 |
-| ↳ належить до функції, якої немає | | | 155 | 174 |
+| 🔇 не працює, а рушій мовчить | | | 0 | 0 |
+| ↳ належить до функції, якої немає | | | 155 | 166 |
 | ⛔ рушій відмовляється різати | | | 3 | 3 |
 | — немає; у профілях Orca такого параметра теж немає | | | 44 | 44 |
 
@@ -46,8 +46,8 @@
 | `raft_first_layer_density` | ✅ | ✅ | ↳ | ↳ | пліт |
 | `raft_first_layer_expansion` | ✅ | ✅ | ↳ | ↳ | пліт |
 | `raft_layers` | ✅ | ✅ | ⛔ | ⛔ | пліт |
-| `small_support_perimeter_speed` | ✅ | — | ✅ | 🔇 |  |
-| `small_support_perimeter_threshold` | ✅ | — | ✅ | 🔇 |  |
+| `small_support_perimeter_speed` | ✅ | — | ✅ | ✅ |  |
+| `small_support_perimeter_threshold` | ✅ | — | ✅ | ✅ |  |
 | `support_air_filtration` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_angle` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `support_base_pattern` | ✅ | ✅ | ◐ | ◐ | лише прямі лінії |
@@ -56,9 +56,9 @@
 | `support_bottom_z_distance` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_critical_regions_only` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `support_expansion` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
-| `support_flow_ratio` | ✅ | — | ✅ | 🔔 | є лише `1` |
+| `support_flow_ratio` | ✅ | — | ✅ | ✅ |  |
 | `support_interface_bottom_layers` | ✅ | ✅ | ✅ | 🔔 | є лише `0` |
-| `support_interface_flow_ratio` | ✅ | — | ✅ | 🔔 | є лише `1` |
+| `support_interface_flow_ratio` | ✅ | — | ✅ | ✅ |  |
 | `support_interface_loop_pattern` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `support_interface_pattern` | ✅ | ✅ | ◐ | ◐ | лише прямі лінії |
 | `support_interface_spacing` | ✅ | ✅ | ✅ | ✅ |  |
@@ -73,31 +73,31 @@
 | `support_ironing_speed` | — | ✅ | ↳ | ↳ | прасування |
 | `support_line_width` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_material_interface_fan_speed` | ✅ | — | 🔔 | 🔔 | є лише `-1` |
-| `support_object_first_layer_gap` | ✅ | ✅ | 🔔 | 🔇 | є лише `0.2` |
+| `support_object_first_layer_gap` | ✅ | ✅ | 🔔 | 🔔 | є лише `0.2` |
 | `support_object_xy_distance` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_on_build_plate_only` | ✅ | ✅ | ✅ | ✅ |  |
-| `support_remove_small_overhang` | ✅ | ✅ | ✅ | 🔇 |  |
+| `support_remove_small_overhang` | ✅ | ✅ | ✅ | 🔔 | є лише `1` |
 | `support_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_style` | ✅ | ✅ | ◐ | ◐ | лише своє дерево |
 | `support_threshold_angle` | ✅ | ✅ | ✅ | ✅ |  |
-| `support_threshold_overlap` | ✅ | — | ✅ | 🔇 |  |
+| `support_threshold_overlap` | ✅ | — | ✅ | ✅ |  |
 | `support_top_z_distance` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_type` | ✅ | ✅ | ◐ | ◐ | немає підтримок лише за малюнком |
-| `tree_support_angle_slow` | ✅ | — | 🔔 | 🔇 | є лише `25` |
-| `tree_support_auto_brim` | ✅ | — | 🔔 | 🔇 | є лише `1` |
+| `tree_support_angle_slow` | ✅ | — | 🔔 | 🔔 | є лише `25` |
+| `tree_support_auto_brim` | ✅ | — | 🔔 | 🔔 | є лише `1` |
 | `tree_support_branch_angle` | ✅ | ✅ | ✅ | ✅ |  |
-| `tree_support_branch_angle_organic` | ✅ | — | ✅ | 🔇 |  |
+| `tree_support_branch_angle_organic` | ✅ | — | ✅ | ✅ |  |
 | `tree_support_branch_diameter` | ✅ | ✅ | ✅ | ✅ |  |
 | `tree_support_branch_diameter_angle` | ✅ | ✅ | ✅ | ✅ |  |
-| `tree_support_branch_diameter_organic` | ✅ | — | ✅ | 🔇 |  |
+| `tree_support_branch_diameter_organic` | ✅ | — | ✅ | ✅ |  |
 | `tree_support_branch_distance` | ✅ | ✅ | ✅ | ✅ |  |
-| `tree_support_branch_distance_organic` | ✅ | — | ✅ | 🔇 |  |
-| `tree_support_brim_width` | ✅ | — | 🔔 | 🔇 | є лише `3` |
+| `tree_support_branch_distance_organic` | ✅ | — | ✅ | ✅ |  |
+| `tree_support_brim_width` | ✅ | — | 🔔 | 🔔 | є лише `3` |
 | `tree_support_tip_diameter` | ✅ | ✅ | ✅ | ✅ |  |
 | `tree_support_top_rate` | ✅ | — | ✅ | ✅ |  |
 | `tree_support_wall_count` | ✅ | ✅ | 🔔 | 🔔 | є лише `0`, `1` |
-| `tree_support_with_infill` | ✅ | — | 🔔 | 🔇 | є лише `0` |
-| `unsupported_wall_last` | ✅ | — | 🔔 | 🔇 | є лише `0` |
+| `tree_support_with_infill` | ✅ | — | 🔔 | 🔔 | є лише `0` |
+| `unsupported_wall_last` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 
 ## Обдув і охолодження
 
@@ -107,7 +107,7 @@
 | `activate_air_filtration_during_print` | ✅ | — | ✅ | ✅ |  |
 | `activate_air_filtration_on_completion` | ✅ | — | ✅ | ✅ |  |
 | `additional_cooling_fan_speed` | ✅ | ✅ | ✅ | ✅ |  |
-| `additional_fan_full_speed_layer` | ✅ | ✅ | ✅ | 🔇 |  |
+| `additional_fan_full_speed_layer` | ✅ | ✅ | ✅ | ✅ |  |
 | `aux_fan_independent_control` | — | ✅ | — | — |  |
 | `aux_fan_standard_side` | — | ✅ | — | — |  |
 | `auxiliary_fan` | ✅ | ✅ | ✅ | ✅ |  |
@@ -137,7 +137,7 @@
 | `optional_fan_full_speed_layer` | — | ✅ | — | — |  |
 | `overhang_fan_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `overhang_fan_threshold` | ✅ | ✅ | ✅ | ✅ |  |
-| `part_cooling_fan_min_pwm` | ✅ | — | ✅ | 🔇 |  |
+| `part_cooling_fan_min_pwm` | ✅ | — | ✅ | ✅ |  |
 | `pre_start_fan_time` | — | ✅ | — | — |  |
 | `reduce_fan_stop_start_freq` | ✅ | ✅ | ✅ | ✅ |  |
 | `slow_down_for_layer_cooling` | ✅ | ✅ | ✅ | ✅ |  |
@@ -180,11 +180,11 @@
 | `bridge_angle` | ✅ | ✅ | ◐ | ◐ | лише для зовнішніх мостів |
 | `bridge_density` | ✅ | — | 🔔 | 🔔 | є лише `100%` |
 | `bridge_flow` | ✅ | ✅ | ✅ | ✅ |  |
-| `bridge_line_width` | ✅ | — | 🔔 | 🔇 | є лише `100%` |
+| `bridge_line_width` | ✅ | — | 🔔 | 🔔 | є лише `100%` |
 | `bridge_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `counterbore_hole_bridging` | ✅ | ✅ | 🔔 | 🔔 | є лише `none` |
-| `detect_overhang_wall` | ✅ | ✅ | ✅ | 🔇 |  |
-| `dont_filter_internal_bridges` | ✅ | — | 🔔 | 🔇 | є лише `disabled` |
+| `detect_overhang_wall` | ✅ | ✅ | ✅ | ✅ |  |
+| `dont_filter_internal_bridges` | ✅ | — | 🔔 | 🔔 | є лише `disabled` |
 | `enable_extra_bridge_layer` | ✅ | — | 🔔 | 🔔 | є лише `disabled` |
 | `enable_overhang_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `extra_perimeters_on_overhangs` | ✅ | — | 🔔 | 🔔 | є лише `0` |
@@ -197,18 +197,18 @@
 | `make_overhang_printable` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `make_overhang_printable_angle` | ✅ | — | ↳ | ↳ | звиси без підтримок |
 | `make_overhang_printable_hole_size` | ✅ | — | ↳ | ↳ | звиси без підтримок |
-| `overhang_1_4_speed` | ✅ | ✅ | ✅ | 🔇 |  |
-| `overhang_2_4_speed` | ✅ | ✅ | ✅ | 🔇 |  |
-| `overhang_3_4_speed` | ✅ | ✅ | ✅ | 🔇 |  |
-| `overhang_4_4_speed` | ✅ | ✅ | ✅ | 🔇 |  |
-| `overhang_flow_ratio` | ✅ | — | ✅ | ↳ | окремі подачі (set_other_flow_ratios) |
+| `overhang_1_4_speed` | ✅ | ✅ | ✅ | ✅ |  |
+| `overhang_2_4_speed` | ✅ | ✅ | ✅ | ✅ |  |
+| `overhang_3_4_speed` | ✅ | ✅ | ✅ | ✅ |  |
+| `overhang_4_4_speed` | ✅ | ✅ | ✅ | ✅ |  |
+| `overhang_flow_ratio` | ✅ | — | ✅ | ✅ |  |
 | `overhang_reverse` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `overhang_reverse_internal_only` | ✅ | — | ↳ | ↳ | зворотні звиси |
 | `overhang_reverse_threshold` | ✅ | — | ↳ | ↳ | зворотні звиси |
 | `overhang_threshold_participating_cooling` | — | ✅ | — | — |  |
 | `overhang_totally_speed` | — | ✅ | — | — |  |
 | `override_process_overhang_speed` | — | ✅ | — | — |  |
-| `relative_bridge_angle` | ✅ | — | 🔔 | 🔇 | є лише `0` |
+| `relative_bridge_angle` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `scarf_overhang_threshold` | ✅ | — | ↳ | ↳ | косий шов |
 | `seam_placement_away_from_overhangs` | — | ✅ | — | — |  |
 | `thick_bridges` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
@@ -241,7 +241,7 @@
 | `seam_slope_type` | ✅ | ✅ | 🔔 | 🔔 | є лише `none` |
 | `staggered_inner_seams` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `wipe_before_external_loop` | ✅ | — | 🔔 | 🔔 | є лише `0` |
-| `wipe_inward` | ✅ | — | 🔔 | 🔇 | є лише `0` |
+| `wipe_inward` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `wipe_inward_distance` | ✅ | — | ↳ | ↳ | витирання всередину |
 | `wipe_on_loops` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 
@@ -251,25 +251,25 @@
 |---|:-:|:-:|:-:|:-:|---|
 | `deretraction_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `initial_layer_travel_acceleration` | ✅ | ✅ | ✅ | ✅ |  |
-| `initial_layer_travel_jerk` | ✅ | — | ✅ | 🔇 |  |
+| `initial_layer_travel_jerk` | ✅ | — | ✅ | ✅ |  |
 | `initial_layer_travel_speed` | ✅ | — | ✅ | ✅ |  |
 | `long_retractions_when_cut` | ✅ | ✅ | ✅ | ✅ |  |
 | `long_retractions_when_ec` | ✅ | ✅ | ✅ | ✅ |  |
 | `machine_max_acceleration_retracting` | ✅ | ✅ | ✅ | ✅ |  |
 | `machine_max_acceleration_travel` | ✅ | ✅ | ✅ | ✅ |  |
-| `machine_min_travel_rate` | ✅ | ✅ | 🔔 | 🔇 | є лише `0` |
+| `machine_min_travel_rate` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `max_travel_detour_distance` | ✅ | ✅ | ↳ | ↳ | обхід стінок |
 | `monotonic_travel_into_wall` | — | ✅ | — | — |  |
 | `reduce_crossing_wall` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `reduce_infill_retraction` | ✅ | — | ✅ | ✅ |  |
 | `reduce_infill_retraction_mode` | — | ✅ | — | — |  |
-| `retract_after_wipe` | ✅ | — | ✅ | 🔇 |  |
+| `retract_after_wipe` | ✅ | — | ✅ | ✅ |  |
 | `retract_before_wipe` | ✅ | ✅ | ✅ | ✅ |  |
-| `retract_lift_above` | ✅ | ✅ | ✅ | 🔔 | є лише `0` |
-| `retract_lift_below` | ✅ | ✅ | ✅ | 🔇 |  |
+| `retract_lift_above` | ✅ | ✅ | ✅ | ✅ |  |
+| `retract_lift_below` | ✅ | ✅ | ✅ | ✅ |  |
 | `retract_lift_enforce` | ✅ | — | 🔔 | 🔔 | є лише `All Surfaces` |
 | `retract_restart_extra` | ✅ | ✅ | ✅ | ✅ |  |
-| `retract_when_changing_layer` | ✅ | ✅ | ✅ | 🔇 |  |
+| `retract_when_changing_layer` | ✅ | ✅ | ✅ | ✅ |  |
 | `retraction_distances_when_cut` | ✅ | ✅ | ✅ | ✅ |  |
 | `retraction_distances_when_ec` | ✅ | ✅ | ✅ | ✅ |  |
 | `retraction_length` | ✅ | ✅ | ✅ | ✅ |  |
@@ -277,9 +277,9 @@
 | `retraction_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `role_based_wipe_speed` | ✅ | ✅ | ✅ | ✅ | у Bambu `role_base_wipe_speed` |
 | `travel_acceleration` | ✅ | ✅ | ✅ | ✅ |  |
-| `travel_jerk` | ✅ | ✅ | ✅ | 🔇 |  |
+| `travel_jerk` | ✅ | ✅ | ✅ | ✅ |  |
 | `travel_short_distance_acceleration` | — | ✅ | — | — |  |
-| `travel_slope` | ✅ | — | ✅ | 🔇 |  |
+| `travel_slope` | ✅ | — | ✅ | ✅ |  |
 | `travel_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `travel_speed_z` | ✅ | ✅ | ✅ | ✅ |  |
 | `use_firmware_retraction` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
@@ -287,21 +287,21 @@
 | `wipe_distance` | ✅ | ✅ | ✅ | ✅ |  |
 | `wipe_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `z_hop` | ✅ | ✅ | ✅ | ✅ |  |
-| `z_hop_types` | ✅ | ✅ | ✅ | 🔇 |  |
+| `z_hop_types` | ✅ | ✅ | ✅ | ✅ |  |
 
 ## Прискорення й ривки
 
 | Параметр | Orca | Bambu | Rattle | Blood | Примітка |
 |---|:-:|:-:|:-:|:-:|---|
-| `accel_to_decel_enable` | ✅ | ✅ | ✅ | 🔇 |  |
-| `accel_to_decel_factor` | ✅ | ✅ | ✅ | 🔇 |  |
+| `accel_to_decel_enable` | ✅ | ✅ | ✅ | ✅ |  |
+| `accel_to_decel_factor` | ✅ | ✅ | ✅ | ✅ |  |
 | `default_acceleration` | ✅ | ✅ | ✅ | ✅ |  |
-| `default_jerk` | ✅ | ✅ | ✅ | 🔇 |  |
-| `infill_jerk` | ✅ | ✅ | ✅ | 🔇 |  |
+| `default_jerk` | ✅ | ✅ | ✅ | ✅ |  |
+| `infill_jerk` | ✅ | ✅ | ✅ | ✅ |  |
 | `initial_layer_acceleration` | ✅ | ✅ | ✅ | ✅ |  |
-| `initial_layer_jerk` | ✅ | ✅ | ✅ | 🔇 |  |
+| `initial_layer_jerk` | ✅ | ✅ | ✅ | ✅ |  |
 | `inner_wall_acceleration` | ✅ | ✅ | ✅ | ✅ |  |
-| `inner_wall_jerk` | ✅ | ✅ | ✅ | 🔇 |  |
+| `inner_wall_jerk` | ✅ | ✅ | ✅ | ✅ |  |
 | `internal_solid_infill_acceleration` | ✅ | — | ✅ | ✅ |  |
 | `machine_max_acceleration_e` | ✅ | ✅ | ✅ | ✅ |  |
 | `machine_max_acceleration_extruding` | ✅ | ✅ | ✅ | ✅ |  |
@@ -313,10 +313,10 @@
 | `machine_max_jerk_y` | ✅ | ✅ | ✅ | ✅ |  |
 | `machine_max_jerk_z` | ✅ | ✅ | ✅ | ✅ |  |
 | `outer_wall_acceleration` | ✅ | ✅ | ✅ | ✅ |  |
-| `outer_wall_jerk` | ✅ | ✅ | ✅ | 🔇 |  |
+| `outer_wall_jerk` | ✅ | ✅ | ✅ | ✅ |  |
 | `sparse_infill_acceleration` | ✅ | ✅ | ✅ | ✅ |  |
 | `top_surface_acceleration` | ✅ | ✅ | ✅ | ✅ |  |
-| `top_surface_jerk` | ✅ | ✅ | ✅ | 🔇 |  |
+| `top_surface_jerk` | ✅ | ✅ | ✅ | ✅ |  |
 
 ## Швидкості
 
@@ -343,7 +343,7 @@
 | `skirt_speed` | ✅ | — | ✅ | ✅ |  |
 | `slowdown_end_speed` | — | ✅ | ↳ | ↳ | сповільнення за висотою |
 | `slowdown_start_speed` | — | ✅ | ↳ | ↳ | сповільнення за висотою |
-| `small_perimeter_speed` | ✅ | ✅ | ✅ | ↳ | малі стінки |
+| `small_perimeter_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `smooth_speed_discontinuity_area` | — | ✅ | — | — |  |
 | `sparse_infill_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `top_surface_speed` | ✅ | ✅ | ✅ | ✅ |  |
@@ -357,7 +357,7 @@
 | `adaptive_pressure_advance` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `adaptive_pressure_advance_model` | ✅ | — | ↳ | ↳ | адаптивний pressure advance |
 | `bottom_solid_infill_flow_ratio` | ✅ | ✅ | ✅ | ✅ | у Bambu `initial_layer_flow_ratio` |
-| `brim_flow_ratio` | ✅ | — | ✅ | 🔇 |  |
+| `brim_flow_ratio` | ✅ | — | ✅ | ✅ |  |
 | `enable_pressure_advance` | ✅ | ✅ | ✅ | ✅ |  |
 | `filament_density` | ✅ | ✅ | ✅ | ✅ |  |
 | `filament_diameter` | ✅ | ✅ | ✅ | ✅ |  |
@@ -365,22 +365,22 @@
 | `filament_ironing_flow` | ✅ | — | ↳ | ↳ | прасування |
 | `filament_shrink` | ✅ | ✅ | 🔔 | 🔔 | є лише `100%` |
 | `filament_shrinkage_compensation_z` | ✅ | — | 🔔 | 🔔 | є лише `100%` |
-| `first_layer_flow_ratio` | ✅ | — | ✅ | ↳ | окремі подачі (set_other_flow_ratios) |
-| `gap_fill_flow_ratio` | ✅ | — | ✅ | ↳ | окремі подачі (set_other_flow_ratios) |
-| `inner_wall_flow_ratio` | ✅ | — | ✅ | ↳ | окремі подачі (set_other_flow_ratios) |
-| `internal_solid_infill_flow_ratio` | ✅ | — | ✅ | ↳ | окремі подачі (set_other_flow_ratios) |
+| `first_layer_flow_ratio` | ✅ | — | ✅ | ✅ |  |
+| `gap_fill_flow_ratio` | ✅ | — | ✅ | ✅ |  |
+| `inner_wall_flow_ratio` | ✅ | — | ✅ | ✅ |  |
+| `internal_solid_infill_flow_ratio` | ✅ | — | ✅ | ✅ |  |
 | `ironing_flow` | ✅ | ✅ | ↳ | ↳ | прасування |
 | `max_volumetric_extrusion_rate_slope` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `max_volumetric_extrusion_rate_slope_negative` | — | ✅ | ↳ | ↳ | згладжування подачі |
 | `max_volumetric_extrusion_rate_slope_positive` | — | ✅ | ↳ | ↳ | згладжування подачі |
 | `max_volumetric_extrusion_rate_slope_segment_length` | ✅ | — | ↳ | ↳ | згладжування подачі |
-| `outer_wall_flow_ratio` | ✅ | — | ✅ | ↳ | окремі подачі (set_other_flow_ratios) |
+| `outer_wall_flow_ratio` | ✅ | — | ✅ | ✅ |  |
 | `pressure_advance` | ✅ | ✅ | ✅ | ✅ |  |
 | `print_flow_ratio` | ✅ | ✅ | ✅ | ✅ |  |
-| `set_other_flow_ratios` | ✅ | — | ✅ | 🔔 | є лише `0` |
+| `set_other_flow_ratios` | ✅ | — | ✅ | ✅ |  |
 | `small_area_infill_flow_compensation` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `small_area_infill_flow_compensation_model` | ✅ | — | ↳ | ↳ | подача на малих ділянках |
-| `sparse_infill_flow_ratio` | ✅ | — | ✅ | ↳ | окремі подачі (set_other_flow_ratios) |
+| `sparse_infill_flow_ratio` | ✅ | — | ✅ | ✅ |  |
 | `spiral_finishing_flow_ratio` | ✅ | — | ↳ | ↳ | ваза |
 | `spiral_starting_flow_ratio` | ✅ | — | ↳ | ↳ | ваза |
 | `top_solid_infill_flow_ratio` | ✅ | ✅ | ✅ | ✅ |  |
@@ -392,30 +392,30 @@
 | `adaptive_infill_gradient` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
 | `adaptive_infill_interior_density` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
 | `adaptive_infill_mode` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
-| `align_infill_direction_to_model` | ✅ | — | 🔔 | 🔇 | є лише `0` |
+| `align_infill_direction_to_model` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `bottom_layer_direction` | ✅ | — | 🔔 | 🔔 | є лише `-1` |
 | `bottom_shell_layers` | ✅ | ✅ | ✅ | ✅ |  |
 | `bottom_shell_thickness` | ✅ | ✅ | ✅ | ✅ |  |
 | `bottom_surface_density` | ✅ | ✅ | 🔔 | 🔔 | є лише `100%` |
-| `bottom_surface_fill_order` | ✅ | — | 🔔 | 🔇 | є лише `default` |
+| `bottom_surface_fill_order` | ✅ | — | 🔔 | 🔔 | є лише `default` |
 | `bottom_surface_pattern` | ✅ | ✅ | ◐ | ◐ | monotonic і monotonicline |
-| `center_of_surface_pattern` | ✅ | — | 🔔 | 🔇 | є лише `each_surface` |
+| `center_of_surface_pattern` | ✅ | — | 🔔 | 🔔 | є лише `each_surface` |
 | `conformal_infill` | — | ✅ | ↳ | ↳ | інші візерунки заповнення |
 | `detect_floating_vertical_shell` | — | ✅ | — | — |  |
 | `detect_narrow_internal_solid_infill` | ✅ | ✅ | ≈ | ≈ | вузькі місця завжди прямими лініями |
-| `elefant_foot_layers_density` | ✅ | — | 🔔 | 🔇 | є лише `100%` |
+| `elefant_foot_layers_density` | ✅ | — | 🔔 | 🔔 | є лише `100%` |
 | `embedding_wall_into_infill` | — | ✅ | — | — |  |
-| `ensure_vertical_shell_thickness` | ✅ | ✅ | 🔔 | 🔇 | є лише `ensure_all`, `none`, `ensure_critical_only` |
+| `ensure_vertical_shell_thickness` | ✅ | ✅ | 🔔 | 🔔 | є лише `ensure_all`, `none`, `ensure_critical_only` |
 | `extra_solid_infills` | ✅ | — | 🔔 | 🔔 | є лише порожнє |
 | `fill_multiline` | ✅ | ✅ | 🔔 | 🔔 | є лише `1` |
-| `filter_out_gap_fill` | ✅ | ✅ | ✅ | 🔔 | є лише `0` |
-| `gap_fill_target` | ✅ | — | 🔔 | 🔇 | є лише `nowhere` |
+| `filter_out_gap_fill` | ✅ | ✅ | ✅ | ✅ |  |
+| `gap_fill_target` | ✅ | — | 🔔 | 🔔 | є лише `nowhere` |
 | `gyroid_optimized` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
-| `infill_anchor` | ✅ | ✅ | 🔔 | 🔇 | є лише `400%`; у Bambu `sparse_infill_anchor` |
-| `infill_anchor_max` | ✅ | ✅ | 🔔 | 🔇 | є лише `20`; у Bambu `sparse_infill_anchor_max` |
+| `infill_anchor` | ✅ | ✅ | 🔔 | 🔔 | є лише `400%`; у Bambu `sparse_infill_anchor` |
+| `infill_anchor_max` | ✅ | ✅ | 🔔 | 🔔 | є лише `20`; у Bambu `sparse_infill_anchor_max` |
 | `infill_combination` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `infill_combination_max_layer_height` | ✅ | — | ↳ | ↳ | спільне заповнення шарів |
-| `infill_complete_top` | ✅ | — | 🔔 | 🔇 | є лише `0` |
+| `infill_complete_top` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `infill_direction` | ✅ | ✅ | 🔔 | 🔔 | є лише `45` |
 | `infill_instead_top_bottom_surfaces` | — | ✅ | — | — |  |
 | `infill_lock_depth` | ✅ | ✅ | ↳ | ↳ | інші візерунки заповнення |
@@ -434,10 +434,10 @@
 | `lightning_straightening_angle` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
 | `locked_skeleton_infill_pattern` | — | ✅ | ↳ | ↳ | інші візерунки заповнення |
 | `locked_skin_infill_pattern` | — | ✅ | ↳ | ↳ | інші візерунки заповнення |
-| `min_width_top_surface` | ✅ | — | 🔔 | 🔇 | є лише `300%` |
-| `minimum_sparse_infill_area` | ✅ | ✅ | ✅ | 🔇 |  |
+| `min_width_top_surface` | ✅ | — | 🔔 | 🔔 | є лише `300%` |
+| `minimum_sparse_infill_area` | ✅ | ✅ | ✅ | ✅ |  |
 | `modifier_ignore_infill` | — | ✅ | — | — |  |
-| `separated_infills` | ✅ | — | 🔔 | 🔇 | є лише `0` |
+| `separated_infills` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `skeleton_infill_density` | ✅ | ✅ | ↳ | ↳ | інші візерунки заповнення |
 | `skeleton_infill_line_width` | ✅ | ✅ | ↳ | ↳ | інші візерунки заповнення |
 | `skin_infill_density` | ✅ | ✅ | ↳ | ↳ | інші візерунки заповнення |
@@ -452,7 +452,7 @@
 | `sparse_infill_smooth_factor` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
 | `sub_top_surface_pattern` | — | ✅ | ↳ | ↳ | інші візерунки заповнення |
 | `symmetric_infill_y_axis` | ✅ | ✅ | ↳ | ↳ | інші візерунки заповнення |
-| `top_bottom_infill_wall_overlap` | ✅ | — | 🔔 | 🔇 | є лише `15%`, `25%` |
+| `top_bottom_infill_wall_overlap` | ✅ | — | 🔔 | 🔔 | є лише `15%`, `25%` |
 | `top_layer_direction` | ✅ | — | 🔔 | 🔔 | є лише `-1` |
 | `top_shell_layers` | ✅ | ✅ | ✅ | ✅ |  |
 | `top_shell_thickness` | ✅ | ✅ | ✅ | ✅ |  |
@@ -460,7 +460,7 @@
 | `top_surface_expansion` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `top_surface_expansion_direction` | ✅ | — | ↳ | ↳ | розширення верху |
 | `top_surface_expansion_margin` | ✅ | — | ↳ | ↳ | розширення верху |
-| `top_surface_fill_order` | ✅ | — | 🔔 | 🔇 | є лише `default` |
+| `top_surface_fill_order` | ✅ | — | 🔔 | 🔔 | є лише `default` |
 | `top_surface_line_width` | ✅ | ✅ | ✅ | ✅ |  |
 | `top_surface_pattern` | ✅ | ✅ | ◐ | ◐ | monotonic і monotonicline |
 
@@ -474,19 +474,19 @@
 | `brim_ears_outer_only` | ✅ | — | ↳ | ↳ | вушка brim |
 | `brim_object_gap` | ✅ | ✅ | ✅ | ✅ |  |
 | `brim_type` | ✅ | ✅ | ◐ | ◐ | немає вушок і намальованого brim |
-| `brim_use_efc_outline` | ✅ | — | 🔔 | 🔇 | є лише `0` |
+| `brim_use_efc_outline` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `brim_width` | ✅ | ✅ | ✅ | ✅ |  |
-| `combine_brims` | ✅ | — | 🔔 | 🔇 | є лише `0` |
+| `combine_brims` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `draft_shield` | ✅ | ✅ | 🔔 | 🔔 | є лише `disabled` |
-| `extra_brim_width` | ✅ | — | 🔔 | 🔇 | є лише `0` |
-| `leading_brim_length` | ✅ | — | 🔔 | 🔇 | є лише `0` |
+| `extra_brim_width` | ✅ | — | 🔔 | 🔔 | є лише `0` |
+| `leading_brim_length` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `min_skirt_length` | ✅ | — | ✅ | ✅ |  |
 | `single_loop_draft_shield` | ✅ | — | ↳ | ↳ | захист від протягів |
 | `skirt_distance` | ✅ | ✅ | ✅ | ✅ |  |
 | `skirt_height` | ✅ | ✅ | ✅ | ✅ |  |
 | `skirt_loops` | ✅ | ✅ | ✅ | ✅ |  |
 | `skirt_per_object` | — | ✅ | — | — |  |
-| `skirt_start_angle` | ✅ | — | 🔔 | 🔇 | є лише `-135` |
+| `skirt_start_angle` | ✅ | — | 🔔 | 🔔 | є лише `-135` |
 | `skirt_type` | ✅ | — | 🔔 | 🔔 | є лише `combined` |
 
 ## Прасування й поверхня
@@ -520,10 +520,10 @@
 
 | Параметр | Orca | Bambu | Rattle | Blood | Примітка |
 |---|:-:|:-:|:-:|:-:|---|
-| `adaptive_layer_height` | ✅ | ✅ | 🔔 | 🔇 | є лише `0` |
+| `adaptive_layer_height` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `alternate_extra_wall` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `circle_compensation_manual_offset` | — | ✅ | ↳ | ↳ | корекція кіл |
-| `detect_thin_wall` | ✅ | ✅ | ✅ | 🔇 |  |
+| `detect_thin_wall` | ✅ | ✅ | ✅ | 🔔 | є лише `0` |
 | `elefant_foot_compensation` | ✅ | ✅ | ✅ | ✅ |  |
 | `elefant_foot_compensation_layers` | ✅ | — | 🔔 | 🔔 | є лише `1` |
 | `enable_arc_fitting` | ✅ | ✅ | ✅ | ✅ |  |
@@ -557,17 +557,17 @@
 | `only_one_wall_first_layer` | ✅ | ✅ | ✅ | ✅ |  |
 | `only_one_wall_top` | ✅ | ✅ | ✅ | ✅ | у Bambu `top_one_wall_type` |
 | `outer_wall_line_width` | ✅ | ✅ | ✅ | ✅ |  |
-| `precise_outer_wall` | ✅ | ✅ | 🔔 | 🔇 | є лише `1` |
+| `precise_outer_wall` | ✅ | ✅ | 🔔 | 🔔 | є лише `1` |
 | `precise_z_height` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
-| `resolution` | ✅ | ✅ | 🔔 | 🔇 | є лише `0.01`, `0.012` |
-| `slice_closing_radius` | ✅ | ✅ | 🔔 | 🔇 | є лише `0.049` |
-| `slicing_mode` | ✅ | ✅ | 🔔 | 🔇 | є лише `regular` |
+| `resolution` | ✅ | ✅ | 🔔 | 🔔 | є лише `0.01`, `0.012` |
+| `slice_closing_radius` | ✅ | ✅ | 🔔 | 🔔 | є лише `0.049` |
+| `slicing_mode` | ✅ | ✅ | 🔔 | 🔔 | є лише `regular` |
 | `slowdown_for_curled_perimeters` | ✅ | — | 🔔 | 🔔 | є лише `0` |
-| `small_perimeter_threshold` | ✅ | ✅ | ✅ | 🔔 | є лише `0` |
+| `small_perimeter_threshold` | ✅ | ✅ | ✅ | ✅ |  |
 | `spiral_mode` | ✅ | ✅ | ⛔ | ⛔ | ваза |
 | `spiral_mode_max_xy_smoothing` | ✅ | ✅ | ↳ | ↳ | ваза |
 | `spiral_mode_smooth` | ✅ | ✅ | ↳ | ↳ | ваза |
-| `wall_direction` | ✅ | — | ✅ | 🔇 |  |
+| `wall_direction` | ✅ | — | ✅ | ✅ |  |
 | `wall_distribution_count` | ✅ | ✅ | 🔔 | ↳ | є лише `1` |
 | `wall_generator` | ✅ | ✅ | ✅ | 🔔 | є лише `classic` |
 | `wall_loops` | ✅ | ✅ | ✅ | ✅ |  |
@@ -611,8 +611,8 @@
 | `extruder_clearance_height_to_lid` | ✅ | ✅ | ↳ | ↳ | друк по одному предмету |
 | `extruder_clearance_height_to_rod` | ✅ | ✅ | ↳ | ↳ | друк по одному предмету |
 | `extruder_clearance_radius` | ✅ | ✅ | ↳ | ↳ | друк по одному предмету; у Bambu `extruder_clearance_max_radius` |
-| `extruder_offset` | ✅ | ✅ | ✅ | 🔇 |  |
-| `farthest_point_timelapse` | ✅ | ✅ | 🔔 | 🔇 | є лише `0` |
+| `extruder_offset` | ✅ | ✅ | ✅ | ✅ |  |
+| `farthest_point_timelapse` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `filament_change_extrusion_role_gcode` | ✅ | — | 🔔 | 🔔 | є лише порожнє |
 | `filament_end_gcode` | ✅ | ✅ | ✅ | ✅ |  |
 | `filament_ironing_inset` | ✅ | — | ↳ | ↳ | прасування |
@@ -633,7 +633,7 @@
 | `layer_change_gcode` | ✅ | ✅ | ✅ | ✅ |  |
 | `machine_end_gcode` | ✅ | ✅ | ✅ | ✅ |  |
 | `machine_load_filament_time` | ✅ | ✅ | ✅ | ✅ |  |
-| `machine_min_extruding_rate` | ✅ | ✅ | 🔔 | 🔇 | є лише `0` |
+| `machine_min_extruding_rate` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `machine_start_gcode` | ✅ | ✅ | ✅ | ✅ |  |
 | `nozzle_diameter` | ✅ | ✅ | ◐ | ◐ | одне сопло |
 | `periodic_modifier` | — | ✅ | — | — |  |
@@ -645,7 +645,7 @@
 | `print_sequence` | ✅ | ✅ | 🔔 | 🔔 | є лише `by layer` |
 | `printable_area` | ✅ | ✅ | ✅ | ✅ |  |
 | `printable_height` | ✅ | ✅ | ✅ | ✅ |  |
-| `printer_model` | ✅ | ✅ | ✅ | 🔇 |  |
+| `printer_model` | ✅ | ✅ | ✅ | ✅ |  |
 | `printing_by_object_gcode` | ✅ | ✅ | ↳ | ↳ | друк по одному предмету |
 | `process_change_extrusion_role_gcode` | ✅ | — | 🔔 | 🔔 | є лише порожнє |
 | `resonance_avoidance` | ✅ | — | 🔔 | 🔔 | є лише `0` |

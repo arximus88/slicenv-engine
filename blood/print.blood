@@ -56,7 +56,7 @@ priv fn cool(n: Pen, p: Printer) -> (f64, f64) {
                 let known = for x in mut shares { if x.speed == s.speed { x.length += s.length; break true } } else { false }
                 if !known { shares.push(Share { speed: s.speed, length: s.length }) }
             },
-            .Travel | .Lift | .Feed | .Wipe => fixed += s.length / s.speed,
+            .Travel | .Lift | .Rise | .Turn | .Feed | .Wipe => fixed += s.length / s.speed,
             _ => {},
         }
     }
@@ -82,6 +82,7 @@ priv fn time_steps(n: Pen, cap: f64, before: XY, p: Printer) -> Vec<f64> {
         let d: [f64; 4] = [0.0, 0.0, 0.0, s.e.to_f64() / 100000.0]
         match s.kind {
             .Push => { set_push(mut c, 0, s.speed); set_push(mut c, 1, s.speed) },
+            .Shake => { c.jerk[0] = s.speed; c.jerk[1] = s.speed },
             .Own => {
                 c.relative = false
                 c.relative_e = true
@@ -113,12 +114,35 @@ priv fn time_steps(n: Pen, cap: f64, before: XY, p: Printer) -> Vec<f64> {
                 move_by(mut c, d, d, 0.0, s.speed, i)
                 c.at[2] = z
             },
+            .Rise => {
+                let x = s.to.x.to_f64() / 1000.0
+                let y = s.to.y.to_f64() / 1000.0
+                d = [x - c.at[0], y - c.at[1], s.b.to_f64() / 1000.0, 0.0]
+                move_by(mut c, d, d, 0.0, s.speed, i)
+                c.at = [x, y, s.a.to_f64() / 1000.0, 0.0]
+            },
+            .Turn => {
+                d[2] = s.b.to_f64() / 1000.0
+                arc_by(mut c, d, s.to.x.to_f64() / 1000.0, s.to.y.to_f64() / 1000.0, false, s.speed, i)
+                c.at[2] = s.a.to_f64() / 1000.0
+            },
             .Feed => move_by(mut c, d, d, 0.0, s.speed, i),
             _ => {},
         }
     }
     stand_still(mut c, mut spent)
     spent
+}
+
+// The speed, if it is another one than `last`.
+@inline
+priv fn write_speed(mut out: std.bytes.Bytes, mut last: u64, speed: f64) {
+    let f = whole(speed * 60.0).to_u64()
+    if f != last {
+        last = f
+        out.push_str(" F")
+        out.push_u64(f)
+    }
 }
 
 priv fn write_layer(n: Pen, before: XY, p: Printer) -> Written {
@@ -134,6 +158,7 @@ priv fn write_layer(n: Pen, before: XY, p: Printer) -> Written {
     let wiping = false
     for i in 0..n.steps.len() {
         let s = n.steps[i]
+        if s.kind is .Note && s.a == s.b { continue }
         if !wiping { out.marks.push(Mark { at: out.text.len(), time: out.seconds }) }
         out.seconds += spent[i]
         match s.kind {
@@ -153,7 +178,9 @@ priv fn write_layer(n: Pen, before: XY, p: Printer) -> Written {
                 }
             },
             .Blow => {
-                let v = whole((if s.a == 1 { bridge } else { normal }) * 2.55)
+                let percent = if s.a == 1 { bridge } else { normal }
+                // Slower than that it would not turn.
+                let v = whole((if percent > 0.0 { most(percent, p.fan_least) } else { 0.0 }) * 2.55)
                 if v == out.last_fan { continue }
                 let from = out.text.len()
                 out.text.push_str("M106 S")
@@ -171,6 +198,33 @@ priv fn write_layer(n: Pen, before: XY, p: Printer) -> Written {
                 out.text.push_str("M204 S")
                 out.text.push_i64(whole(s.speed))
                 out.text.push_byte('\n')
+                if p.settle is .Some(part) {
+                    out.text.push_str("SET_VELOCITY_LIMIT ACCEL_TO_DECEL=")
+                    out.text.push_i64(whole(s.speed * part))
+                    out.text.push_str(" MINIMUM_CRUISE_RATIO=")
+                    decimals(mut out.text, 1.0 - part, 2, false)
+                    out.text.push_byte('\n')
+                }
+            },
+            .Shake => {
+                out.text.push_str(if p.klipper { "SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=" } else { "M205 X" })
+                six(s.speed, mut out.text)
+                if !p.klipper {
+                    out.text.push_str(" Y")
+                    six(s.speed, mut out.text)
+                }
+                out.text.push_byte('\n')
+            },
+            .Turn => {
+                out.text.push_str("G17\nG2 Z")
+                millimetres(mut out.text, s.a)
+                out.text.push_str(" I")
+                place(mut out.text, s.to.x)
+                out.text.push_str(" J")
+                place(mut out.text, s.to.y)
+                out.text.push_str(" P1")
+                write_speed(mut out.text, mut speed, s.speed)
+                out.text.push_byte('\n')
             },
             _ => {
                 let arc = s.kind is .Left || s.kind is .Right
@@ -180,9 +234,15 @@ priv fn write_layer(n: Pen, before: XY, p: Printer) -> Written {
                     millimetres(mut out.text, s.a)
                 } else if !(s.kind is .Feed) {
                     out.text.push_str(" X")
-                    place(mut out.text, s.to.x)
+                    // All checks are about where the plastic goes, only the
+                    // G-code is about where the printer thinks it goes.
+                    place(mut out.text, s.to.x - p.offset.x)
                     out.text.push_str(" Y")
-                    place(mut out.text, s.to.y)
+                    place(mut out.text, s.to.y - p.offset.y)
+                }
+                if s.kind is .Rise {
+                    out.text.push_str(" Z")
+                    millimetres(mut out.text, s.a)
                 }
                 if arc {
                     out.text.push_str(" I")
@@ -194,12 +254,7 @@ priv fn write_layer(n: Pen, before: XY, p: Printer) -> Written {
                     out.text.push_str(" E")
                     feed(mut out.text, s.e)
                 }
-                let f = whole((if arc || s.kind is .Draw { least(s.speed, cap) } else { s.speed }) * 60.0).to_u64()
-                if f != speed {
-                    speed = f
-                    out.text.push_str(" F")
-                    out.text.push_u64(f)
-                }
+                write_speed(mut out.text, mut speed, if arc || s.kind is .Draw { least(s.speed, cap) } else { s.speed })
                 out.text.push_byte('\n')
             },
         }
@@ -375,6 +430,7 @@ priv fn start_text(start: str, p: Printer) -> str {
     if nozzle && !has_command(start, "M109") { b.push_str("M109 S${p.nozzle.0}\n") }
     b.push_str("G90\nG21\nM83 ; use relative distances for extrusion\n")
     b.push_str(p.advance)
+    if p.looks { b.push_str("M981 S1 P20000\n") }
     b.push_str("M106 S0\n")
     if p.side_fan.is_some() { b.push_str("M106 P2 S0\n") }
     if p.exhaust.0 > 0.0 { b.push_str("M106 P3 S${(p.exhaust.0 * 2.55).to_u64()}\n") }
@@ -385,6 +441,8 @@ priv fn end_text(end: str, p: Printer) -> str {
     let b = std.bytes.Bytes.new()
     b.push_str("M106 S0\n")
     if p.side_fan.is_some() { b.push_str("M106 P2 S0\n") }
+    // It also tells the printer that the last layer is done.
+    if p.looks { b.push_str("M981 S0 P20000\n") }
     b.push_str("; FEATURE: Custom\n")
     b.push_str(end)
     // Whatever the end G-code does, the heaters must be off after it.
@@ -415,8 +473,11 @@ priv fn check_place(b: [i64; 4], height: u64, p: Printer) fails { Invalid } {
 // How many layers are planned before their text is written.
 priv const AHEAD: u64 = 512
 
-priv fn slice(input: str, output: str, settings: str) -> str
-    needs { std.sys.Fs, std.tasks.Tasks } fails { Invalid, std.sys.IoError, std.os.Errno } {
+// Says how many percent are done, if somebody asked.
+priv fn tell_done(asked: bool, percent: u64) needs { std.sys.Stdio } { if asked { std.sys.Stdio.eprintln("progress $percent") } }
+
+priv fn slice(input: str, output: str, settings: str, tells: bool) -> str
+    needs { std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } fails { Invalid, std.sys.IoError, std.os.Errno } {
     let p = read_printer(std.bytes.Bytes.into_str_lossy(std.bytes.Bytes.from_vec(std.sys.Fs.read(settings)?)))?
     let source = std.path.OsPath.from_str(input)
     let data = std.sys.Fs.mmap_ro_os(source)?
@@ -435,12 +496,14 @@ priv fn slice(input: str, output: str, settings: str) -> str
     let holes: u64 = 0
     for i in stack.of { if stack.shapes[i].open > 0 { holes += 1 } }
     if holes > 0 { fail Invalid { reason: "the mesh has holes on $holes layers" } }
+    tell_done(tells, 5)
     let hold = Support {}
     if p.support is .Some(need) {
         let closed = Contours {}
         if p.exclude is .Some(e) { closed = box_of(e, 0.5) }
         hold = find_support(stack, need, Yard { plate: box_of(p.plate, -0.5), closed })?
     }
+    tell_done(tells, 20)
     let rim = draw_rim(stack, p, mut hold)?
     if rim.dropped { p.ignored.push("brim_type") }
     let job = Known { printer: move p, first: rim.ground, rim: move rim, support: move hold, count, tall }
@@ -455,13 +518,14 @@ priv fn slice(input: str, output: str, settings: str) -> str
         }
     }
     let drawings = draw_all(stack, which, job.printer)?
+    tell_done(tells, 35)
     let start = expand("the start G-code", job.printer.start, job, Moment { layer: 0, z: job.printer.shell.first, high: tall })?
     let end = expand("the end G-code", job.printer.end, job, Moment { layer: count - 1, z: tall, high: tall })?
 
     let parts: Vec<Written> = []
     parts.push(write_own(start_text(start, job.printer), XY { x: 0, y: 0 }, job.printer, true))
     let seams: Vec<XY> = []
-    let at = XY { x: 0, y: 0 }
+    let end_of_last = Pen { top: 0, layer: 0 }
     let used: i64 = 0
     let k: u64 = 0
     while k < count {
@@ -478,15 +542,16 @@ priv fn slice(input: str, output: str, settings: str) -> str
         for plan in move planned { plans.push(move plan?) }
         let from: Vec<XY> = []
         for n in mut plans {
-            from.push(at)
-            if n.entry != NONE { n.steps[n.entry].length = apart(at, n.steps[n.entry].to) }
-            at = n.at
+            from.push(end_of_last.at)
+            if n.layer > 0 { arrive(mut n, end_of_last, job.printer) }
+            end_of_last = Pen { top: n.top, layer: n.layer, at: n.at, known: n.known, z: n.z, back: n.back, drawn: n.drawn, way: n.way.clone() }
             used += n.used
         }
         let written = std.tasks.par_map_dynamic(numbers, 1, { i => write_layer(plans[i - first], from[i - first], job.printer) })
         for w in move written { parts.push(move w) }
+        tell_done(tells, 35 + 60 * k / count)
     }
-    parts.push(write_own(end_text(end, job.printer), at, job.printer, false))
+    parts.push(write_own(end_text(end, job.printer), end_of_last.at, job.printer, false))
     let total = 0.0
     for w in parts { total += w.seconds }
 
@@ -521,10 +586,16 @@ priv fn slice(input: str, output: str, settings: str) -> str
         }
     }
     std.sys.AtomicFile.commit(move file)?
+    tell_done(tells, 100)
 
     let report = std.bytes.Bytes.new()
     report.push_str("{\"layers\":$count,\"seconds\":${whole(total)},\"filament_mm\":")
     decimals(mut report, used_mm, 2, false)
+    if mesh.low != 0 {
+        // It is put on the plate anyway.
+        report.push_str(",\"moved_z_mm\":")
+        place(mut report, -mesh.low)
+    }
     report.push_str(",\"ignored\":[")
     for i in 0..job.printer.ignored.len() {
         if i > 0 { report.push_byte(',') }

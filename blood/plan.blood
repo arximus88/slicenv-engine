@@ -208,7 +208,7 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
     let around = new_outline(room, 1.0)
     let near: Vec<Link> = []
     let count = neighbours(stack, k, p.shell, mut around, mut near)
-    let small = if p.shell.infill > 0 { SMALL } else { 0.0 }
+    let small = if p.shell.infill > 0 { p.least_sparse } else { 0.0 }
     let above = if k + 1 < stack.of.len() { trimmed_shape(stack, k + 1, mut around) } else { Contours {} }
     let below = if k > 0 { trimmed_shape(stack, k - 1, mut around) } else { Contours {} }
     let places = sort_places(room, near, count, above, below, line, small, mut w)?
@@ -281,7 +281,7 @@ priv fn sparse_below(stack: Stack, k: u64, p: Printer, room: Contours, mut w: Be
     let above = trimmed_shape(stack, k, mut around)
     let below = if j > 0 { trimmed_shape(stack, j - 1, mut around) } else { Contours {} }
     let line = spacing(paces_of(p, j)[INNER].width, height_of(p.shell, j))
-    let places = sort_places(inner, near, count, above, below, line, if p.shell.infill > 0 { SMALL } else { 0.0 }, mut w)?
+    let places = sort_places(inner, near, count, above, below, line, if p.shell.infill > 0 { p.least_sparse } else { 0.0 }, mut w)?
     move places.sparse
 }
 

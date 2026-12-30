@@ -4,7 +4,7 @@
 namespace slicenv
 
 priv const VERSION: str = "slicenv-engine 0.5.3 protocol 1"
-priv const USAGE: str = "usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N] [--inner-width UM] [--infill PERCENT] [--top N] [--bottom N]\n       slicenv-engine slice MODEL.stl OUT.gcode --settings FILE\n       slicenv-engine --version"
+priv const USAGE: str = "usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N] [--inner-width UM] [--infill PERCENT] [--top N] [--bottom N]\n       slicenv-engine slice MODEL.stl OUT.gcode --settings FILE [--progress]\n       slicenv-engine capabilities\n       slicenv-engine --version"
 
 @derive(Copy, std.Json)
 priv struct Report {
@@ -92,8 +92,14 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Task
         std.sys.Stdio.write_out("$VERSION\n")?
         return 0
     }
-    if args.len() == 5 && args[0] == "slice" && args[3] == "--settings" {
-        let report = try { slice(args[1], args[2], args[4])? } catch {
+    if args.len() == 1 && args[0] == "capabilities" {
+        // Each command and what is new in it, with the version of its output.
+        std.sys.Stdio.write_out("{\"preview\":1,\"slice\":1,\"progress\":1}\n")?
+        return 0
+    }
+    let tells = args.len() == 6 && args[5] == "--progress"
+    if (args.len() == 5 || tells) && args[0] == "slice" && args[3] == "--settings" {
+        let report = try { slice(args[1], args[2], args[4], tells)? } catch {
             Invalid { reason } => {
                 std.sys.Stdio.eprintln(reason)
                 return 1

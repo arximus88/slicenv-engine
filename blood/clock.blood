@@ -34,13 +34,14 @@ priv struct Clock {
     // The direction at the end of the last move, for each millimetre.
     last: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
     push: [f64; 3]
+    jerk: [f64; 4]
     at: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
     relative: bool = false
     relative_e: bool = false
     speed: f64 = 0.0
 }
 
-priv fn new_clock(limits: Limits) -> Clock { Clock { push: limits.most, limits: limits.clone() } }
+priv fn new_clock(limits: Limits) -> Clock { Clock { push: limits.most, jerk: limits.jerk, limits: limits.clone() } }
 
 priv fn set_push(mut c: Clock, i: u64, v: f64) {
     c.push[i] = if c.limits.most[i] > 0.0 { least(v, c.limits.most[i]) } else { v }
@@ -65,7 +66,7 @@ priv fn move_by(mut c: Clock, d: [f64; 4], e: [f64; 4], radius: f64, speed: f64,
             if c.limits.push[a] > 0.0 { force = least(force, c.limits.push[a] / part) }
         }
         let change = (d[a] / length - c.last[a]).abs()
-        if change > 1.0e-9 { from = least(from, c.limits.jerk[a] / change) }
+        if change > 1.0e-9 { from = least(from, c.jerk[a] / change) }
         c.last[a] = e[a] / length
     }
     // To turn takes acceleration as well.
@@ -171,6 +172,7 @@ priv fn follow_line(mut c: Clock, line: str, owner: u64, mut spent: Vec<f64>) {
             if has[10] { set_push(mut c, 1, words[10]) }
             if has[9] { set_push(mut c, 2, words[9]) }
         },
+        "M205" => for a in 0..4u64 { if has[a] && words[a] > 0.0 { c.jerk[a] = words[a] } },
         "G0" | "G1" | "G2" | "G3" => {
             if has[4] { c.speed = words[4] / 60.0 }
             let d: [f64; 4] = [0.0, 0.0, 0.0, 0.0]

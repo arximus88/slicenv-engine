@@ -84,6 +84,8 @@ priv fn elevation(z: f64) -> i64 {
 // The coordinates stay in the original STL. For every triangle there is only
 // the range of its layers, in runs of the file that one thread has read.
 priv struct Mesh {
+    // The lowest point of the model, in micrometres.
+    low: i64
     grid: Grid
     triangles: u64
     runs: Vec<Run>
@@ -192,7 +194,7 @@ priv fn read_mesh(data: [u8], settings: Settings) -> Mesh needs { std.tasks.Task
         x = sum
     }
     load.truncate(count)
-    Mesh { grid: g, triangles: n, runs: move runs, ranges: move ranges, load: move load }
+    Mesh { grid: g, low: whole(low * 1000.0), triangles: n, runs: move runs, ranges: move ranges, load: move load }
 }
 
 @derive(Copy, Eq)
