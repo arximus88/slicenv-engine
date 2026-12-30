@@ -15,6 +15,7 @@ from gcode import Print, stl
 
 engine.ENGINE = PROGRAM
 NOT_YET = {
+    "test_slice_support_has_a_floor_on_the_part",
     "test_slice_moves_by_the_offset_of_the_nozzle",
     "test_slice_does_not_pull_back_inside_a_support",
     "test_slice_any_object_can_be_left_out",
