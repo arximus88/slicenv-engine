@@ -1340,6 +1340,23 @@ def test_slice_says_more():
     assert "M981" not in sliced(stl(box(100, 100, 0, 120, 120, 2)), printer_model="Generic")[1]
 
 
+def test_slice_moves_by_the_offset_of_the_nozzle():
+    # All of the model goes where the printer has to go for it, and nothing else changes.
+    shape = stl(box(100, 100, 0, 120, 120, 3))
+    move = lambda text, x, y: re.sub(r"(?m)^(G[123] )X(\S+) Y(\S+)", lambda m: f"{m[1]}X{float(m[2]) - x:.3f} Y{float(m[3]) - y:.3f}", text)
+    # The time left is worked out from rounded numbers, and its mark may be a line away.
+    model = lambda text: re.sub(r"(?m)^M73 P.*\n", "", text[text.index("CHANGE_LAYER"):]).split("; CONFIG_BLOCK_START")[0]
+    code = {"machine_start_gcode": "G28\\nG1 X5 Y5 F3000 ; at {first_layer_print_min[0]} {first_layer_print_min[1]}"}
+    plain = sliced(shape, **code)[1]
+    for value, x, y in (("0x2", 0, 2), ("-2.5x-3.5,7x7", -2.5, -3.5), ("0X0", 0, 0), ("-20", -20, 0)):
+        text = sliced(shape, extruder_offset=value, **code)[1]
+        assert move(model(text), 0, 0) == move(model(plain), x, y), value
+        assert re.findall("G1 X5 Y5.*", text) == re.findall("G1 X5 Y5.*", plain) != []
+    # The plate is about the plastic, not about the numbers in the G-code.
+    assert sliced(stl(box(100, 0.5, 0, 120, 20, 2)), extruder_offset="0x2", skirt_loops="0", brim_type="no_brim")[0].returncode == 0
+    assert sliced(stl(box(100, -1.5, 0, 120, 20, 2)), extruder_offset="0x-2")[0].returncode == 1
+
+
 def test_slice_does_not_pull_back_inside_a_support():
     # A wide roof on trees: a way across a branch stays in it, and no branch is wider than 7 mm.
     roof = box(100, 100, 0, 104, 130, 14) + box(136, 100, 0, 140, 130, 14) + box(100, 100, 14, 140, 130, 15)

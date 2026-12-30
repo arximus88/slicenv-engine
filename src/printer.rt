@@ -231,6 +231,19 @@ impl Config {
         out
     }
 
+    /// The first of a list of points, in micrometres. What is missing is 0, as in OrcaSlicer.
+    fn spot(&self, name: &str) -> Result<[i64; 2], String> {
+        let mut out = [0; 2];
+        for (i, v) in self.first(name).split(|c| c == 'x' || c == 'X').take(2).enumerate() {
+            let v = v.trim().parse::<f64>().unwrap_or(0.0);
+            if !(v.abs() <= 1000.0) {
+                return Err(format!("{} = {} is too far", name, self.first(name)));
+            }
+            out[i] = (v * 1000.0).round() as i64;
+        }
+        Ok(out)
+    }
+
     /// The box round a list of points such as `0x0,256x0,256x256,0x256`, in micrometres.
     fn area(&self, name: &str) -> Result<Option<[i64; 4]>, String> {
         let text = self.get(name).unwrap_or("").trim_matches('"');
@@ -405,6 +418,8 @@ pub struct Printer {
     /// What takes a picture of each layer.
     lapse: String,
     plate: [i64; 4],
+    /// How far the nozzle is from where the printer thinks it is.
+    offset: [i64; 2],
     exclude: Option<[i64; 4]>,
     tall: u64,
     /// Settings that ask for something the engine does not do.
@@ -1043,6 +1058,8 @@ impl Printer {
             change,
             lapse,
             plate,
+            // Of several nozzles only the first one is used.
+            offset: c.spot("extruder_offset")?,
             exclude: c.area("bed_exclude_area")?,
             tall: um(c.within("printable_height", 1.0, 100000.0)?),
             ignored,
@@ -1272,7 +1289,9 @@ fn feed(e: u64) -> String {
 
 impl<'a> Pen<'a> {
     fn xy(&self, p: Point) -> String {
-        format!("X{} Y{}", mm(p.0 + self.low[0]), mm(p.1 + self.low[1]))
+        // All checks are about where the plastic goes; only the G-code is about where the printer thinks it goes.
+        let off = self.p.offset;
+        format!("X{} Y{}", mm(p.0 + self.low[0] - off[0]), mm(p.1 + self.low[1] - off[1]))
     }
 
     fn accelerate(&mut self, push: f64) {
