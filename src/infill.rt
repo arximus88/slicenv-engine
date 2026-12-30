@@ -4,6 +4,7 @@
 //! What goes inside the walls: which places are solid, and the lines that fill them.
 
 use crate::contours::{self, Part, Point};
+use crate::gaps::Strip;
 
 pub type Path = Vec<Point>;
 
@@ -22,6 +23,8 @@ pub struct Places {
     /// Close to such a place, a few layers under or over it.
     pub solid: Vec<Part>,
     pub sparse: Vec<Part>,
+    /// Lines along solid strips.
+    pub strips: Vec<Strip>,
 }
 
 /// Sorts out the places of `inner`, the layer without its walls. `near` are the outlines of the layers
@@ -36,7 +39,7 @@ pub fn places(inner: &[Part], near: &[&[Part]], above: &[Part], below: &[Part], 
     sparse.retain(|p| contours::area(p) >= small);
     let mut solid = contours::without(inner, &sparse)?;
     if solid.is_empty() {
-        return Some(Places { top: Vec::new(), bottom: Vec::new(), solid, sparse });
+        return Some(Places { top: Vec::new(), bottom: Vec::new(), solid, sparse, strips: Vec::new() });
     }
     let top = contours::opened(&contours::without(&solid, above)?, half)?;
     let rest = contours::without(&solid, &top)?;
@@ -60,13 +63,13 @@ pub fn places(inner: &[Part], near: &[&[Part]], above: &[Part], below: &[Part], 
     // Strips between them that are thinner than a line go to a neighbour, or nothing would fill them.
     let strips = contours::without(&rest, &wide)?;
     if strips.is_empty() {
-        return Some(Places { top, bottom, solid: wide, sparse });
+        return Some(Places { top, bottom, solid: wide, sparse, strips: Vec::new() });
     }
     let bottom = with(&bottom, &strips, half)?;
     let strips = contours::without(&strips, &bottom)?;
     let top = with(&top, &strips, half)?;
     let solid = contours::without(&contours::without(&solid, &top)?, &bottom)?;
-    Some(Places { top, bottom, solid, sparse })
+    Some(Places { top, bottom, solid, sparse, strips: Vec::new() })
 }
 
 /// `parts` and those strips next to them that make them wider.

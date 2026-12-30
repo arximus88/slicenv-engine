@@ -8,12 +8,12 @@
 
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
-| **Параметрів є** | **471** | **396** | | |
-| ✅ працює | | | 222 | 172 |
+| **Параметрів є** | **472** | **397** | | |
+| ✅ працює | | | 223 | 172 |
 | ◐ працює частково | | | 15 | 15 |
 | 🔔 не працює, рушій про це каже | | | 117 | 80 |
 | ≈ рушій робить по-своєму | | | 2 | 2 |
-| 🔇 не працює, а рушій мовчить | | | 0 | 69 |
+| 🔇 не працює, а рушій мовчить | | | 0 | 70 |
 | ↳ належить до функції, якої немає | | | 156 | 174 |
 | ⛔ рушій відмовляється різати | | | 3 | 3 |
 | — немає; у профілях Orca такого параметра теж немає | | | 44 | 44 |
@@ -24,7 +24,7 @@
 |---|---:|---:|
 | Кілька матеріалів, сопел чи вежа очищення | 171 | 168 |
 | Особливі принтери та їхні функції | 46 | 11 |
-| Службові: назви, нотатки, кольори, мережа | 96 | 73 |
+| Службові: назви, нотатки, кольори, мережа | 95 | 72 |
 
 Будь-який параметр можна також вставити в G-code початку, кінця чи зміни шару як `[назва]`.
 
@@ -405,7 +405,7 @@
 | `detect_narrow_internal_solid_infill` | ✅ | ✅ | ≈ | ≈ | вузькі місця завжди прямими лініями |
 | `elefant_foot_layers_density` | ✅ | — | 🔔 | 🔇 | є лише `100%` |
 | `embedding_wall_into_infill` | — | ✅ | — | — |  |
-| `ensure_vertical_shell_thickness` | ✅ | ✅ | 🔔 | 🔇 | є лише `ensure_all` |
+| `ensure_vertical_shell_thickness` | ✅ | ✅ | 🔔 | 🔇 | є лише `ensure_all`, `none`, `ensure_critical_only` |
 | `extra_solid_infills` | ✅ | — | 🔔 | 🔔 | є лише порожнє |
 | `fill_multiline` | ✅ | ✅ | 🔔 | 🔔 | є лише `1` |
 | `filter_out_gap_fill` | ✅ | ✅ | ✅ | 🔔 | є лише `0` |
@@ -644,6 +644,7 @@
 | `print_sequence` | ✅ | ✅ | 🔔 | 🔔 | є лише `by layer` |
 | `printable_area` | ✅ | ✅ | ✅ | ✅ |  |
 | `printable_height` | ✅ | ✅ | ✅ | ✅ |  |
+| `printer_model` | ✅ | ✅ | ✅ | 🔇 |  |
 | `printing_by_object_gcode` | ✅ | ✅ | ↳ | ↳ | друк по одному предмету |
 | `process_change_extrusion_role_gcode` | ✅ | — | 🔔 | 🔔 | є лише порожнє |
 | `resonance_avoidance` | ✅ | — | 🔔 | 🔔 | є лише `0` |
@@ -675,7 +676,7 @@
 
 ## Службові: назви, нотатки, кольори, мережа
 
-**Orca й Bambu Studio:** `bed_custom_model`, `bed_custom_texture`, `bed_temperature_formula`, `best_object_pos`, `compatible_machine_expression_group`, `compatible_printers`, `compatible_printers_condition`, `compatible_prints`, `compatible_prints_condition`, `compatible_process_expression_group`, `cooling_filter_enabled`, `default_filament_colour`, `default_filament_profile`, `default_print_profile`, `different_settings_to_system`, `exclude_object`, `fan_direction`, `filament_colour`, `filament_colour_type`, `filament_cost`, `filament_dev_ams_drying_ams_limitations`, `filament_dev_ams_drying_heat_distortion_temperature`, `filament_dev_ams_drying_temperature`, `filament_dev_ams_drying_time`, `filament_dev_chamber_drying_bed_temperature`, `filament_dev_chamber_drying_time`, `filament_dev_drying_cooling_temperature`, `filament_dev_drying_softening_temperature`, `filament_dev_value_count`, `filament_ids`, `filament_notes`, `filament_settings_id`, `filename_format`, `first_layer_print_sequence`, `gcode_add_line_number`, `host_type`, `inherits`, `inherits_group`, `machine_pause_gcode`, `max_layer_height`, `min_layer_height`, `nozzle_height`, `nozzle_temperature_range_low`, `other_layers_print_sequence`, `other_layers_print_sequence_nums`, `preset_name`, `preset_names`, `print_compatible_printers`, `print_host`, `print_host_webui`, `print_settings_id`, `printer_model`, `printer_notes`, `printer_settings_id`, `printer_structure`, `printer_technology`, `printer_variant`, `printhost_apikey`, `printhost_authorization_type`, `printhost_cafile`, `printhost_password`, `printhost_port`, `printhost_ssl_ignore_revoke`, `printhost_user`, `support_chamber_temp_control`, `support_cooling_filter`, `template_custom_gcode`, `thumbnails`, `upward_compatible_machine`, `use_relative_e_distances`, `volumetric_speed_coefficients`
+**Orca й Bambu Studio:** `bed_custom_model`, `bed_custom_texture`, `bed_temperature_formula`, `best_object_pos`, `compatible_machine_expression_group`, `compatible_printers`, `compatible_printers_condition`, `compatible_prints`, `compatible_prints_condition`, `compatible_process_expression_group`, `cooling_filter_enabled`, `default_filament_colour`, `default_filament_profile`, `default_print_profile`, `different_settings_to_system`, `exclude_object`, `fan_direction`, `filament_colour`, `filament_colour_type`, `filament_cost`, `filament_dev_ams_drying_ams_limitations`, `filament_dev_ams_drying_heat_distortion_temperature`, `filament_dev_ams_drying_temperature`, `filament_dev_ams_drying_time`, `filament_dev_chamber_drying_bed_temperature`, `filament_dev_chamber_drying_time`, `filament_dev_drying_cooling_temperature`, `filament_dev_drying_softening_temperature`, `filament_dev_value_count`, `filament_ids`, `filament_notes`, `filament_settings_id`, `filename_format`, `first_layer_print_sequence`, `gcode_add_line_number`, `host_type`, `inherits`, `inherits_group`, `machine_pause_gcode`, `max_layer_height`, `min_layer_height`, `nozzle_height`, `nozzle_temperature_range_low`, `other_layers_print_sequence`, `other_layers_print_sequence_nums`, `preset_name`, `preset_names`, `print_compatible_printers`, `print_host`, `print_host_webui`, `print_settings_id`, `printer_notes`, `printer_settings_id`, `printer_structure`, `printer_technology`, `printer_variant`, `printhost_apikey`, `printhost_authorization_type`, `printhost_cafile`, `printhost_password`, `printhost_port`, `printhost_ssl_ignore_revoke`, `printhost_user`, `support_chamber_temp_control`, `support_cooling_filter`, `template_custom_gcode`, `thumbnails`, `upward_compatible_machine`, `use_relative_e_distances`, `volumetric_speed_coefficients`
 
 **Лише Orca:** `activate_chamber_temp_control`, `bbl_calib_mark_logo`, `bbl_use_printhost`, `bed_exclude_volume_mode`, `bed_exclude_volumes`, `calib_flowrate_topinfill_special_order`, `chamber_minimal_temperature`, `default_bed_type`, `exclude_object_tolerance`, `flashforge_serial_number`, `gcode_comments`, `gcode_label_objects`, `gcode_skip_config_block`, `high_precision_gcode`, `notes`, `nozzle_hrc`, `nozzle_type`, `plugins`, `preferred_orientation`, `printer_agent`, `slicing_pipeline_plugin`, `support_multi_bed_types`, `thumbnails_format`, `time_cost`, `use_3mf`
 

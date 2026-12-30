@@ -39,7 +39,7 @@ const UNKNOWN: &[(&str, &str)] = &[
     ("change_extrusion_role_gcode", ""), ("process_change_extrusion_role_gcode", ""), ("filament_change_extrusion_role_gcode", ""), ("file_start_gcode", ""),
     // Here the usual value is not quite what the engine does, but near to it (docs/SETTINGS.md). Another one changes nothing.
     ("infill_anchor", "400%"), ("infill_anchor_max", "20"), ("top_bottom_infill_wall_overlap", "15%|25%"), ("min_width_top_surface", "300%"),
-    ("ensure_vertical_shell_thickness", "ensure_all"), ("precise_outer_wall", "1"), ("resolution", "0.01|0.012"),
+    ("ensure_vertical_shell_thickness", "ensure_all|none|ensure_critical_only"), ("precise_outer_wall", "1"), ("resolution", "0.01|0.012"),
     ("slice_closing_radius", "0.049"), ("slicing_mode", "regular"), ("bridge_line_width", "100%"), ("dont_filter_internal_bridges", "disabled"),
     ("relative_bridge_angle", "0"), ("infill_complete_top", "0"), ("separated_infills", "0"), ("align_infill_direction_to_model", "0"),
     ("center_of_surface_pattern", "each_surface"), ("top_surface_fill_order", "default"), ("bottom_surface_fill_order", "default"),
@@ -395,6 +395,10 @@ pub struct Printer {
     /// Whether the printer is told how much is left.
     tell: bool,
     advance: String,
+    /// Whether to say on the way how much is done.
+    pub progress: bool,
+    /// Whether the printer looks for spaghetti by itself. OrcaSlicer and Bambu Studio turn that on outside of the profile.
+    looks: bool,
     start: String,
     end: String,
     change: String,
@@ -500,6 +504,9 @@ impl<'a> Names for Known<'a> {
             "has_tpu_in_first_layer" => Some(Value::Bool(p.config.first("filament_type") == "TPU")),
             // OrcaSlicer 2.5.0 did not ask for it with PLA; it only lets the chamber warm up for longer.
             "hold_chamber_temp_for_flat_print" => Some(p.config.value(name, index).unwrap_or(Value::Bool(false))),
+            "print_bed_max" => long(p.plate[if second { 3 } else { 2 }]),
+            "max_print_height" => int(p.tall / 1000),
+            "first_layer_height" => p.config.value("initial_layer_print_height", index),
             "wipe_tower_center_pos_valid" => Some(Value::Bool(false)),
             _ => p.config.value(name, index),
         }
@@ -517,6 +524,13 @@ impl<'a> Known<'a> {
 }
 
 impl Printer {
+    /// Says how many percent are done, if somebody asked.
+    fn done(&self, percent: usize) {
+        if self.progress {
+            eprintln!("progress {}", percent);
+        }
+    }
+
     /// Whether it matters how far a wall hangs over.
     fn watches(&self) -> bool {
         self.hanging.is_some() || self.fan_bridge.is_some()
@@ -628,17 +642,19 @@ impl Printer {
         let beads = if c.first("wall_generator") == "arachne" {
             let narrow = narrowest("min_bead_width")? * nozzle_width * 1000.0;
             Beads {
-                visible: true,
-                most: (2.0 * narrow / outer_width as f64).max(1.05).min(1.7),
+                outer: (2.0 * narrow / outer_width as f64).max(1.05).min(1.7),
+                most: 1.7,
                 least: (if c.first("min_feature_size").is_empty() { 0.25 } else { c.part("min_feature_size", nozzle_width)? / nozzle_width } * nozzle_width * 1000.0).max(50.0).min(nozzle_width * 1000.0),
                 narrow,
                 first_narrow: narrowest("initial_layer_min_bead_width")? * nozzle_width * 1000.0,
             }
         } else if c.on("detect_thin_wall") {
             let narrow = nozzle_width * 1000.0 / 3.0;
-            Beads { visible: true, most: 1.7, least: narrow, narrow, first_narrow: narrow }
+            Beads { outer: 1.7, most: 1.7, least: narrow, narrow, first_narrow: narrow }
         } else {
-            Beads { visible: false, most: 1.7, least: 0.0, narrow: 0.0, first_narrow: 0.0 }
+            // Details thinner than a line.
+            let narrow = nozzle_width * 1000.0 / 3.0;
+            Beads { outer: 1.0, most: 1.7, least: 100.0, narrow, first_narrow: narrow }
         };
         let set = Settings {
             first,
@@ -667,6 +683,7 @@ impl Printer {
             lone_top: c.on("only_one_wall_top"),
             lone_first: c.on("only_one_wall_first_layer"),
             beads: Some(beads),
+            behind: matches!(c.first("ensure_vertical_shell_thickness"), "" | "1" | "ensure_all" | "ensure_moderate"),
             small: c.or("minimum_sparse_infill_area", 0.0, 1.0e5, infill::SMALL / 1.0e6)? * 1.0e6,
             sparse: match c.first("sparse_infill_pattern") {
                 "grid" => Pattern::Grid,
@@ -1019,6 +1036,8 @@ impl Printer {
             arcs: c.on("enable_arc_fitting") || c.first("enable_arc_fitting") == "enabled",
             tell: !c.on("disable_m73"),
             advance,
+            progress: false,
+            looks: c.first("printer_model").starts_with("Bambu Lab"),
             start,
             end,
             change,
@@ -2417,7 +2436,9 @@ fn timed(body: &str, p: &Printer) -> (String, f64, f64) {
 
 pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let set = &p.set;
+    p.done(5);
     let layers = survey(model, set)?;
+    p.done(20);
     let count = layers.of.len();
     if count == 0 {
         return Err("the model is lower than a layer".to_string());
@@ -2603,6 +2624,9 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     }
     body.push_str("G90\nG21\nM83 ; use relative distances for extrusion\n");
     body.push_str(&p.advance);
+    if p.looks {
+        body.push_str("M981 S1 P20000\n");
+    }
     body.push_str("M106 S0\n");
     if p.side_fan.is_some() {
         body.push_str("M106 P2 S0\n");
@@ -2611,6 +2635,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         body.push_str(&format!("M106 P3 S{}\n", (p.exhaust.0 * 2.55) as u64));
     }
 
+    p.done(35);
     let mut painter = Painter::new(&layers, set);
     let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, jerk: 0.0, curled: HashSet::new(), way: Vec::new(), drawn: 0.0, beside_inner: false, goal: None, steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1 };
     let mut fan = 0;
@@ -2618,6 +2643,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let mut ahead = Vec::new().into_iter();
     for k in 0..count {
         if k % AHEAD == 0 {
+            p.done(35 + 60 * k / count);
             // What does not depend on where the nozzle is, for several layers at once.
             let mut drawn: Vec<Arc<Drawing>> = Vec::new();
             for i in k..(k + AHEAD).min(count) {
@@ -2790,6 +2816,10 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     if p.side_fan.is_some() {
         body.push_str("M106 P2 S0\n");
     }
+    if p.looks {
+        // It also tells the printer that the last layer is done.
+        body.push_str("M981 S0 P20000\n");
+    }
     body.push_str("; FEATURE: Custom\n");
     body.push_str(&end);
     // Whatever the end G-code does, the heaters must be off after it.
@@ -2818,6 +2848,9 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     out.push_str(&format!("; filament used [mm] = {:.2}\n; filament used [cm3] = {:.2}\n; filament used [g] = {:.2}\n", used, volume, volume * p.density));
     crate::save(out_path, &out)?;
     let ignored = ignored.iter().map(|name| format!("\"{}\"", name)).collect::<Vec<String>>().join(",");
-    println!("{{\"layers\":{},\"seconds\":{},\"filament_mm\":{:.2},\"ignored\":[{}],\"triangles\":{}}}", count, total.round() as u64, used, ignored, model.tris.len());
+    p.done(100);
+    // The model always goes onto the plate.
+    let moved = if model.low[2] == 0 { String::new() } else { format!("\"moved_z_mm\":{},", mm(-model.low[2])) };
+    println!("{{{}\"layers\":{},\"seconds\":{},\"filament_mm\":{:.2},\"ignored\":[{}],\"triangles\":{}}}", moved, count, total.round() as u64, used, ignored, model.tris.len());
     Ok(())
 }

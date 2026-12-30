@@ -7,8 +7,8 @@ The slicing engine of [Slicenv](https://github.com/arximus88/slicenv), written i
 ```sh
 slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]
                  [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]
-slicenv-engine slice MODEL.stl OUT.gcode --settings FILE
-slicenv-engine capabilities # {"preview":1,"slice":1}
+slicenv-engine slice MODEL.stl OUT.gcode --settings FILE [--progress]
+slicenv-engine capabilities # {"preview":1,"slice":1,"progress":1}
 slicenv-engine --version    # slicenv-engine 0.5.0 protocol 1
 ```
 
@@ -29,7 +29,7 @@ The layers are worked on by up to 16 threads. The G-code does not depend on how 
 
 ## Walls and infill
 
-Parts that overlap or touch are merged, and slits under 0.1 mm are closed. The outer wall keeps half a line from the contour, the second one is a whole line further, and the next ones overlap a little, as in OrcaSlicer. Where a detail is thinner than a line, its contour is drawn instead, down to 0.1 mm.
+Parts that overlap or touch are merged, and slits under 0.1 mm are closed. The outer wall keeps half a line from the contour, the second one is a whole line further, and the next ones overlap a little, as in OrcaSlicer. Where a detail is thinner than a line, `preview` draws its contour, down to 0.1 mm, and `slice` a line through its middle.
 
 A place is solid if one of the next `--top` layers does not cover it, or one of the last `--bottom` layers is not under it; the rest gets lines at 45 degrees, turned on every layer and joined along the walls. E is the volume of a line with round sides, so a cube with 100 % infill weighs what it should, within 2 %.
 
@@ -48,6 +48,8 @@ Places too narrow for a line, down to 0.12 mm, get one along their middle that i
 `slice` is an experiment. It writes a whole file for one filament: machine limits, temperatures, speed and acceleration of each feature, retraction with a wipe and a lift, the fan, and slower lines on layers that would not have time to cool.
 
 `FILE` has the settings under OrcaSlicer's names, one `name = value` on a line, as in the `CONFIG_BLOCK` of its G-code. A missing setting, a value out of range or a model that does not fit on the plate is an error. So are vase mode, rafts, more than one nozzle and G-code flavours other than Marlin and Klipper. Settings that the engine knows but does not follow, such as ironing or a `honeycomb` infill, are listed under `ignored` in the report if they ask for something else than it does.
+
+With `--progress`, lines like `progress 40` go to stderr, in percent. If the lowest point of the model is not at 0, the model is put on the plate anyway, and the report says by how much in `moved_z_mm`.
 
 The start, end and layer change G-code come from the settings too, with OrcaSlicer's placeholders: `[name]`, `{expression}` and `{if}` with `{elsif}`, `{else}` and `{endif}`. A name that the engine does not know is an error, so nothing unfinished gets to a printer. For nine Bambu Lab printers with one nozzle (the A2L is not supported yet) the result is the same as OrcaSlicer 2.5.0 writes, give or take 0.002 mm.
 
