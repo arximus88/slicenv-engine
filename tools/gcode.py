@@ -95,14 +95,20 @@ class Print:
             elif code[0] == "M204" and "S" in word:
                 push = word["S"]
             elif code[0] in ("G0", "G1", "G2", "G3") and relative:
-                assert all(c[0] in ("XYZEF" if code[0] in ("G0", "G1") else "XYIJEF") for c in code[1:]), line
+                assert all(c[0] in ("XYZEF" if code[0] in ("G0", "G1") else "XYZIJEFP") for c in code[1:]), line
                 speed = word.get("F", speed)
                 assert speed > 0, line
                 to = (word.get("X", x), word.get("Y", y), word.get("Z", z))
                 far = 0.0 if x is None or to[0] is None else math.dist((x, y), to[:2])
                 feed = word.get("E", 0.0)
                 way = [(x, y), to[:2]]
-                if code[0] in ("G2", "G3") and layer >= 0:
+                if code[0] in ("G2", "G3") and layer >= 0 and "X" not in word:
+                    # A circle on the way up, all of it over the plate.
+                    r = math.hypot(word["I"], word["J"])
+                    assert back > 0 and not feed and to[2] > z and word["P"] == 1, line
+                    assert plate[0] <= x + word["I"] - r and x + word["I"] + r <= plate[2] and plate[1] <= y + word["J"] - r and y + word["J"] + r <= plate[3], line
+                    far = math.tau * r
+                elif code[0] in ("G2", "G3") and layer >= 0:
                     # The arc as short lines, with both ends as far from the centre.
                     c = (x + word["I"], y + word["J"])
                     r = math.dist(c, way[0])
@@ -130,7 +136,7 @@ class Print:
                     back = round(back - feed, 5)
                 elif "X" in word and x is not None and far >= least and not (lazy and feature == "Sparse infill"):
                     # A long way over the part is made high and with the filament pulled back.
-                    high = back > 0 and z >= min(top + hop, top + 100) - 1e-9
+                    high = back > 0 and (z >= min(top + hop, top + 100) - 1e-9 or to[2] > z >= top - 0.6)
                     assert high, line
                 x, y, z = to
         assert back > 0, "the filament is left in the nozzle"

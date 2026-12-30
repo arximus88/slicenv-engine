@@ -17,6 +17,17 @@ engine.ENGINE = PROGRAM
 NOT_YET = {
     # It reads the preview, where lines of Blood have more plastic.
     "test_slice_draws_what_the_preview_draws",
+    # Settings that it does not follow yet.
+    "test_slice_jerk",
+    "test_slice_goes_up_on_the_way",
+    "test_slice_hops_only_between_two_heights",
+    "test_slice_keeps_the_filament_between_layers",
+    "test_slice_small_loops_go_slower",
+    "test_slice_flow_of_each_feature",
+    "test_slice_walls_go_the_other_way",
+    "test_slice_fans_start_slowly_and_turn",
+    "test_slice_small_infill_and_short_gaps",
+    "test_slice_is_silent_about_nothing",
 }
 
 

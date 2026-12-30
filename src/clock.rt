@@ -36,12 +36,13 @@ pub fn times(text: &str, limits: &Limits) -> Vec<f64> {
     let (mut relative, mut relative_e) = (false, false);
     let mut speed = 0.0;
     let mut push = limits.most;
+    let mut jerk = limits.jerk;
     for (line, whole) in text.lines().enumerate() {
         spent.push(0.0);
         let mut parts = whole.split(';').next().unwrap_or("").split_whitespace();
         let code = parts.next().unwrap_or("");
         let number = match code {
-            "G0" | "G1" | "G2" | "G3" | "G4" | "G28" | "G92" | "M204" | "M400" => true,
+            "G0" | "G1" | "G2" | "G3" | "G4" | "G28" | "G92" | "M204" | "M205" | "M400" => true,
             "G90" => {
                 relative = false;
                 relative_e = false;
@@ -115,6 +116,11 @@ pub fn times(text: &str, limits: &Limits) -> Vec<f64> {
                     }
                 }
             }
+            "M205" => {
+                for a in 0..4 {
+                    jerk[a] = words[a].filter(|&v| v > 0.0).unwrap_or(jerk[a]);
+                }
+            }
             _ => {
                 if let Some(f) = words[4] {
                     speed = f / 60.0;
@@ -176,7 +182,7 @@ pub fn times(text: &str, limits: &Limits) -> Vec<f64> {
                 for a in 0..4 {
                     let change = (first[a] - last[a]).abs();
                     if change > 1.0e-9 {
-                        from = from.min(limits.jerk[a] / change);
+                        from = from.min(jerk[a] / change);
                     }
                 }
                 moves.push(Move { line, length, speed: most, push: force, from, to: 0.0 });
