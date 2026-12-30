@@ -655,10 +655,171 @@ def test_slice_names_what_it_leaves_out():
     # These ask for what the engine does anyway, also if written in another way.
     assert left(sparse_infill_pattern="grid", infill_direction="45.0", infill_wall_overlap="15%", print_sequence="by layer", bridge_density="100%", post_process="") == []
     for name, value in [("sparse_infill_pattern", "honeycomb"), ("infill_direction", "30"), ("infill_wall_overlap", "15"), ("top_surface_pattern", "concentric"),
-                        ("print_sequence", "by object"), ("reduce_crossing_wall", "1"), ("small_perimeter_threshold", "3"), ("filament_shrink", "99%"), ("post_process", "x.py")]:
+                        ("print_sequence", "by object"), ("reduce_crossing_wall", "1"),  ("filament_shrink", "99%"), ("post_process", "x.py")]:
         assert left(**{name: value}) == [name], name
     # Supports only matter if there are any.
     assert left(support_base_pattern="honeycomb") == []
+
+
+def test_slice_is_silent_about_nothing():
+    """A setting that is changed and does nothing is named, but not with the values of the usual profiles."""
+    cube = stl(box(100, 100, 0, 120, 120, 2))
+    def left(**c):
+        return json.loads(sliced(cube, **c)[0].stdout)["ignored"]
+    usual = dict(infill_anchor="400%", infill_anchor_max="20", top_bottom_infill_wall_overlap="25%", precise_outer_wall="1", resolution="0.012", machine_min_travel_rate="0,0",
+                 slice_closing_radius="0.049", gap_fill_target="nowhere", ensure_vertical_shell_thickness="ensure_all", skirt_start_angle="-135", bridge_line_width="100%")
+    assert left(**usual) == []
+    for name, value in [("wipe_inward", "1"), ("infill_anchor", "2"), ("precise_outer_wall", "0"), ("gap_fill_target", "everywhere"), ("slicing_mode", "even_odd"), ("extra_brim_width", "2")]:
+        assert left(**{name: value}) == [name], name
+    assert left(set_other_flow_ratios="1", overhang_flow_ratio="0.9") == ["overhang_flow_ratio"] and left(overhang_flow_ratio="0.9") == []
+    assert left(support_remove_small_overhang="0") == [] and left(**SUPPORT, support_remove_small_overhang="0") == ["support_remove_small_overhang"]
+
+
+def test_slice_jerk():
+    cube = stl(box(100, 100, 0, 120, 120, 2))
+    limits = {f"machine_max_jerk_{a}": "20" for a in "xy"}
+    own = dict(outer_wall_jerk="7", inner_wall_jerk="0", infill_jerk="12", top_surface_jerk="6", initial_layer_jerk="5", travel_jerk="30", initial_layer_travel_jerk="50%")
+    assert "M205" not in sliced(cube, **own)[1]
+    r, text = sliced(cube, default_jerk="9", **own, **limits)
+    Print(text)
+    seen, now, feature, layer = {}, None, None, -1
+    for line in text.splitlines():
+        layer += line == "; CHANGE_LAYER"
+        if line.startswith("; FEATURE:"):
+            feature = line[11:]
+        if m := re.fullmatch(r"M205 X(\S+) Y(\S+)", line):
+            assert m[1] == m[2]
+            now = float(m[1])
+        elif re.match(r"G1 X\S+ Y\S+ E[\d.]", line):
+            seen.setdefault((layer > 0, feature), set()).add(now)
+    # 30 is more than the printer allows, and nothing for inner walls means the usual one.
+    want = {"Outer wall": {7}, "Inner wall": {9}, "Top surface": {6}}
+    assert all(v == want.get(n, {12}) for (later, n), v in seen.items() if later), seen
+    assert {tuple(v) for (later, _), v in seen.items() if not later} == {(5,)} and "M205 X20 Y20" in text and "M205 X15 Y15" in text, seen
+    # A higher jerk makes the print shorter.
+    slow, fast = (json.loads(sliced(cube, default_jerk=j, **limits)[0].stdout)["seconds"] for j in ("2", "20"))
+    assert slow > fast, (slow, fast)
+    text = sliced(cube, default_jerk="9", gcode_flavor="klipper", accel_to_decel_enable="1", accel_to_decel_factor="25%", **limits)[1]
+    assert "SET_VELOCITY_LIMIT SQUARE_CORNER_VELOCITY=9" in text and "M204 S6000\nSET_VELOCITY_LIMIT ACCEL_TO_DECEL=1500 MINIMUM_CRUISE_RATIO=0.75\n" in text
+
+
+def test_slice_goes_up_on_the_way():
+    data = stl(box(60, 60, 0, 80, 80, 3) + box(140, 60, 0, 160, 80, 3))
+    ways = lambda text: re.findall(r"G1 X\S+ Y\S+ Z\S+", text)
+    turns = lambda text: re.findall(r"G17\nG2 Z(\S+) I(\S+) J(\S+) P1", text)
+    plain = sliced(data)[1]
+    assert not ways(plain) and not turns(plain)
+    slope = sliced(data, z_hop_types="Slope Lift", travel_slope="3")
+    p = Print(slope[1])
+    assert ways(slope[1]) and not turns(slope[1]) and json.loads(slope[0].stdout)["seconds"] < json.loads(sliced(data)[0].stdout)["seconds"]
+    # 0.4 mm up at 3 degrees are 7.6 mm along the way.
+    at, long = None, []
+    for line in slope[1].splitlines():
+        w = {k: float(v) for k, v in re.findall(r"([XYZ])(-?[\d.]+)", line.split(";")[0])} if line.startswith("G1 ") else {}
+        if len(w) == 3:
+            long.append(math.dist(at, (w["X"], w["Y"])))
+        if "X" in w:
+            at = w["X"], w["Y"]
+    assert max(long) < 11.6 and any(abs(d - 7.63) < 0.02 for d in long), sorted(set(long))[-5:]
+    assert len(p.lines) == len(Print(plain).lines)
+    spiral = sliced(data, z_hop_types="Spiral Lift")[1]
+    Print(spiral)
+    assert turns(spiral) and not ways(spiral)
+    # By itself it takes a circle only where a wall hangs over.
+    assert not turns(sliced(data, z_hop_types="Auto Lift")[1])
+    over = stl(box(60, 60, 0, 80, 80, 2) + box(59.7, 59.7, 2, 80.3, 80.3, 4) + box(140, 60, 0, 160, 80, 4))
+    both = sliced(over, z_hop_types="Auto Lift")[1]
+    Print(both)
+    assert turns(both) and ways(both)
+    # At the edge of the plate there is no room for a circle.
+    Print(sliced(stl(box(1, 1, 0, 21, 21, 2) + box(234, 1, 0, 255, 21, 2)), z_hop_types="Spiral Lift")[1])
+
+
+def test_slice_hops_only_between_two_heights():
+    data = stl(box(60, 60, 0, 80, 80, 4) + box(140, 60, 0, 160, 80, 4))
+    text = sliced(data, retract_lift_above="1", retract_lift_below="3")[1]
+    top, high = 0, {}
+    for line in text.split("; CHANGE_LAYER")[1:]:
+        top = float(re.search(r"Z_HEIGHT: (\S+)", line)[1])
+        high[top] = max(float(z) for z in re.findall(r"G1 Z([\d.]+)", line.split("; FEATURE: Custom")[0]))
+    assert all(abs(z - t - (0.4 if 0.99 < t < 3.21 else 0)) < 1e-6 for t, z in high.items() if t > 0.3), high
+
+
+def test_slice_keeps_the_filament_between_layers():
+    # A tall post: every layer starts where the last one ended.
+    post = stl(box(100, 100, 0, 104, 104, 6))
+    count = lambda **c: sliced(post, sparse_infill_density="0", top_shell_layers="0", bottom_shell_layers="0", retraction_minimum_travel="8", layer_change_gcode="", **c)[1].count("WIPE_START")
+    assert count(retract_when_changing_layer="0") < 3 < 25 < count(retract_when_changing_layer="1") == count()
+    text = sliced(post, retract_after_wipe="25%", retract_before_wipe="50%")[1]
+    ends = re.findall(r"G1 E-([\d.]+)(?: F\d+)?\n(?:M73.*\n)?; WIPE_START\n(?:G1 X.*\n)+; WIPE_END\n(?:M73.*\n)?G1 E-([\d.]+)", text)
+    assert ends and all(float(a) >= 0.4 and abs(float(b) - (0.8 - float(a)) / 4) < 1e-4 for a, b in ends), ends[:3]
+    Print(text)
+
+
+def test_slice_small_loops_go_slower():
+    hole = prism([(110 + 2 * math.cos(math.tau * i / 40), 110 - 2 * math.sin(math.tau * i / 40)) for i in range(40)], 3)
+    data = stl(box(100, 100, 0, 120, 120, 3) + hole)
+    def speeds(**c):
+        p = Print(sliced(data, slow_down_for_layer_cooling="0", enable_arc_fitting="0", **c)[1])
+        near = lambda l: math.dist(l[2], (110, 110)) < 4
+        walls = [l for l in p.lines if l[0] == 5 and l[1].endswith("wall")]
+        return {round(l[5]) for l in walls if near(l)}, {round(l[5]) for l in walls if not near(l)}
+    plain = speeds()
+    assert speeds(small_perimeter_threshold="0", small_perimeter_speed="10") == plain
+    small, large = speeds(small_perimeter_threshold="3", small_perimeter_speed="30%")
+    assert small == {60} and large == plain[1], (small, large)
+    assert speeds(small_perimeter_threshold="3", small_perimeter_speed="0")[0] == {100}
+
+
+def test_slice_flow_of_each_feature():
+    data = stl(box(100, 100, 0, 120, 120, 3))
+    def feeds(**c):
+        out = {}
+        for k, feature, a, b, e, *_ in Print(sliced(data, skirt_loops="1", skirt_distance="3", brim_type="outer_only", brim_width="2", **c)[1]).lines:
+            x = out.setdefault((k > 0, feature), [0, 0])
+            x[0] += e
+            x[1] += math.dist(a, b)
+        return {n: e / d for n, (e, d) in out.items()}
+    plain = feeds()
+    names = {"Outer wall": "outer_wall", "Inner wall": "inner_wall", "Sparse infill": "sparse_infill", "Internal solid infill": "internal_solid_infill"}
+    own = {f"{n}_flow_ratio": f"0.{90 - 5 * i}" for i, n in enumerate(names.values())}
+    # Nothing without the setting that turns them on.
+    assert feeds(**own) == plain
+    some = feeds(set_other_flow_ratios="1", first_layer_flow_ratio="1.1", brim_flow_ratio="0.8", **own)
+    for (later, feature), e in some.items():
+        want = float(own.get(f"{names.get(feature)}_flow_ratio", 1)) * (1 if later or feature in ("Skirt", "Brim") else 1.1) * (0.8 if feature == "Brim" else 1)
+        assert abs(e / plain[later, feature] - want) < 0.003, (later, feature, e / plain[later, feature], want)
+
+
+def test_slice_walls_go_the_other_way():
+    data = stl(box(100, 100, 0, 120, 120, 1) + box(105, 105, 0, 115, 115, 1, hole=True))
+    def turns(**c):
+        out = {}
+        for k, feature, a, b, *_ in Print(sliced(data, **c)[1]).lines:
+            if feature == "Outer wall" and k == 2:
+                hole = 104 < a[0] < 116 and 104 < a[1] < 116
+                out[hole] = out.get(hole, 0) + (a[0] - 110) * (b[1] - 110) - (b[0] - 110) * (a[1] - 110)
+        return out
+    usual, other = turns(), turns(wall_direction="cw")
+    assert usual[False] > 0 > usual[True] and other[True] > 0 > other[False]
+
+
+def test_slice_fans_start_slowly_and_turn():
+    cube = stl(box(100, 100, 0, 120, 120, 3))
+    side = dict(auxiliary_fan="1", additional_cooling_fan_speed="70", close_additional_fan_first_x_layers="1")
+    fan = lambda **c: [int(v) for v in re.findall(r"M106 P2 S(\d+)", sliced(cube, **side, **c)[1])]
+    assert fan() == fan(additional_fan_full_speed_layer="2") == [0, 178, 0] and fan(additional_fan_full_speed_layer="5") == [0, 44, 89, 133, 178, 0]
+    speeds = lambda **c: {int(v) for v in re.findall(r"M106 S(\d+)", sliced(cube, fan_min_speed="10", fan_max_speed="10", **c)[1])}
+    assert speeds() == {0, 26, 255} and speeds(part_cooling_fan_min_pwm="30") == {0, 77, 255}
+
+
+def test_slice_small_infill_and_short_gaps():
+    data = stl(box(100, 100, 0, 106, 106, 4))
+    sparse = lambda **c: any(l[1] == "Sparse infill" for l in Print(sliced(data, **c)[1]).lines)
+    assert sparse() and not sparse(minimum_sparse_infill_area="40")
+    thin = stl(box(100, 100, 0, 120, 101.5, 2))
+    gaps = lambda **c: sum(l[1] == "Gap infill" for l in Print(sliced(thin, **c)[1]).lines)
+    assert gaps(filter_out_gap_fill="1") == gaps() > 0 == gaps(filter_out_gap_fill="99999")
 
 
 def test_table_of_settings():

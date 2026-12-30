@@ -93,6 +93,8 @@ struct Settings {
     lone_top: bool,
     lone_first: bool,
     sparse: Pattern,
+    /// Smaller places for sparse infill are solid, in square micrometres.
+    small: f64,
 }
 
 /// Bridges from one line of sparse infill to the next.
@@ -523,7 +525,7 @@ fn sorted_out(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64
     }
     let line = spacing(w.inner, height);
     let under = if k > 0 { layer(k - 1) } else { none };
-    let mut places = infill::places(&inner, &near, layer(k + 1), under, line, if density > 0 { infill::SMALL } else { 0.0 })?;
+    let mut places = infill::places(&inner, &near, layer(k + 1), under, line, if density > 0 { set.small } else { 0.0 })?;
     if density == 100 {
         places.solid.append(&mut places.sparse);
         places.solid = contours::joined(&places.solid)?;
@@ -1194,7 +1196,7 @@ fn main() -> ExitCode {
         return usage();
     }
     let widths = Widths::all(420);
-    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3, bridge: None, inner_bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false, sparse: Pattern::Lines };
+    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3, bridge: None, inner_bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false, sparse: Pattern::Lines, small: infill::SMALL };
     let (mut width, mut inner_width) = (420, None);
     let mut i = 4;
     while i < args.len() {

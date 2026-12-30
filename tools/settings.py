@@ -36,6 +36,8 @@ PART = {
     "internal_solid_infill_pattern": "monotonic", "support_style": "лише своє дерево", "support_base_pattern": "лише прямі лінії", "support_interface_pattern": "лише прямі лінії",
     "seam_position": "немає aligned_back; береться aligned", "bridge_angle": "лише для зовнішніх мостів", 
 }
+# What the engines do in a way of their own, whatever the setting says. That is no loss, so it is not in `ignored`.
+OWN = {"independent_support_layer_height": "шари підтримок завжди ті самі, що й у деталі", "detect_narrow_internal_solid_infill": "вузькі місця завжди прямими лініями"}
 REFUSED = {"spiral_mode": "ваза", "raft_layers": "пліт", "z_offset": "зсув по висоті"}
 # Part of a feature that is not there; the setting that turns it on is named in `ignored`, or refused.
 WITHIN = [
@@ -43,25 +45,25 @@ WITHIN = [
     (r"wall_(transition|distribution|maximum)|min_bead_width|min_feature_size|initial_layer_min_bead|min_length_factor", "стінки змінної ширини (Arachne)"),
     (r"hole_to_polyhole_", "багатокутні отвори"), (r"interlocking_", "зчеплення матеріалів"), (r"zaa_", "висота за формою верху"),
     (r"adaptive_pressure_advance_", "адаптивний pressure advance"), (r"make_overhang_printable_", "звиси без підтримок"), (r"overhang_reverse_", "зворотні звиси"),
-    (r"input_shaping_|.*resonance_avoidance_speed", "гасіння вібрацій"), (r"brim_ears_", "вушка brim"), (r"small_area_infill_flow_compensation_model", "подача на малих ділянках"),
+    (r"input_shaping_|.*resonance_avoidance_speed", "гасіння вібрацій"), (r"brim_ears", "вушка brim"), (r"small_area_infill_flow_compensation_model", "подача на малих ділянках"),
     (r"max_volumetric_extrusion_rate_slope_|extrusion_rate_smoothing_", "згладжування подачі"), (r"infill_combination_max", "спільне заповнення шарів"),
     (r"skin_infill|skeleton_infill|infill_lock|infill_shift|symmetric_infill|lateral_lattice|lightning_|infill_overhang_angle|adaptive_infill|gyroid_optimized|sparse_infill_smooth|conformal_|locked_sk|infill_rotate_step|sub_top_surface_pattern", "інші візерунки заповнення"),
     (r"first_layer_flow_ratio|(outer_wall|inner_wall|overhang|sparse_infill|internal_solid_infill|gap_fill)_flow_ratio", "окремі подачі (set_other_flow_ratios)"),
     (r"extruder_clearance_|printing_by_object|print_order", "друк по одному предмету"), (r"max_travel_detour", "обхід стінок"), (r"small_perimeter_speed", "малі стінки"),
     (r"top_surface_expansion_", "розширення верху"), (r"max_bridge_length", "мости без підтримок"), (r"slowdown_(start|end)_", "сповільнення за висотою"), (r"periodic_modifier_", "періодичний модифікатор"),
-    (r"(counter|hole)_(coef|limit)|circle_compensation_|diameter_limit", "корекція кіл"), (r"single_loop_draft_shield", "захист від протягів"),
+    (r"(counter|hole)_(coef|limit)|circle_compensation_|diameter_limit", "корекція кіл"), (r"single_loop_draft_shield", "захист від протягів"), (r"support_bottom_interface_spacing", "нижній роздільний шар"), (r"fan_speedup_overhangs", "розгін вентилятора наперед"), (r"wipe_inward_distance", "витирання всередину"),
 ]
 MANY = (r"ams_|default_ams|multi_nozzle|(printer|process)_nozzle_diameter_mode|cross_part_color|handle_hotend|min_temperature_when_ec|deretract_speed_extruder|filament_(idle|metal|pre_heating|velocity|diameter_map|extruder|max_temperature|multi_colour)|extruder$|prime_|enable_prime|wipe_tower|wiping|flush|filament_(ramming|multitool|cooling|loading|unloading|stamping|tower|toolchange|map|volume_map|nozzle_map|change|prime|mixed|"
         r"minimal_purge|pre_cooling|preheat|self|is_|soluble|printable|retract_length_nc|extruder_variant|flush|adhes)|toolchange|tool_change|change_filament|mmu_|.*_filament_id$|"
         r"support_(interface_)?filament|support_interface_not_for_body|support_object_skip_flush|purge_in|single_extruder|ooze|standby|preheat|cooling_tube|parking|extra_loading|high_current|"
         r"manual_filament|machine_(load|unload|tool|hotend)|extruder_|master_extruder|physical_extruder|print_extruder|printer_extruder|grab_length|enable_(tower|filament|mixed|pre_heat|belt_purge)|"
         r"group_algo|has_filament|hotend_|nozzle_flush|retract_(length|restart_extra)_toolchange|default_nozzle_volume|nozzle_volume|long_retractions|retraction_distances|enable_long_retraction|"
-        r"filament_(long_retractions|retraction_distances)|.*_color_penetration|unloading|idle_temperature|start_end_points|required_nozzle")
+        r"filament_(long_retractions|retraction_distances)|wait_for_temp_on_wipe|support_fast_purge|(first|other)_layers?_sequence|.*_color_penetration|unloading|idle_temperature|start_end_points|required_nozzle")
 OTHER = r"imex_|is_imex|pellet|spaghetti|effect_plate|belt_|gcode_remap|build_plate_tilt|parallel_printheads|support_parallel|bed_mesh|adaptive_bed_mesh|machine_max_junction|default_junction|pellet|enable_power_loss|enable_wrapping|wrapping_|scan_first|machine_max_force|machine_bed_mass|machine_max_printed"
 SERVICE = (r"print_?host|printer_agent|host_type|bbl_use|preset_name|plugins|inherits|flashforge|default_bed|compatible_|process_notes|silent_mode|filament_colour_type|.*(notes|_colour|_settings_id|_plugin.*|_custom_(model|texture)|compatible_.*|inherits_group|_ids|thumbnails|_cost|calib.*)$|filename_format|printer_(model|variant|technology|structure)|"
            r"filament_(dev|cost|ids)|gcode_(add|comments|label|skip)|high_precision|exclude_object|use_3mf|upward|different_settings|default_(print|filament)|support_multi_bed|best_object|preferred_or|"
            r"bbl_|nozzle_(type|hrc|height)|template_custom|machine_pause|bed_temperature_formula|slicing_pipeline|nozzle_temperature_range_low|(min|max)_layer_height|print_compatible|cooling_filter|"
-           r"support_cooling_filter|volumetric_speed_coeff|use_relative|other_layers_print|first_layer_print_seq|time_cost|activate_chamber|support_chamber|chamber_minimal|bed_exclude_vol")
+           r"support_cooling_filter|thumbnails_format|fan_direction|volumetric_speed_coeff|use_relative|other_layers_print|first_layer_print_seq|time_cost|activate_chamber|support_chamber|chamber_minimal|bed_exclude_vol")
 GROUPS = [
     ("Підтримки", r".*support|tree_|enforce_|raft_|max_bridge_length|independent_support"),
     ("Обдув і охолодження", r".*fan(_|$)|slow_down|dont_slow|.*air_filtration|cooling_"),
@@ -79,7 +81,7 @@ GROUPS = [
     ("Принтер, G-code та інше", r".*"),
 ]
 MARKS = {
-    "yes": ("✅", "працює"), "part": ("◐", "працює частково"), "told": ("🔔", "не працює, рушій про це каже"), "mute": ("🔇", "не працює, а рушій мовчить"),
+    "yes": ("✅", "працює"), "part": ("◐", "працює частково"), "told": ("🔔", "не працює, рушій про це каже"), "own": ("≈", "рушій робить по-своєму"), "mute": ("🔇", "не працює, а рушій мовчить"),
     "within": ("↳", "належить до функції, якої немає"), "refused": ("⛔", "рушій відмовляється різати"), "none": ("—", "немає; у профілях Orca такого параметра теж немає"),
 }
 
@@ -120,6 +122,8 @@ def state(n, engine, within, in_orca):
         return "told"
     if n in read:
         return "yes"
+    if n in OWN:
+        return "own"
     if "enable_support" in refused and re.match(r"support_|tree_|bridge_no_support|enforce_support", n) or within:
         return "within"
     return "mute" if in_orca else "none"
@@ -142,6 +146,8 @@ def rows(names):
         notes = []
         if n in REFUSED or n in PART:
             notes.append(REFUSED.get(n) or PART[n])
+        elif n in OWN:
+            notes.append(OWN[n])
         elif "told" in states:
             notes.append("є лише " + values(engines[0][1].get(n, engines[1][1].get(n))))
         elif "within" in states:
