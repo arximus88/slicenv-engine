@@ -1192,6 +1192,8 @@ struct Pen<'a> {
     beside_inner: bool,
     /// Where the visible wall will start that comes after the inner ones.
     goal: Option<Point>,
+    /// The parts of the support on this layer: inside one of them nobody sees a drop.
+    room: Vec<Part>,
     steps: Vec<Step>,
     /// All the filament so far, in hundredths of a micrometre.
     used: u64,
@@ -1800,6 +1802,7 @@ impl<'a> Pen<'a> {
                 }
             }
             let inside = match self.at {
+                Some(at) if self.p.lazy && !self.back && feature.starts_with("Support") => within(at, points[0], &self.room),
                 Some(at) if lazy && !self.back => covered(at, points[0], now) || clear(at, points[0], now),
                 // From an inner wall to the visible one beside it there is no time for a drop.
                 Some(at) if closed && feature == "Outer wall" && self.beside_inner && !self.back && far(at, points[0]) < BESIDE => match slide(at, points[0], &self.way, now) {
@@ -1917,7 +1920,7 @@ fn somewhere(p: &mut Vec<Point>, t: f64) -> usize {
 }
 
 /// A way inside the part that is shorter may cross inner walls without pulling back.
-const COVERED: f64 = 5000.0;
+const COVERED: f64 = 20000.0;
 
 /// A way from an inner wall to the visible one that is shorter needs no pulling back.
 const BESIDE: f64 = 3000.0;
@@ -2131,6 +2134,11 @@ fn slide(a: Point, b: Point, wall: &[Point], now: &Drawing) -> Option<Vec<Point>
 /// Whether the short way from `a` to `b` stays inside the part, below what can be seen. It may cross inner walls.
 fn covered(a: Point, b: Point, now: &Drawing) -> bool {
     far(a, b) < COVERED && now.fill.iter().all(|f| hidden(f.0) || f.1.is_empty()) && now.outer.iter().all(|p| misses(a, b, p, true)) && now.thin.iter().all(|s| misses(a, b, &s.0, false))
+}
+
+/// Whether the way from `a` to `b` stays in one of the parts.
+fn within(a: Point, b: Point, parts: &[Part]) -> bool {
+    parts.iter().any(|q| contours::holds(q, a) && contours::holds(q, b) && q.iter().all(|ring| misses(a, b, ring, true)))
 }
 
 /// Whether nothing of a feature can be seen from outside.
@@ -2762,7 +2770,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     };
     p.done(35);
     let mut painter = Painter::new(&layers, set);
-    let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, jerk: 0.0, curled: HashSet::new(), way: Vec::new(), drawn: 0.0, beside_inner: false, goal: None, steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1 };
+    let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, jerk: 0.0, curled: HashSet::new(), way: Vec::new(), drawn: 0.0, beside_inner: false, goal: None, room: Vec::new(), steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1 };
     let mut fan = 0;
     let mut beside = 0;
     let mut ahead = Vec::new().into_iter();
@@ -2821,6 +2829,13 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         if k == 0 {
             pen.lines(now, "Brim", &brim, true, round, h, None)?;
         }
+        pen.room = match &hold {
+            Some(f) => {
+                let place = &f.places[f.of[k]];
+                place.body.iter().chain(place.skin.iter()).cloned().collect()
+            }
+            None => Vec::new(),
+        };
         let props = shared(&ready.support, whose.get(k), hold.as_ref().map(|f| &f.places[f.of[k]]));
         for (label, body, skin, wide) in &props {
             if *label == 0 {

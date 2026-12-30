@@ -1340,6 +1340,16 @@ def test_slice_says_more():
     assert "M981" not in sliced(stl(box(100, 100, 0, 120, 120, 2)), printer_model="Generic")[1]
 
 
+def test_slice_does_not_pull_back_inside_a_support():
+    # A wide roof on trees: a way across a branch stays in it, and no branch is wider than 7 mm.
+    roof = box(100, 100, 0, 104, 130, 14) + box(136, 100, 0, 140, 130, 14) + box(100, 100, 14, 140, 130, 15)
+    ways = {}
+    for lazy in "01":
+        p = Print(sliced(stl(roof), **{**SUPPORT, "support_type": "tree(auto)"}, reduce_infill_retraction=lazy)[1], lazy=True)
+        ways[lazy] = [math.dist(w[1], w[2]) for w in p.low if all(104.5 < q[0] < 135.5 for q in w[1:3]) and 5 < w[0] < 60]
+    assert not ways["0"] and len(ways["1"]) > 20 and max(ways["1"]) < 7.5, (len(ways["0"]), len(ways["1"]), max(ways["1"], default=0))
+
+
 def test_slice_any_object_can_be_left_out():
     legs = lambda x: box(x, 100, 0, x + 6, 120, 4) + box(x + 14, 100, 0, x + 20, 120, 4) + box(x, 100, 4, x + 20, 120, 6)
     objects = {40: legs(100), 1: legs(143), 8: box(100, 160, 0, 112, 172, 6) + box(116, 160, 0, 128, 172, 3), 300: box(170, 100, 0, 180, 110, 9)}

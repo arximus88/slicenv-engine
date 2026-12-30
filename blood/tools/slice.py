@@ -15,6 +15,7 @@ from gcode import Print, stl
 
 engine.ENGINE = PROGRAM
 NOT_YET = {
+    "test_slice_does_not_pull_back_inside_a_support",
     "test_slice_any_object_can_be_left_out",
     "test_slice_keeps_details_inside",
     "test_slice_fills_narrow_places",
