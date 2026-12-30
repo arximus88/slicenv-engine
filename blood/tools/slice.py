@@ -15,6 +15,7 @@ from gcode import Print, stl
 
 engine.ENGINE = PROGRAM
 NOT_YET = {
+    "test_slice_draws_one_line_in_thin_places",
     # It reads the preview, where lines of Blood have more plastic.
     "test_slice_draws_what_the_preview_draws",
     # Settings that it does not follow yet.

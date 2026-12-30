@@ -59,6 +59,9 @@ HIDDEN = "Sparse infill", "Internal solid infill", "Internal Bridge", "Gap infil
 
 def crosses(a, b, c, d):
     """Whether two lines go through each other, and do not only touch."""
+    # A way that ends on a round wall may go along it, and an arc is only this near to the points that it was made from.
+    if min(abs((d[0] - c[0]) * (p[1] - c[1]) - (d[1] - c[1]) * (p[0] - c[0])) for p in (a, b)) < 0.02 * math.dist(c, d):
+        return False
     side = lambda p, q, r: (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
     return side(a, b, c) * side(a, b, d) < -1e-9 and side(c, d, a) * side(c, d, b) < -1e-9
 

@@ -707,6 +707,19 @@ pub fn outset(parts: &[Part], d: f64) -> Option<Vec<Part>> {
     Some(grow(parts, d)?.parts)
 }
 
+/// How long the outline of a part is.
+pub fn round(part: &Part) -> f64 {
+    let mut long = 0.0;
+    for ring in part {
+        for i in 0..ring.len() {
+            let (a, b) = (ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }]);
+            let (x, y) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+            long += (x * x + y * y).sqrt();
+        }
+    }
+    long
+}
+
 /// The box round a part.
 pub fn frame(part: &Part) -> [i64; 4] {
     let mut b = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];

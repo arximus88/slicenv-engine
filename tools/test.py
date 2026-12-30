@@ -1257,6 +1257,40 @@ def test_slice_fills_gaps():
     assert all(abs(l[4] * math.pi * 0.875 ** 2 / math.dist(l[2], l[3]) - (1.1 - 0.84 + 0.2 * (1 - math.pi / 4)) * 0.2 * 0.98) < 0.002 for l in gap if math.dist(l[2], l[3]) > 5)
 
 
+def test_slice_draws_one_line_in_thin_places():
+    # A wall that gets from 0 to 4 mm thick: everywhere as much plastic as there is room, except where a line is too narrow.
+    data = stl(prism([(100, 100), (176, 98), (176, 102)], 1.4))
+    plain = {"elefant_foot_compensation": "0", "sparse_infill_density": "100%", "wall_loops": "3", "bottom_shell_layers": "7"}
+    for walls, least, near in (({"wall_generator": "arachne"}, 0.35, 0.11), ({"detect_thin_wall": "1"}, 0.35, 0.13), ({}, 0.9, 0.12)):
+        r, text = sliced(data, **plain, **walls)
+        assert json.loads(r.stdout)["ignored"] == [], r.stdout
+        used = {}
+        for k, feature, a, b, e, *_ in Print(text).lines:
+            if k == 3:
+                n = max(1, math.ceil(math.dist(a, b) / 0.05))
+                for i in range(n):
+                    at = int((a[0] + (b[0] - a[0]) * (i + 0.5) / n - 100) // 4)
+                    used[at] = used.get(at, 0) + e / n * math.pi * 0.875 ** 2 / 0.98 / 0.2
+        for at, plastic in used.items():
+            thick = (at * 4 + 2) * 4 / 76
+            assert thick < least or abs(plastic / (thick * 4) - 1) < near, (walls, thick, plastic / (thick * 4))
+    # The cross in a keycap: one line round it that is as wide as the wall, and starts in one place on all layers.
+    cross = lambda a, b: [(120 + x, 120 + y) for x, y in ((-a, -b), (-b, -b), (-b, -a), (b, -a), (b, -b), (a, -b), (a, b), (b, b), (b, a), (-b, a), (-b, b), (-a, b))]
+    hollow = stl(prism(cross(2.7, 1.3), 2) + prism(cross(2.1, 0.7)[::-1], 2))
+    p = Print(sliced(hollow, wall_generator="arachne", **plain)[1])
+    for k in range(1, 10):
+        lines = [l for l in p.lines if l[0] == k]
+        assert {l[1] for l in lines} == {"Outer wall"} and all(a[3] == b[2] for a, b in zip(lines, lines[1:])), k
+        assert 17 < sum(math.dist(l[2], l[3]) for l in lines) < 20 and math.dist(lines[0][2], lines[-1][3]) < 0.2
+        # The sides of the line are round, and it cuts the corners a little.
+        assert 0.84 < sum(l[4] for l in lines) * math.pi * 0.875 ** 2 / 0.98 / 0.2 / 11.52 < 1.01
+    # What is thinner than the least detail stays empty, and what has no effect is told.
+    sheet = stl(box(100, 100, 0, 130, 100.25, 2) + box(100, 110, 0, 130, 113, 2))
+    lines = lambda **c: sum(l[1] == "Outer wall" and l[2][1] < 105 and l[0] == 3 for l in Print(sliced(sheet, wall_generator="arachne", **c)[1]).lines)
+    assert lines() > 0 == lines(min_feature_size="75%") == 0
+    assert json.loads(sliced(sheet, wall_generator="arachne", wall_distribution_count="2")[0].stdout)["ignored"] == ["wall_distribution_count"]
+
+
 def test_slice_draws_arcs():
     ring = lambda r, way, n: [(120 + r * math.cos(way * i * 2 * math.pi / n), 120 + r * math.sin(way * i * 2 * math.pi / n)) for i in range(n)]
     tube = stl(prism(ring(12, 1, 200), 2) + prism(ring(9, -1, 200), 2))

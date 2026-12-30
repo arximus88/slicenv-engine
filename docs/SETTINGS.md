@@ -9,12 +9,12 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **471** | **396** | | |
-| ✅ працює | | | 217 | 172 |
+| ✅ працює | | | 222 | 172 |
 | ◐ працює частково | | | 15 | 15 |
-| 🔔 не працює, рушій про це каже | | | 112 | 80 |
+| 🔔 не працює, рушій про це каже | | | 117 | 80 |
 | ≈ рушій робить по-своєму | | | 2 | 2 |
 | 🔇 не працює, а рушій мовчить | | | 0 | 69 |
-| ↳ належить до функції, якої немає | | | 166 | 174 |
+| ↳ належить до функції, якої немає | | | 156 | 174 |
 | ⛔ рушій відмовляється різати | | | 3 | 3 |
 | — немає; у профілях Orca такого параметра теж немає | | | 44 | 44 |
 
@@ -523,7 +523,7 @@
 | `adaptive_layer_height` | ✅ | ✅ | 🔔 | 🔇 | є лише `0` |
 | `alternate_extra_wall` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `circle_compensation_manual_offset` | — | ✅ | ↳ | ↳ | корекція кіл |
-| `detect_thin_wall` | ✅ | ✅ | 🔔 | 🔇 | є лише `0` |
+| `detect_thin_wall` | ✅ | ✅ | ✅ | 🔇 |  |
 | `elefant_foot_compensation` | ✅ | ✅ | ✅ | ✅ |  |
 | `elefant_foot_compensation_layers` | ✅ | — | 🔔 | 🔔 | є лише `1` |
 | `enable_arc_fitting` | ✅ | ✅ | ✅ | ✅ |  |
@@ -539,7 +539,7 @@
 | `hole_to_polyhole_threshold` | ✅ | — | ↳ | ↳ | багатокутні отвори |
 | `hole_to_polyhole_twisted` | ✅ | — | ↳ | ↳ | багатокутні отвори |
 | `initial_layer_line_width` | ✅ | ✅ | ✅ | ✅ |  |
-| `initial_layer_min_bead_width` | ✅ | — | ↳ | ↳ | стінки змінної ширини (Arachne) |
+| `initial_layer_min_bead_width` | ✅ | — | ✅ | ↳ | стінки змінної ширини (Arachne) |
 | `initial_layer_print_height` | ✅ | ✅ | ✅ | ✅ |  |
 | `inner_wall_line_width` | ✅ | ✅ | ✅ | ✅ |  |
 | `interlocking_beam` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
@@ -551,9 +551,9 @@
 | `layer_height` | ✅ | ✅ | ✅ | ✅ |  |
 | `line_width` | ✅ | ✅ | ✅ | ✅ |  |
 | `machine_prepare_compensation_time` | ✅ | ✅ | ✅ | ✅ |  |
-| `min_bead_width` | ✅ | ✅ | ↳ | ↳ | стінки змінної ширини (Arachne) |
-| `min_feature_size` | ✅ | ✅ | ↳ | ↳ | стінки змінної ширини (Arachne) |
-| `min_length_factor` | ✅ | — | ↳ | ↳ | стінки змінної ширини (Arachne) |
+| `min_bead_width` | ✅ | ✅ | ✅ | ↳ | стінки змінної ширини (Arachne) |
+| `min_feature_size` | ✅ | ✅ | ✅ | ↳ | стінки змінної ширини (Arachne) |
+| `min_length_factor` | ✅ | — | 🔔 | ↳ | є лише `0.5` |
 | `only_one_wall_first_layer` | ✅ | ✅ | ✅ | ✅ |  |
 | `only_one_wall_top` | ✅ | ✅ | ✅ | ✅ | у Bambu `top_one_wall_type` |
 | `outer_wall_line_width` | ✅ | ✅ | ✅ | ✅ |  |
@@ -568,15 +568,15 @@
 | `spiral_mode_max_xy_smoothing` | ✅ | ✅ | ↳ | ↳ | ваза |
 | `spiral_mode_smooth` | ✅ | ✅ | ↳ | ↳ | ваза |
 | `wall_direction` | ✅ | — | ✅ | 🔇 |  |
-| `wall_distribution_count` | ✅ | ✅ | ↳ | ↳ | стінки змінної ширини (Arachne) |
-| `wall_generator` | ✅ | ✅ | 🔔 | 🔔 | є лише `classic` |
+| `wall_distribution_count` | ✅ | ✅ | 🔔 | ↳ | є лише `1` |
+| `wall_generator` | ✅ | ✅ | ✅ | 🔔 | є лише `classic` |
 | `wall_loops` | ✅ | ✅ | ✅ | ✅ |  |
-| `wall_maximum_deviation` | ✅ | — | ↳ | ↳ | стінки змінної ширини (Arachne) |
-| `wall_maximum_resolution` | ✅ | — | ↳ | ↳ | стінки змінної ширини (Arachne) |
+| `wall_maximum_deviation` | ✅ | — | 🔔 | ↳ | є лише `0.025` |
+| `wall_maximum_resolution` | ✅ | — | 🔔 | ↳ | є лише `0.5` |
 | `wall_sequence` | ✅ | ✅ | ◐ | ◐ | немає inner/outer/inner; тоді відмова |
-| `wall_transition_angle` | ✅ | ✅ | ↳ | ↳ | стінки змінної ширини (Arachne) |
-| `wall_transition_filter_deviation` | ✅ | ✅ | ↳ | ↳ | стінки змінної ширини (Arachne) |
-| `wall_transition_length` | ✅ | ✅ | ↳ | ↳ | стінки змінної ширини (Arachne) |
+| `wall_transition_angle` | ✅ | ✅ | 🔔 | ↳ | є лише `10` |
+| `wall_transition_filter_deviation` | ✅ | ✅ | 🔔 | ↳ | є лише `25%` |
+| `wall_transition_length` | ✅ | ✅ | 🔔 | ↳ | є лише `100%` |
 | `xy_contour_compensation` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `xy_hole_compensation` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `z_offset` | ✅ | — | ⛔ | ⛔ | зсув по висоті |

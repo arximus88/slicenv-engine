@@ -145,7 +145,7 @@ impl Net {
     }
 }
 
-fn far(a: Point, b: Point) -> f64 {
+pub fn far(a: Point, b: Point) -> f64 {
     let (x, y) = ((a.0 - b.0) as f64, (a.1 - b.1) as f64);
     (x * x + y * y).sqrt()
 }
@@ -279,48 +279,63 @@ fn side(net: &Net, t: usize, i: usize) -> (Point, f64) {
     (half(a, b), far(a, b))
 }
 
-/// Takes away the short branches that go into the corners.
+/// Takes away the short branches that go into the corners. All of them are found before one goes, so that a line ends
+/// in the middle and not in one of two corners.
 fn prune(net: &Net, inside: &[bool], ways: &mut Vec<[usize; 3]>) {
-    for start in 0..ways.len() {
-        if !inside[start] || count(&ways[start]) != 1 {
-            continue;
-        }
-        let mut path = vec![start];
-        let mut long = 0.0;
-        let mut t = start;
-        let mut from = NONE;
-        let mut wide = 0.0;
-        loop {
-            let i = match (0..3).find(|&i| ways[t][i] != NONE && ways[t][i] != from) {
-                Some(i) => i,
-                None => break,
-            };
-            let (p, across) = side(net, t, i);
-            if from != NONE {
-                let back = (0..3).find(|&k| ways[t][k] == from).unwrap_or(0);
-                long += far(side(net, t, back).0, p);
-            }
-            wide = across;
-            from = t;
-            t = ways[t][i];
-            if count(&ways[t]) == 3 {
-                break;
-            }
-            path.push(t);
-            if long > wide {
-                break;
+    for _ in 0..4 {
+        let mut short: Vec<(Vec<usize>, usize)> = Vec::new();
+        for start in 0..ways.len() {
+            if inside[start] && count(&ways[start]) == 1 {
+                if let Some(found) = branch(net, ways, start) {
+                    short.push(found);
+                }
             }
         }
-        if count(&ways[t]) == 3 && long <= wide && path.last() != Some(&t) {
+        let mut done = true;
+        for (path, fork) in short {
+            // The last branch stays.
+            if count(&ways[fork]) < 2 {
+                continue;
+            }
+            let from = path[path.len() - 1];
             for i in 0..3 {
-                if ways[t][i] == from {
-                    ways[t][i] = NONE;
+                if ways[fork][i] == from {
+                    ways[fork][i] = NONE;
                 }
             }
             for &p in &path {
                 ways[p] = [NONE; 3];
             }
+            done = false;
         }
+        if done {
+            break;
+        }
+    }
+}
+
+/// The triangles from the end `start` to a fork, and the fork, if that is not further than the place is wide there.
+fn branch(net: &Net, ways: &[[usize; 3]], start: usize) -> Option<(Vec<usize>, usize)> {
+    let mut path = vec![start];
+    let mut long = 0.0;
+    let mut t = start;
+    let mut from = NONE;
+    loop {
+        let i = (0..3).find(|&i| ways[t][i] != NONE && ways[t][i] != from)?;
+        let (p, wide) = side(net, t, i);
+        if from != NONE {
+            let back = (0..3).find(|&k| ways[t][k] == from).unwrap_or(0);
+            long += far(side(net, t, back).0, p);
+        }
+        if long > wide {
+            return None;
+        }
+        from = t;
+        t = ways[t][i];
+        if count(&ways[t]) == 3 {
+            return Some((path, t));
+        }
+        path.push(t);
     }
 }
 
@@ -370,6 +385,7 @@ fn trace(net: &Net, inside: &[bool], ways: &mut Vec<[usize; 3]>, least: f64, nar
                     t = ways[t][i];
                     ways[from][i] = NONE;
                 }
+                let (points, widths) = even(&points, &widths);
                 let mut strip = smooth(&points, &widths);
                 for w in strip.1.iter_mut() {
                     *w = w.max(narrow);
@@ -381,6 +397,36 @@ fn trace(net: &Net, inside: &[bool], ways: &mut Vec<[usize; 3]>, least: f64, nar
         }
     }
     out
+}
+
+/// Goes through the middle of each piece. The sides of the triangles lean one way and then the other, so where a place
+/// gets wider their middles are left and right of the middle of it in turn.
+fn even(points: &[Point], widths: &[f64]) -> (Path, Vec<f64>) {
+    let n = widths.len();
+    if n < 3 {
+        return (points.to_vec(), widths.to_vec());
+    }
+    let ring = points[0] == points[n];
+    let mut out: Path = Vec::with_capacity(n + 2);
+    let mut wide: Vec<f64> = Vec::with_capacity(n + 1);
+    if !ring {
+        out.push(points[0]);
+        wide.push(widths[0]);
+    }
+    for i in 0..n {
+        out.push(half(points[i], points[i + 1]));
+        if i + 1 < n {
+            wide.push((widths[i] + widths[i + 1]) / 2.0);
+        }
+    }
+    if ring {
+        out.push(out[0]);
+        wide.push((widths[n - 1] + widths[0]) / 2.0);
+    } else {
+        out.push(points[n]);
+        wide.push(widths[n - 1]);
+    }
+    (out, wide)
 }
 
 /// Joins pieces that go on almost straight and are almost as wide.
