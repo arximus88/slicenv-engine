@@ -165,6 +165,8 @@ struct Model {
     size: [u64; 3],
     /// Where the lowest corner was.
     low: [i64; 3],
+    /// The number of the object that each triangle belongs to, or 0, if there are several objects.
+    labels: Vec<u16>,
 }
 
 fn word(data: &[u8], at: usize) -> u32 {
@@ -180,6 +182,7 @@ fn read_stl(data: &[u8]) -> Result<Model, String> {
         return Err(format!("{} triangles announced, the file is cut short", count));
     }
     let mut raw: Vec<[i64; 9]> = Vec::with_capacity(count);
+    let mut labels: Vec<u16> = Vec::with_capacity(count);
     let mut low = [i64::MAX; 3];
     let mut high = [i64::MIN; 3];
     for t in 0..count {
@@ -200,6 +203,8 @@ fn read_stl(data: &[u8]) -> Result<Model, String> {
             }
         }
         raw.push(v);
+        // Two bytes that the format leaves free.
+        labels.push((word(data, 84 + 50 * t + 46) >> 16) as u16);
     }
     if count == 0 {
         return Err("no triangles".to_string());
@@ -220,7 +225,51 @@ fn read_stl(data: &[u8]) -> Result<Model, String> {
     if size[0] >= LIMIT || size[1] >= LIMIT || size[2] >= LIMIT {
         return Err("the model is over 1 km across".to_string());
     }
-    Ok(Model { tris, size, low })
+    // More do not fit into the command, and one alone cannot be left out.
+    if !(2..65).contains(&names(&labels).len()) {
+        labels.clear();
+    }
+    Ok(Model { tris, size, low, labels })
+}
+
+/// The numbers that are there, without 0, from the lowest.
+fn names(labels: &[u16]) -> Vec<u16> {
+    let mut seen = vec![false; 65536];
+    for &l in labels {
+        seen[l as usize] = true;
+    }
+    (1..65536usize).filter(|&i| seen[i]).map(|i| i as u16).collect()
+}
+
+/// The object that each of the `parts` belongs to: the one with the most corners in it. `loops` are the contours
+/// before they were joined.
+fn owners(parts: &[Part], loops: &[Loop], labels: &[u16]) -> Vec<u16> {
+    let mut all: Vec<(Point, u16)> = Vec::new();
+    for (p, &l) in loops.iter().zip(labels.iter()) {
+        all.extend(p.iter().map(|&q| (q, l)));
+    }
+    all.sort_unstable();
+    parts
+        .iter()
+        .map(|part| {
+            let mut votes: Vec<(u16, usize)> = Vec::new();
+            for &q in &part[0] {
+                let i = all.partition_point(|a| a.0 < q);
+                if i < all.len() && all[i].0 == q {
+                    match votes.iter_mut().find(|v| v.0 == all[i].1) {
+                        Some(v) => v.1 += 1,
+                        None => votes.push((all[i].1, 1)),
+                    }
+                }
+            }
+            if let Some(best) = votes.iter().max_by_key(|v| (v.1, 65535 - v.0)) {
+                return best.0;
+            }
+            // Joining has moved all its corners a little.
+            let q = part[0][0];
+            all.iter().min_by(|a, b| gaps::far(a.0, q).total_cmp(&gaps::far(b.0, q))).map(|a| a.1).unwrap_or(0)
+        })
+        .collect()
 }
 
 type Seg = (u64, u64, u64, u64);
@@ -887,6 +936,8 @@ fn gap_width(wide: f64, height: u64) -> u64 {
 /// The parts of every layer.
 struct Layers {
     shapes: Vec<Vec<Part>>,
+    /// The objects that the parts of each shape belong to, if there are several.
+    labels: Vec<Vec<u16>>,
     /// Which shape each layer has.
     of: Vec<usize>,
     /// The same, but shapes that differ only by rounding are one.
@@ -899,6 +950,8 @@ struct Layers {
 struct Slab {
     /// The loops of each shape, and the parts that they make.
     shapes: Vec<(Vec<Loop>, Vec<Part>)>,
+    /// The objects that the parts of each shape belong to, if there are several.
+    labels: Vec<Vec<u16>>,
     /// Which shape each layer has.
     of: Vec<usize>,
     open_chains: usize,
@@ -910,7 +963,7 @@ fn cut(model: &Model, set: &Settings, order: &[(u64, usize)], high: &[u64], from
     let mut next = 0;
     let mut active: Vec<usize> = Vec::new();
     let mut segs: Vec<Seg> = Vec::new();
-    let mut slab = Slab { shapes: Vec::new(), of: Vec::new(), open_chains: 0, open_layers: 0 };
+    let mut slab = Slab { shapes: Vec::new(), labels: Vec::new(), of: Vec::new(), open_chains: 0, open_layers: 0 };
     for k in from..to {
         // The layer is cut half way up.
         let (h, top) = heights(k, set);
@@ -927,6 +980,9 @@ fn cut(model: &Model, set: &Settings, order: &[(u64, usize)], high: &[u64], from
         if slicing::section(&model.tris, &active, z, &mut segs) > 0 {
             return Err("a vertex is out of range".to_string());
         }
+        // So the segments are in the order of the triangles.
+        let known = !model.labels.is_empty() && segs.len() == active.len();
+        let mut whose: Vec<u16> = Vec::new();
         let (chains, open) = stitch(&segs);
         slab.open_chains += open;
         if open > 0 {
@@ -953,11 +1009,15 @@ fn cut(model: &Model, set: &Settings, order: &[(u64, usize)], high: &[u64], from
             let p = simplify(&ring, 20.0);
             if p.len() >= 3 {
                 loops.push(p.iter().map(|q| (q.0 as i64, q.1 as i64)).collect());
+                whose.push(if known { model.labels[active[chain[0]]] } else { 0 });
             }
         }
         if slab.shapes.last().map(|s| s.0 != loops).unwrap_or(true) {
             match contours::unite(&loops) {
-                Some(parts) => slab.shapes.push((loops, parts)),
+                Some(parts) => {
+                    slab.labels.push(if model.labels.is_empty() { Vec::new() } else { owners(&parts, &loops, &whose) });
+                    slab.shapes.push((loops, parts));
+                }
                 None => return Err(format!("the contours of layer {} could not be joined", k + 1)),
             }
         }
@@ -985,7 +1045,7 @@ fn survey(model: &Model, set: &Settings) -> Result<Layers, String> {
     let found = threads::all(slabs as usize, |i| cut(model, set, &order, &high, layers * i as u64 / slabs, layers * (i as u64 + 1) / slabs));
     // Straight sides give the same contours on many layers in a row: they share a shape. Others differ
     // only by rounding, and `like` has the first shape that is like it: the infill needs no more.
-    let mut all = Layers { shapes: Vec::new(), of: Vec::new(), like: Vec::new(), open_chains: 0, open_layers: 0 };
+    let mut all = Layers { shapes: Vec::new(), labels: Vec::new(), of: Vec::new(), like: Vec::new(), open_chains: 0, open_layers: 0 };
     let mut last: Vec<Loop> = Vec::new();
     for slab in found {
         let slab = slab?;
@@ -993,9 +1053,10 @@ fn survey(model: &Model, set: &Settings) -> Result<Layers, String> {
         all.open_layers += slab.open_layers;
         let mut names: Vec<usize> = Vec::new();
         let end = slab.shapes.len();
-        for (i, (loops, parts)) in slab.shapes.into_iter().enumerate() {
+        for (i, ((loops, parts), labels)) in slab.shapes.into_iter().zip(slab.labels.into_iter()).enumerate() {
             if i > 0 || all.shapes.is_empty() || loops != last {
                 all.shapes.push(parts);
+                all.labels.push(labels);
             }
             names.push(all.shapes.len() - 1);
             if i + 1 == end {
@@ -1381,7 +1442,7 @@ fn main() -> ExitCode {
     }
     if args.len() == 2 && args[1] == "capabilities" {
         // What programs can ask for, and the version of the options and the output of each command.
-        println!("{{\"preview\":1,\"slice\":1,\"progress\":1}}");
+        println!("{{\"preview\":1,\"slice\":1,\"progress\":1,\"labels\":1}}");
         return ExitCode::SUCCESS;
     }
     let progress = args.len() == 7 && args[6] == "--progress";

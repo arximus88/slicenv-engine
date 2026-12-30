@@ -7,7 +7,7 @@ import os, math, re, struct, subprocess, sys, tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from gcode import Print, area, layers, stl
+from gcode import Print, area, layers, stl, without
 
 ENGINE = sys.argv[1] if len(sys.argv) > 1 else str(Path(__file__).parent.parent / "bazel-bin/slicenv_engine")
 FACES = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4),
@@ -132,7 +132,7 @@ def test_slice_odd_corners():
 def test_capabilities():
     ask = lambda *a: subprocess.run([ENGINE, *a], capture_output=True, text=True, timeout=60)
     r = ask("capabilities")
-    assert r.returncode == 0 and r.stdout.count("\n") == 1 and json.loads(r.stdout) == {"preview": 1, "slice": 1, "progress": 1}, r
+    assert r.returncode == 0 and r.stdout.count("\n") == 1 and json.loads(r.stdout) == {"preview": 1, "slice": 1, "progress": 1, "labels": 1}, r
     # Slicenv 0.2.0 looks for this end of the line.
     assert ask("--version").stdout.strip().endswith("protocol 1") and ask("capabilities", "more").returncode == 2
 
@@ -1338,6 +1338,40 @@ def test_slice_says_more():
     text = sliced(stl(box(100, 100, 0, 120, 120, 2)), printer_model="Bambu Lab A1")[1]
     assert text.count("M981") == 2 and text.index("M981 S1") < text.index("CHANGE_LAYER") < text.rindex("; FEATURE: Internal") < text.index("M981 S0")
     assert "M981" not in sliced(stl(box(100, 100, 0, 120, 120, 2)), printer_model="Generic")[1]
+
+
+def test_slice_any_object_can_be_left_out():
+    legs = lambda x: box(x, 100, 0, x + 6, 120, 4) + box(x + 14, 100, 0, x + 20, 120, 4) + box(x, 100, 4, x + 20, 120, 6)
+    objects = {40: legs(100), 1: legs(143), 8: box(100, 160, 0, 112, 172, 6) + box(116, 160, 0, 128, 172, 3), 300: box(170, 100, 0, 180, 110, 9)}
+    tris = [(t, l) for l, ts in objects.items() for t in ts]
+    data = lambda used: stl([t for t, l in tris if l in used], [l for t, l in tris if l in used])
+    lapse = "M622 J1\\nG1 X-48 F18000\\nM623"
+    for more in ({**SUPPORT, "support_type": "tree(auto)"}, {**SUPPORT, "z_hop_types": "Spiral Lift"}, {"brim_type": "outer_only", "brim_width": "3", "z_hop": "0"}):
+        conf = {"printer_model": "Bambu Lab A1", "time_lapse_gcode": lapse, "printable_area": "-60x-10,256x-10,256x256,-60x256", **more}
+        text = sliced(data(objects), **conf)[1]
+        head = text[:text.index("; HEADER_BLOCK_END")]
+        assert "; model label id: 1,8,40,300\n" in head
+        assert {m for m in re.findall("(; start printing object, unique label id: \\d+\\nM624 .*)", text)} == {
+            f"; start printing object, unique label id: {l}\nM624 {m}AAAAAAAAA=" for l, m in ((1, "AQ"), (8, "Ag"), (40, "BA"), (300, "CA"))}
+        hop = float(more.get("z_hop", 0.4))
+        place = lambda l: (l[2][0] > 140) + 2 * (l[2][1] > 140) + 4 * (l[2][0] > 165)
+        spot = {40: 0, 1: 1, 8: 2, 300: 5}
+        full = Print(text, plate=(-60, -10, 256, 256), hop=hop)
+        shape = lambda p, keep: sorted((l[0], l[1], l[2], l[3], round(l[4], 5), l[6], l[7]) for l in p.lines if keep(l))
+        for label in objects:
+            # Whatever is left out, the printer does the same with the rest: from the right height, with its fan and acceleration.
+            rest = Print(without(text, label), plate=(-60, -10, 256, 256), hop=hop)
+            own = [l for l in rest.lines if place(l) == spot[label]]
+            assert {l[1] for l in own} <= {"Brim"}, (label, {l[1] for l in own})
+            assert shape(rest, lambda l: True) == shape(full, lambda l: place(l) != spot[label] or l[1] == "Brim"), label
+        nothing = text
+        for label in objects:
+            nothing = without(nothing, label)
+        assert "G1 X-48 F18000" in nothing and "CHANGE_LAYER" in nothing
+    # One object, too many, or another printer: no labels.
+    for text in (sliced(data([1]), printer_model="Bambu Lab A1")[1], sliced(data(objects), printer_model="Generic")[1],
+                 sliced(stl(boxes := [t for i in range(65) for t in box(20 + 3 * i, 100, 0, 22 + 3 * i, 102, 1)], [i // 12 + 1 for i in range(len(boxes))]), printer_model="Bambu Lab A1")[1]):
+        assert "M624" not in text and "label id" not in text
 
 
 def test_slice_draws_arcs():
