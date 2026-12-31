@@ -37,7 +37,7 @@ PART = {
     "seam_position": "немає aligned_back; береться aligned", "bridge_angle": "лише для зовнішніх мостів", 
 }
 # What the engines do in a way of their own, whatever the setting says. That is no loss, so it is not in `ignored`.
-OWN = {"independent_support_layer_height": "шари підтримок завжди ті самі, що й у деталі", "detect_narrow_internal_solid_infill": "вузькі місця завжди прямими лініями"}
+OWN = {"independent_support_layer_height": "шари підтримок завжди ті самі, що й у деталі", "detect_narrow_internal_solid_infill": "у Blood вузькі місця завжди прямими лініями"}
 REFUSED = {"spiral_mode": "ваза", "raft_layers": "пліт", "z_offset": "зсув по висоті"}
 # Part of a feature that is not there; the setting that turns it on is named in `ignored`, or refused.
 WITHIN = [
@@ -146,7 +146,7 @@ def rows(names):
         notes = []
         if n in REFUSED or n in PART:
             notes.append(REFUSED.get(n) or PART[n])
-        elif n in OWN:
+        elif "own" in states:
             notes.append(OWN[n])
         elif "told" in states:
             notes.append("є лише " + values(engines[0][1].get(n, engines[1][1].get(n))))

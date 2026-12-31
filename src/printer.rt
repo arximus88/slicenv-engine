@@ -699,6 +699,7 @@ impl Printer {
             lone_first: c.on("only_one_wall_first_layer"),
             beads: Some(beads),
             behind: matches!(c.first("ensure_vertical_shell_thickness"), "" | "1" | "ensure_all" | "ensure_moderate"),
+            along: c.first("detect_narrow_internal_solid_infill") != "0",
             small: c.or("minimum_sparse_infill_area", 0.0, 1.0e5, infill::SMALL / 1.0e6)? * 1.0e6,
             sparse: match c.first("sparse_infill_pattern") {
                 "grid" => Pattern::Grid,
@@ -1768,7 +1769,8 @@ impl<'a> Pen<'a> {
                         continue;
                     }
                     let p = &paths[i];
-                    if closed && !back {
+                    // A ring in the infill may start anywhere.
+                    if closed && !back || p.len() > 3 && p[0] == p[p.len() - 1] {
                         for s in 0..p.len() {
                             let d = far(at, p[s]);
                             if d < least {
@@ -1823,7 +1825,12 @@ impl<'a> Pen<'a> {
                 }
             } else {
                 points.extend(p.iter().copied());
-                if start > 0 {
+                if p.len() > 3 && p[0] == p[p.len() - 1] {
+                    points.pop();
+                    let n = points.len();
+                    points.rotate_left(start % n);
+                    points.push(points[0]);
+                } else if start > 0 {
                     points.reverse();
                 }
             }
