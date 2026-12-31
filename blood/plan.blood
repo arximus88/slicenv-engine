@@ -7,7 +7,9 @@ namespace slicenv
 priv struct Drawing {
     groups: Vec<Paths> = []
     gaps: Strips = Strips {}
-    // Which outer walls are details so thin that only their outline is drawn.
+    // Visible walls in places where there is room for only one.
+    single: Strips = Strips {}
+    // Which outer walls are dots so small that only their outline is drawn.
     thin: Vec<bool> = []
     // How well a seam is hidden at each point of the outer walls, in mm that
     // it may be further away for that.
@@ -119,6 +121,7 @@ priv fn draw_layer(stack: Stack, k: u64, p: Printer, mut w: Bench) -> Drawing fa
 
 priv fn draw_sorted(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: Bench) -> Drawing fails { Invalid } {
     let out = draw_parts(contours, stack, k, p, mut w)?
+    seat_rings(mut out.single, p)
     find_order(contours, mut out)
     out
 }
@@ -141,6 +144,9 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
     // Places that no line reaches.
     let narrow = Contours {}
     let parts: u32 = 0
+    let b = p.beads
+    // Places that lines through their middle have filled.
+    let full = Contours {}
     for i in 0..contours.rings.len() {
         if contours.rings[i].hole { continue }
         if parts > 0 { own_walls(mut out, parts - 1) }
@@ -149,30 +155,41 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
         // The middle of the last wall. What comes after it is found from
         // there, where the rough places of the outline are gone.
         let last = Contours {}
-        let drawn = match offset_island(contours, i, 0.5 * outer, mut w) {
-            .Nothing => false,
-            .Plain => {
-                append_curves(mut last, w.offset.curves)
-                add_loops(w.offset.curves, mut out.groups[OUTER])
-            },
-            .Clipped { curves } => {
-                last = move curves
-                add_thin(contours, i, last, outer, mut w, mut out)?
-                add_loops(last, mut out.groups[OUTER])
-            },
-        }
-        mark_thin(mut out, false)
-        if !drawn {
-            // Of a detail thinner than a line, the outline itself is drawn.
-            let j = i
-            while j != NONE {
-                add_loop(contours, contours.rings[j], mut out.groups[OUTER])
-                j = contours.rings[j].link
+        let split = false
+        let tip = has_tip(contours, i)
+        let fits = offset_island(contours, i, 0.5 * b.outer * outer, mut w) is .Plain
+        if !fits || tip {
+            match one_line(island(contours, i), outer, b.outer, b.thinnest, if k == 0 { b.first_narrow } else { b.narrow }, 0, mut full, mut out.single, mut w)? {
+                .Some(rest) => {
+                    split = true
+                    last = inset(rest, 0.5 * outer, mut w)
+                },
+                .None => {},
             }
-            mark_thin(mut out, true)
-            continue
         }
-        relink(mut last)
+        if !split {
+            if fits && !tip && b.outer == 1.0 { append_curves(mut last, w.offset.curves) }
+            else {
+                match offset_island(contours, i, 0.5 * outer, mut w) {
+                    .Nothing => {},
+                    .Plain => append_curves(mut last, w.offset.curves),
+                    .Clipped { curves } => { last = move curves },
+                }
+            }
+            if last.rings.is_empty() {
+                // Of a dot thinner than a line, the outline itself is drawn.
+                let one = island(contours, i)
+                let core = opened(one, 0.5 * b.thinnest, mut w)?
+                if !core.rings.is_empty() {
+                    add_loops(common(one, core, mut w)?, mut out.groups[OUTER])
+                    mark_thin(mut out, true)
+                }
+                continue
+            }
+            relink(mut last)
+        }
+        add_loops(last, mut out.groups[OUTER])
+        mark_thin(mut out, false)
         // How far the last wall reaches from its middle.
         let reach = 0.5 * spacing(paces[OUTER].width, h)
         for n in 1..count {
@@ -184,62 +201,85 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
                     let copy = Contours {}
                     append_curves(mut copy, w.offset.curves)
                     relink(mut copy)
-                    last = move copy
-                    reach = 0.5 * line
-                    add_loops(last, mut out.groups[INNER])
-                    continue
+                    if !tip {
+                        last = move copy
+                        reach = 0.5 * line
+                        add_loops(last, mut out.groups[INNER])
+                        continue
+                    }
+                    move copy
                 },
                 .Clipped { curves } => move curves,
             }
-            add_unreached(last, reach, found, step - reach, mut w, mut narrow)?
+            let deep = inset(last, reach, mut w)
+            if !found.rings.is_empty() {
+                match one_line(deep, line, b.inner, GAP_WIDTH, GAP_WIDTH, h, mut full, mut out.gaps, mut w)? {
+                    .Some(rest) => {
+                        deep = move rest
+                        found = inset(deep, step - reach, mut w)
+                    },
+                    .None => {},
+                }
+            }
+            add_unreached(deep, found, step - reach, mut w, mut narrow)?
             reach = 0.5 * line
             last = move found
             if !add_loops(last, mut out.groups[INNER]) { break }
         }
         if last.rings.is_empty() { continue }
+        // Between two walls near to each other infill would be only crumbs.
+        let deep = Contours {}
+        let channel = false
+        if !fits_all(last, reach + 0.5 * CHANNEL * line, mut w) {
+            match one_line(inset(last, reach, mut w), line, CHANNEL, GAP_WIDTH, GAP_WIDTH, h, mut full, mut out.gaps, mut w)? {
+                .Some(rest) => {
+                    deep = move rest
+                    channel = true
+                },
+                .None => {},
+            }
+        }
         // The infill does not go where a line does not fit. What is too
         // narrow for sparse infill is solid.
         let half = 0.5 * spacing(std.num.min(paces[SOLID].width, paces[TOP].width), h) - OVERLAP * line
-        let missed = false
-        let middles = Contours {}
-        for j in 0..last.rings.len() {
-            if last.rings[j].hole { continue }
-            match offset_island(last, j, reach + half, mut w) {
-                .Nothing => { missed = true },
-                .Plain => append_curves(mut middles, w.offset.curves),
-                .Clipped { curves } => {
-                    missed = true
-                    append_curves(mut middles, curves)
-                },
-            }
-        }
-        if missed {
-            relink(mut middles)
-            add_unreached(last, reach, middles, half, mut w, mut narrow)?
-        }
+        if channel { add_unreached(deep, inset(deep, half, mut w), half, mut w, mut narrow)? }
+        else if !fits_all(last, reach + half, mut w) { add_unreached(inset(last, reach, mut w), inset(last, reach + half, mut w), half, mut w, mut narrow)? }
         append_curves(mut room, inset(last, most(reach - OVERLAP * line, 0.0), mut w))
     }
     if parts > 0 { own_walls(mut out, parts - 1) }
     relink(mut narrow)
-    for i in 0..narrow.rings.len() { if !narrow.rings[i].hole { add_middle(narrow, i, h, mut out.gaps) } }
+    for i in 0..narrow.rings.len() { if !narrow.rings[i].hole { add_middle(narrow, i, GAP_LENGTH, GAP_WIDTH, h, mut out.gaps) } }
     if room.rings.is_empty() { return out }
     relink(mut room)
+    if !full.rings.is_empty() {
+        relink(mut full)
+        let filled = outset(full, OVERLAP * line + 0.002, mut w)?
+        room = without(room, filled, mut w)?
+        if room.rings.is_empty() { return out }
+    }
     room = coarse(room, 0.004)
     let around = new_outline(room, 1.0)
-    let near: Vec<Link> = []
-    let count = neighbours(stack, k, p.shell, mut around, mut near)
+    let core = core_of(room, line, mut w)
+    let covered = covered_part(stack, k, p.shell, room, 0.5 * line, mut around, mut core, mut w)?
     let small = if p.shell.infill > 0 { p.least_sparse } else { 0.0 }
     let above = if k + 1 < stack.of.len() { trimmed_shape(stack, k + 1, mut around) } else { Contours {} }
     let below = if k > 0 { trimmed_shape(stack, k - 1, mut around) } else { Contours {} }
-    let places = sort_places(room, near, count, above, below, line, small, mut w)?
+    let places = sort_places(room, move covered, above, below, mut core, line, small, mut w)?
     if p.shell.infill == 100 {
         places.solid = together(places.solid, places.sparse, mut w)?
         places.sparse = Contours {}
     }
+    if !places.solid.rings.is_empty() {
+        let scrap = Contours {}
+        match one_line(places.solid, line, CHANNEL, GAP_WIDTH, GAP_WIDTH, h, mut scrap, mut out.gaps, mut w)? {
+            .Some(rest) => { places.solid = move rest },
+            .None => {},
+        }
+    }
     let cos = HALF_ROOT
     let sin = if k & 1 == 1 { -HALF_ROOT } else { HALF_ROOT }
     if k > 0 && p.shell.infill < 100 && !places.solid.rings.is_empty() {
-        draw_over(stack, k, p, mut places, room, mut around, cos, sin, mut w, mut out)?
+        draw_over(stack, k, p, mut places, room, mut around, mut core, cos, sin, mut w, mut out)?
     }
     if k > 0 {
         let gap = spacing(paces[BRIDGE].width, h)
@@ -296,12 +336,12 @@ priv fn sparse_below(stack: Stack, k: u64, p: Printer, room: Contours, mut w: Be
     let inner = if stack.of[k] == stack.of[j] { copy_of(room) } else { coarse(inset(layer_shape(stack, j), depth_of_walls(p, j), mut w), 0.004) }
     if inner.rings.is_empty() { return inner }
     let around = new_outline(inner, 1.0)
-    let near: Vec<Link> = []
-    let count = neighbours(stack, j, p.shell, mut around, mut near)
+    let line = spacing(paces_of(p, j)[INNER].width, height_of(p.shell, j))
+    let core = core_of(inner, line, mut w)
+    let covered = covered_part(stack, j, p.shell, inner, 0.5 * line, mut around, mut core, mut w)?
     let above = trimmed_shape(stack, k, mut around)
     let below = if j > 0 { trimmed_shape(stack, j - 1, mut around) } else { Contours {} }
-    let line = spacing(paces_of(p, j)[INNER].width, height_of(p.shell, j))
-    let places = sort_places(inner, near, count, above, below, line, if p.shell.infill > 0 { p.least_sparse } else { 0.0 }, mut w)?
+    let places = sort_places(inner, move covered, above, below, mut core, line, if p.shell.infill > 0 { p.least_sparse } else { 0.0 }, mut w)?
     move places.sparse
 }
 
@@ -309,19 +349,16 @@ priv fn sparse_below(stack: Stack, k: u64, p: Printer, room: Contours, mut w: Be
 // and takes them away from the others. No layer waits for another one, so
 // where the last one is sparse is found again here, but only if the outlines
 // round it leave such a place. `around` is the outline of the infill, `room`.
-priv fn draw_over(stack: Stack, k: u64, p: Printer, mut places: Places, room: Contours, mut around: Outline, cos: f64, sin: f64, mut w: Bench, mut out: Drawing) fails { Invalid } {
-    let edges: Vec<Link> = []
-    let count = neighbours(stack, k - 1, p.shell, mut around, mut edges)
-    if count == NONE { return }
-    let hollow = copy_of(places.solid)
-    if count > 0 {
-        add_edges(places.solid, SURE, mut edges)
-        hollow = resolve(move edges, .AtLeast(count.to_i64() + SURE.to_i64()), mut w)?
-    }
+priv fn draw_over(stack: Stack, k: u64, p: Printer, mut places: Places, room: Contours, mut around: Outline, mut core: Core, cos: f64, sin: f64, mut w: Bench, mut out: Drawing) fails { Invalid } {
     let line = spacing(paces_of(p, k)[SOLID].width, height_of(p.shell, k))
     let step = if p.shell.infill > 0 { spacing(paces_of(p, k - 1)[SPARSE].width, height_of(p.shell, k - 1)) * 100.0 / p.shell.infill.to_f64() } else { 0.0 }
     // What is narrower than the gaps below lies on enough lines.
     let half = 0.5 * most(line, step)
+    let hollow = match covered_part(stack, k - 1, p.shell, places.solid, half, mut around, mut core, mut w)? {
+        .None => { return },
+        .All => copy_of(places.solid),
+        .Part { place } => move place,
+    }
     if inset(hollow, half, mut w).rings.is_empty() { return }
     // Only few layers come this far, so now it is found exactly.
     let below = sparse_below(stack, k, p, room, mut w)?
@@ -365,28 +402,37 @@ priv fn draw_over(stack: Stack, k: u64, p: Printer, mut places: Places, room: Co
 
 priv fn mark_thin(mut out: Drawing, thin: bool) { while out.thin.len() < out.groups[OUTER].ends.len() { out.thin.push(thin) } }
 
-// Adds the outlines of what a wall `width` wide does not reach, if its
-// middle is on `middle`, but not of the thinnest hairs.
-priv fn add_thin(c: Contours, i: u64, middle: Contours, width: f64, mut w: Bench, mut out: Drawing) fails { Invalid } {
-    let one = island(c, i)
-    // Two micrometres more hide the rounding.
-    let reached = outset(middle, 0.5 * width + 0.002, mut w)?
-    let rest = without(one, reached, mut w)?
-    let core = opened(rest, 0.05, mut w)?
-    if core.rings.is_empty() { return }
-    add_loops(common(rest, core, mut w)?, mut out.groups[OUTER])
-    mark_thin(mut out, true)
+// Adds what lines `half` wide on each side do not reach of `deep`, if their
+// middles are on the outline of `middles`.
+priv fn add_unreached(deep: Contours, middles: Contours, half: f64, mut w: Bench, mut out: Contours) fails { Invalid } {
+    if deep.rings.is_empty() { return }
+    let reached = outset(middles, half + 0.002, mut w)?
+    let bare = without(deep, reached, mut w)?
+    append_curves(mut out, opened(bare, 0.5 * GAP_WIDTH, mut w)?)
 }
 
-// Adds the places inside the wall with its middle on `wall` that lines do not
-// reach, if their middles are on the outline of `middles`. The wall goes
-// `reach` inwards, and `half` of each line outwards.
-priv fn add_unreached(wall: Contours, reach: f64, middles: Contours, half: f64, mut w: Bench, mut out: Contours) fails { Invalid } {
-    let rest = inset(wall, reach, mut w)
-    if rest.rings.is_empty() { return }
-    let reached = outset(middles, half + 0.002, mut w)?
-    let bare = without(rest, reached, mut w)?
-    append_curves(mut out, opened(bare, 0.5 * GAP_WIDTH, mut w)?)
+// Whether nothing of `c` gets lost `by` further inside.
+priv fn fits_all(c: Contours, by: f64, mut w: Bench) -> bool {
+    for i in 0..c.rings.len() { if !c.rings[i].hole && (has_tip(c, i) || !(offset_island(c, i, by, mut w) is .Plain)) { return false } }
+    true
+}
+
+// What is inside the walls of each shape.
+priv fn find_deep(mut stack: Stack, p: Printer) needs { std.tasks.Tasks } {
+    let b = p.beads
+    let outer = p.paces[OUTER].width.to_f64() / 1000.0
+    let walls = depth_of_walls(p, 1)
+    let depth = most(walls, most(0.5 * b.outer * outer, 0.5 * walls))
+    let numbers: Vec<u64> = []
+    for i in 0..stack.shapes.len() { numbers.push(i) }
+    let all = std.tasks.par_map_dynamic(numbers, 1, { i =>
+        let w = Bench {}
+        coarse(inset(stack.shapes[i].contours, depth, mut w), 0.008)
+    })
+    for c in move all {
+        stack.deep_crude.push(crude(c))
+        stack.deep.push(move c)
+    }
 }
 
 priv fn fill_place(c: Contours, f: u64, alone: bool, k: u64, p: Printer, cos: f64, sin: f64, mut w: Bench, mut out: Drawing) {
@@ -398,19 +444,92 @@ priv fn fill_place(c: Contours, f: u64, alone: bool, k: u64, p: Printer, cos: f6
     draw_lines(middles, line, cos, sin, !alone, true, 0.5 * line, mut out.groups[f])
 }
 
-// The edges of all the different layers that have to cover a place, and how
-// many they are. NONE if one of them is missing.
-priv fn neighbours(stack: Stack, k: u64, s: Shell, mut room: Outline, mut out: Vec<Link>) -> u64 {
-    if k < s.bottom || k + s.top >= stack.of.len() { return NONE }
-    let count: u64 = 0
+// A place without a border so narrow that no line fits into it. A layer that
+// covers the rest leaves nothing bare that a line would fill.
+priv struct Core { place: Contours = Contours {}, around: Outline = Outline {} }
+
+priv fn core_of(room: Contours, line: f64, mut w: Bench) -> Core { shrunk(room, 0.45 * line, mut w) }
+
+priv fn shrunk(c: Contours, by: f64, mut w: Bench) -> Core {
+    let place = inset(c, by, mut w)
+    let around = new_outline(place, 1.0)
+    Core { place: move place, around: move around }
+}
+
+// Whether `c` covers all of it.
+priv fn is_over(c: Contours, mut core: Core) -> bool {
+    for ring in c.rings {
+        let a = c.points[ring.end - 1]
+        for b in c.points.view_of()[ring.begin..ring.end] {
+            if side_of(mut core.around, a, b, 0.001) <= 0 { return false }
+            a = b
+        }
+    }
+    // Each part is now either in it or outside.
+    for ring in core.place.rings { if !ring.hole && !covers(c, core.place.points[ring.begin]) { return false } }
+    true
+}
+
+// What the layers that have to cover a place leave of it.
+priv enum Cover {
+    // One of them is missing.
+    None,
+    All,
+    Part { place: Contours },
+}
+
+// What the layers round layer `k` cover of `place`, which `room` goes round.
+// Nothing, if that is narrower than twice `least` everywhere.
+priv fn covered_part(stack: Stack, k: u64, s: Shell, place: Contours, least: f64, mut room: Outline, mut core: Core, mut w: Bench) -> Cover fails { Invalid } {
+    if k < s.bottom || k + s.top >= stack.of.len() { return .None }
     // Equal shapes are always next to each other.
-    for n in stack.of[k - s.bottom]..=stack.of[k + s.top] {
-        if n == stack.of[k] { continue }
-        let shape = stack.shapes[n - stack.base]
-        add_edges(trimmed(shape.rough, shape.crude, mut room), 1, mut out)
+    let low = stack.of[k - s.bottom]
+    let high = stack.of[k + s.top]
+    // Mostly the first and the last one leave the least.
+    let edges: Vec<Link> = []
+    let count: i64 = 0
+    for n in [low, high] {
+        if n == stack.of[k] || (n == high && count > 0 && low == high) { continue }
+        let other = inside_walls(stack, n, mut room)
+        if is_over(other, mut core) { continue }
+        add_edges(other, 1, mut edges)
         count += 1
     }
-    count
+    let part = Contours {}
+    let whole_place = count == 0
+    if !whole_place {
+        add_edges(place, SURE, mut edges)
+        part = resolve(move edges, .AtLeast(count + SURE.to_i64()), mut w)?
+        if inset(part, least, mut w).rings.is_empty() { return .Part { place: Contours {} } }
+    }
+    if high < low + 2 { return if whole_place { .All } else { .Part { place: move part } } }
+    // What is still to be covered, found when the first layer needs it.
+    let rest = Core {}
+    let known = whole_place
+    let more: Vec<Link> = []
+    count = 0
+    for n in (low + 1)..high {
+        if n == stack.of[k] { continue }
+        let other = inside_walls(stack, n, mut room)
+        if is_over(other, mut core) { continue }
+        if !known {
+            rest = shrunk(common(part, core.place, mut w)?, 0.02, mut w)
+            known = true
+        }
+        if !whole_place && is_over(other, mut rest) { continue }
+        add_edges(other, 1, mut more)
+        count += 1
+    }
+    if count == 0 { return if whole_place { .All } else { .Part { place: move part } } }
+    add_edges(if whole_place { copy_of(place) } else { move part }, SURE, mut more)
+    .Part { place: resolve(move more, .AtLeast(count + SURE.to_i64()), mut w)? }
+}
+
+priv fn inside_walls(stack: Stack, n: u64, mut room: Outline) -> Contours {
+    let i = n - stack.base
+    // Behind a sloping wall it is solid as well, if a wall of that layer is
+    // there.
+    if stack.deep.is_empty() { trimmed(stack.shapes[i].rough, stack.shapes[i].crude, mut room) } else { trimmed(stack.deep[i], stack.deep_crude[i], mut room) }
 }
 
 priv fn shape_at(stack: Stack, i: u64, below: u64) -> u64 {

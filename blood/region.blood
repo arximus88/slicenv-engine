@@ -611,39 +611,52 @@ priv const SMALL: f64 = 15.0
 // How many lines a bridge reaches over what it lies on.
 priv const ANCHOR: f64 = 3.0
 
-// Sorts out the places of `inner`, the layer without its walls. `near` has
-// the edges of the `count` layers that have to cover a place for it to be
-// sparse, `above` and `below` are the next ones, all of them `trimmed`. `line` is the width of a
-// line: what is thinner does not count. A place with nothing below reaches
-// a little over what is there, so that its lines have something to lie on.
-priv fn sort_places(inner: Contours, near: [Link], count: u64, above: Contours, below: Contours, line: f64, small: f64, mut w: Bench)
+// Sorts out the places of `inner`, the layer without its walls. `covered` is
+// where there are layers enough on both sides for it to be sparse, `above`
+// and `below` are the next ones, both `trimmed`, and `core` is that of
+// `inner`. `line` is the width of a line: what is thinner does not count. A
+// place with nothing below reaches a little over what is there, so that its
+// lines have something to lie on.
+priv fn sort_places(inner: Contours, move covered: Cover, above: Contours, below: Contours, mut core: Core, line: f64, small: f64, mut w: Bench)
     -> Places fails { Invalid } {
     let half = 0.5 * line
     let out = Places {}
-    if count == NONE {
-        // One of them is missing altogether.
-    } else if count == 0 {
-        let less = opened(inner, half, mut w)?
-        out.sparse = large(move less, small)
-    } else {
-        let edges = Vec.with_capacity<Link>(near.len() + inner.points.len())
-        for e in near { edges.push(e) }
-        add_edges(inner, SURE, mut edges)
-        let covered = resolve(move edges, .AtLeast(count.to_i64() + SURE.to_i64()), mut w)?
-        // Thin places with something missing are not worth a solid line.
-        let open = without(inner, covered, mut w)?
-        let wide = opened(open, half, mut w)?
-        let rest = without(inner, wide, mut w)?
-        let less = opened(rest, half, mut w)?
-        out.sparse = large(move less, small)
+    match covered {
+        .None => {},
+        .All => {
+            let less = opened(inner, half, mut w)?
+            out.sparse = large(move less, small)
+        },
+        .Part { place } => {
+            // Thin places with something missing are not worth a solid line.
+            let open = without(inner, place, mut w)?
+            let wide = opened(open, half, mut w)?
+            let less = if wide.rings.is_empty() { opened(inner, half, mut w)? } else {
+                let rest = without(inner, wide, mut w)?
+                opened(rest, half, mut w)?
+            }
+            out.sparse = large(move less, small)
+        },
     }
     let solid = without(inner, out.sparse, mut w)?
     if solid.rings.is_empty() { return out }
-    let bare = bare_of(solid, above, mut w)?
-    out.top = opened(bare, half, mut w)?
-    let rest = without(solid, out.top, mut w)?
-    let hanging = bare_of(rest, below, mut w)?
-    out.bottom = opened(hanging, half, mut w)?
+    let under = is_over(above, mut core)
+    let held = is_over(below, mut core)
+    if under && held {
+        out.solid = move solid
+        return out
+    }
+    if !under {
+        let bare = bare_of(solid, above, mut w)?
+        out.top = opened(bare, half, mut w)?
+    }
+    if !held {
+        let hanging = if out.top.rings.is_empty() { bare_of(solid, below, mut w)? } else {
+            let rest = without(solid, out.top, mut w)?
+            bare_of(rest, below, mut w)?
+        }
+        out.bottom = opened(hanging, half, mut w)?
+    }
     if !out.bottom.rings.is_empty() && !below.rings.is_empty() {
         let wide = outset(out.bottom, ANCHOR * line, mut w)?
         let near_it = common(inner, wide, mut w)?

@@ -327,7 +327,8 @@ priv fn travel(mut n: Pen, to: XY, free: bool, p: Printer) {
     if n.arrives && !n.begun { leave_room(mut n, to, pace, p); return }
     let d = if n.known { apart(n.at, to) } else { std.f64.INFINITY }
     let pulls = (n.z != n.top && (p.pull_up || !n.known)) || !(d < p.least_travel || free)
-    if d == 0.0 && !pulls && !n.back { return }
+    // A layer may begin where the last one ended.
+    if d == 0.0 && !pulls && !n.back { lift(mut n, n.top, p); return }
     if pulls {
         pull(mut n, p)
         // Nobody knows where the start G-code leaves the nozzle. The plate is
@@ -659,19 +660,22 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
 @inline
 priv fn wall_goes_back(p: Printer, f: u64) -> bool { p.clockwise && (f == OUTER || f == INNER) }
 
-// Prints lines whose width changes on the way.
-priv fn draw_strips(mut n: Pen, d: Drawing, which: [u32], p: Printer) {
-    let s = d.gaps
+// Prints lines whose width changes on the way: gaps, or visible walls in
+// places with room for only one.
+priv fn draw_strips(mut n: Pen, d: Drawing, thin: bool, which: [u32], mut below: Outline, p: Printer) {
+    let s = if thin { d.single } else { d.gaps }
+    let f = if thin { OUTER } else { GAP }
     let paths = s.lines
     let left: Vec<u32> = []
     for j in which {
         let i = j.to_u64()
-        if p.least_gap == 0.0 || length_of(paths.points.view_of()[path_start(paths, i)..paths.ends[i]]) >= p.least_gap { left.push(j) }
+        if thin || p.least_gap == 0.0 || length_of(paths.points.view_of()[path_start(paths, i)..paths.ends[i]]) >= p.least_gap { left.push(j) }
     }
     if left.is_empty() { return }
     n.beside_inner = false
-    say(mut n, "; FEATURE: Gap infill\n")
-    let pace = paces_of(p, n.layer)[GAP]
+    say(mut n, if thin { "; FEATURE: Outer wall\n" } else { "; FEATURE: Gap infill\n" })
+    let pace = paces_of(p, n.layer)[f]
+    let usual = pace.speed
     pace.width = 0
     let line: Vec<XY> = []
     while !left.is_empty() {
@@ -695,9 +699,14 @@ priv fn draw_strips(mut n: Pen, d: Drawing, which: [u32], p: Printer) {
         let m = to - from
         line.clear()
         for j in 0..m { line.push(paths.points[if back { to - 1 - j } else { from + j }]) }
-        travel(mut n, line[0], p.lazy && n.known && !n.back && apart(n.at, line[0]) >= p.least_travel && may_drop(n.at, line[0], d, n.isle), p)
-        for j in 1..m {
-            let width = s.widths[if back { to - 1 - j } else { from + j - 1 }]
+        travel(mut n, line[0], !thin && p.lazy && n.known && !n.back && apart(n.at, line[0]) >= p.least_travel && may_drop(n.at, line[0], d, n.isle), p)
+        pace.speed = line_speed(p, f, usual, line, false)
+        let j: u64 = 0
+        while j + 1 < m {
+            j += 1
+            // Between other lines the plastic takes all the room, but a line
+            // on its own is as wide as it is.
+            let width = strip_width(s, if back { to - 1 - j } else { from + j - 1 }, thin)
             if width != pace.width {
                 pace.width = width
                 let at = n.text.len()
@@ -709,12 +718,24 @@ priv fn draw_strips(mut n: Pen, d: Drawing, which: [u32], p: Printer) {
             n.points.clear()
             n.points.push(line[j - 1])
             n.points.push(line[j])
-            draw(mut n, GAP, pace, p)
+            while thin && j + 1 < m && strip_width(s, if back { to - 2 - j } else { from + j }, thin) == width {
+                j += 1
+                n.points.push(line[j])
+            }
+            if thin && below.there {
+                let wide = width.to_f64() / 1000.0
+                cut_wall(mut n.points, mut n.gaits, mut n.curled, mut below, pace.speed, wide, 0.5 * wide, p)
+            }
+            draw(mut n, f, pace, p)
+            n.gaits.clear()
         }
         n.way.clear()
         for j in 0..m { n.way.push(line[m - 1 - j]) }
     }
 }
+
+@inline
+priv fn strip_width(s: Strips, i: u64, thin: bool) -> u64 { if thin { (s.widths[i] + 5) / 10 * 10 } else { s.widths[i] } }
 
 @inline
 priv fn waits(d: Drawing, f: u64, i: u64, done: [bool]) -> bool {
@@ -805,6 +826,9 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
         } else if !d.groups[OUTER].points.is_empty() {
             n.at = d.groups[OUTER].points[0]
             n.known = true
+        } else if !d.single.lines.points.is_empty() {
+            n.at = d.single.lines.points[0]
+            n.known = true
         }
     }
     if p.side_fan is .Some(fan) {
@@ -853,6 +877,7 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
         if count > 0 {
             n.isle = way[if turned { count - 1 - m } else { m }].to_u64()
             draw_rings(mut n, d, starts, inwards, mut below, p)
+            draw_strips(mut n, d, true, d.order.shares[LONE].lists[n.isle], mut below, p)
         }
         if m + 1 >= count {
             if may_move(lapse) {
@@ -864,7 +889,7 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
         }
         if count == 0 { break }
         for f in OVER..=SPARSE { draw_mine(mut n, d, f, d.order.shares[f].lists[n.isle], starts, mut below, p) }
-        draw_strips(mut n, d, d.order.shares[GAP].lists[n.isle], p)
+        draw_strips(mut n, d, false, d.order.shares[GAP].lists[n.isle], mut below, p)
     }
     // Before the nozzle goes up, or away to the end.
     if p.pull_up || k + 1 == job.count { pull(mut n, p) }

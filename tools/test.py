@@ -231,12 +231,12 @@ def test_slice_pulls_back_over_what_is_seen():
     Print(lazy, lazy=True)
     # Under the top surface the way between the towers is free, across it is not.
     def bare(text, z):
-        """The long ways with the filament not pulled back."""
+        """The ways with the filament not pulled back that are longer than a tower is wide."""
         out, at, back = [], None, True
         for line in text[text.index(f"; Z_HEIGHT: {z}"):].split("; CHANGE_LAYER")[0].splitlines():
             m = re.match(r"G1 X([0-9.]+) Y([0-9.]+)( E)?", line)
             to = (float(m[1]), float(m[2])) if m else at
-            if m and not m[3] and not back and at and math.dist(at, to) > 15:
+            if m and not m[3] and not back and at and math.dist(at, to) > 20:
                 out.append(line)
             at, back = to, True if " E-" in line else False if re.match("G1 E", line) else back
         return out
@@ -1292,6 +1292,14 @@ def test_slice_draws_one_line_in_thin_places():
     lines = lambda **c: sum(l[1] == "Outer wall" and l[2][1] < 105 and l[0] == 3 for l in Print(sliced(sheet, wall_generator="arachne", **c)[1]).lines)
     assert lines() > 0 == lines(min_feature_size="75%") == 0
     assert json.loads(sliced(sheet, wall_generator="arachne", wall_distribution_count="2")[0].stdout)["ignored"] == ["wall_distribution_count"]
+
+
+def test_slice_goes_up_where_the_last_layer_ended():
+    # A line there and one back over it: no way between them, but the nozzle has to go up. `Print` finds it if not.
+    for walls in (1, 2):
+        steps = [t for i in range(walls) for k in range(6) for t in box(100 + i, 100 + 2 * i, k * 0.2, 112 + i + k // 2 % 2 * 0.3, 100.4 + 2 * i, (k + 1) * 0.2)]
+        text = sliced(stl(steps), retract_when_changing_layer="0", retraction_minimum_travel="3")[1]
+        assert {l[0] for l in Print(text, lazy=True, least=3).lines} == set(range(6)), walls
 
 
 def test_slice_keeps_details_inside():

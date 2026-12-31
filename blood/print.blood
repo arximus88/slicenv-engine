@@ -493,6 +493,7 @@ priv fn slice(input: str, output: str, settings: str, tells: bool) -> str
     check_place(area, tall, p)?
     let stack = outlines(data.view_of(), mesh, s)?
     stack.low = Point { x: area[0].to_f64() / 1000.0, y: area[1].to_f64() / 1000.0 }
+    if p.behind && p.shell.infill < 100 { find_deep(mut stack, p) }
     let holes: u64 = 0
     for i in stack.of { if stack.shapes[i].open > 0 { holes += 1 } }
     if holes > 0 { fail Invalid { reason: "the mesh has holes on $holes layers" } }
