@@ -330,7 +330,11 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
             // Beside a wall it would touch the part, so it goes away from there before it goes anywhere else.
             let clear = shut[class].2.at(j);
             if !met && within(clear, whole(wish)) {
-                if let Some(q) = way_out(clear, b.at) {
+                // Along the wall, if that is on its way.
+                let along = if within(clear, whole(b.at)) { None } else { way_out(clear, wish).filter(|&q| far(q, b.at) <= g.lean * 1.05 + 3.0 && !within(walls, whole(q))) };
+                if let Some(q) = along {
+                    wish = q;
+                } else if let Some(q) = way_out(clear, b.at) {
                     let d = far(q, b.at);
                     let step = g.lean.min(d);
                     let away = if d > 0.0 { (b.at.0 + (q.0 - b.at.0) / d * step, b.at.1 + (q.1 - b.at.1) / d * step) } else { q };

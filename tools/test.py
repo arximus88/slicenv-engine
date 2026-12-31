@@ -1357,6 +1357,30 @@ def test_slice_leaves_tiny_overhangs_alone():
     assert held(knob(0.7, 1.4), support_remove_small_overhang="0")
 
 
+def test_slice_branches_meet_round_a_wall():
+    # A round post with two tongues near its top, one on each side of its right side. The post bulges between
+    # the two branches, so they have to go along it to become one.
+    n = 48
+    round_ = [(110 + 8 * math.cos(2 * math.pi * i / n), 110 + 8 * math.sin(2 * math.pi * i / n)) for i in range(n)]
+    post = [tuple((x, y, z * 30) for x, y, z in t) for t in prism(round_)]
+    r, text = sliced(stl(post + box(112, 114, 28, 121, 118, 30) + box(112, 102, 28, 121, 106, 30)), **{**SUPPORT, "support_type": "tree(auto)"})
+    assert r.returncode == 0, r
+    islands = {}
+    for l in Print(text, lazy=True).lines:
+        if l[1].startswith("Support"):
+            (x0, y0), (x1, y1) = l[2][:2], l[3][:2]
+            here = [min(x0, x1) - 0.5, min(y0, y1) - 0.5, max(x0, x1) + 0.5, max(y0, y1) + 0.5]
+            rest = []
+            for o in islands.get(l[0], []):
+                if o[0] < here[2] and o[2] > here[0] and o[1] < here[3] and o[3] > here[1]:
+                    here = [min(o[0], here[0]), min(o[1], here[1]), max(o[2], here[2]), max(o[3], here[3])]
+                else:
+                    rest.append(o)
+            islands[l[0]] = rest + [here]
+    count = [len(islands[k]) for k in sorted(islands)]
+    assert count[10] == 1 and max(count) >= 2, count
+
+
 def test_slice_support_has_a_floor_on_the_part():
     # A roof over a wide foot: the support stands on the foot, and on the plate beside it.
     shape = stl(box(100, 100, 0, 130, 130, 2) + box(100, 100, 2, 104, 130, 10) + box(100, 100, 10, 145, 130, 12))
