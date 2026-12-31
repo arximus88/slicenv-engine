@@ -144,7 +144,7 @@ priv fn look_at_over(stack: Stack, k: u64, over: Contours, last: Contours, n: Ne
         let ring = over.rings[i]
         if ring.hole { out.push(Look { keep: false, touches: [] }); continue }
         let one = island(over, i)
-        let keep = too_big(ring.lo, ring.hi, n.line)
+        let keep = is_wide(one, n.line, mut w)
         if !keep {
             // Something may start here in the air, or reach out far.
             if !known { near = outset(below, FAR_OUT, mut w)?; known = true }
@@ -170,18 +170,29 @@ priv fn look_at_over(stack: Stack, k: u64, over: Contours, last: Contours, n: Ne
     out
 }
 
-@inline
-priv fn too_big(lo: Point, hi: Point, line: f64) -> bool {
-    let x = hi.x - lo.x
-    let y = hi.y - lo.y
-    least(x, y) >= 2.0 * line || most(x, y) >= 5.0 * line
+// Whether what is left of `c` a line further in is still two lines wide.
+priv fn is_wide(c: Contours, line: f64, mut w: Bench) -> bool {
+    if narrow_side(c) < 4.0 * line { return false }
+    narrow_side(inset(c, line, mut w)) >= 2.0 * line
+}
+
+// The shorter side of the box round all of `c`.
+priv fn narrow_side(c: Contours) -> f64 {
+    if c.rings.is_empty() { return 0.0 }
+    let lo = c.rings[0].lo
+    let hi = c.rings[0].hi
+    for ring in c.rings {
+        lo = Point { x: least(lo.x, ring.lo.x), y: least(lo.y, ring.lo.y) }
+        hi = Point { x: most(hi.x, ring.hi.x), y: most(hi.y, ring.hi.y) }
+    }
+    least(hi.x - lo.x, hi.y - lo.y)
 }
 
 // Of the places `over` that hang over in the layers `which`, those that need
 // a support. Places in layers one after the other that touch belong together.
-// If all of them together are less than two lines wide and five long, the
-// print can do without, unless something starts there in the air or reaches
-// out far.
+// A ledge in one layer can do without if it is less than four lines wide,
+// however long it is, and a slope if all of it is less than two, unless
+// something starts there in the air or reaches out far.
 priv fn needed_ones(stack: Stack, which: [u64], move over: Vec<Contours>, n: Need) -> Vec<Contours> needs { std.tasks.Tasks } fails { Invalid } {
     let numbers: Vec<u64> = []
     for i in 0..which.len() { numbers.push(i) }
@@ -193,8 +204,6 @@ priv fn needed_ones(stack: Stack, which: [u64], move over: Vec<Contours>, n: Nee
     // Each ring points to another one of its group, and the first to itself.
     let group: Vec<u64> = []
     let keep: Vec<bool> = []
-    let low: Vec<Point> = []
-    let high: Vec<Point> = []
     let from: Vec<u64> = []
     let layer: u64 = 0
     for one in move looked {
@@ -204,8 +213,6 @@ priv fn needed_ones(stack: Stack, which: [u64], move over: Vec<Contours>, n: Nee
             let me = group.len()
             group.push(me)
             keep.push(places[r].keep)
-            low.push(over[layer].rings[r].lo)
-            high.push(over[layer].rings[r].hi)
             for t in places[r].touches {
                 let a = root_of(group, from[layer - 1] + t)
                 let b = root_of(group, me)
@@ -214,11 +221,42 @@ priv fn needed_ones(stack: Stack, which: [u64], move over: Vec<Contours>, n: Nee
                 let other = std.num.max(a, b)
                 group[other] = first
                 keep[first] = keep[a] || keep[b]
-                low[first] = Point { x: least(low[a].x, low[b].x), y: least(low[a].y, low[b].y) }
-                high[first] = Point { x: most(high[a].x, high[b].x), y: most(high[a].y, high[b].y) }
             }
         }
         layer += 1
+    }
+    // The slopes, seen from above. One place alone was looked at before.
+    let slopes: Vec<Contours> = []
+    let tops: Vec<u64> = []
+    let slope_of: Vec<u64> = Vec.filled(group.len(), NONE)
+    for i in 0..over.len() {
+        for r in 0..over[i].rings.len() {
+            let me = from[i] + r
+            let g = root_of(group, me)
+            if g == me || keep[g] { continue }
+            if slope_of[g] == NONE {
+                // The first place of a group is never in a later layer.
+                let first = i
+                while from[first] > g { first -= 1 }
+                slope_of[g] = slopes.len()
+                tops.push(g)
+                slopes.push(island(over[first], g - from[first]))
+            }
+            append_curves(mut slopes[slope_of[g]], island(over[i], r))
+        }
+    }
+    let wide = std.tasks.par_map_dynamic(slopes, 1, { some =>
+        let w = Bench {}
+        try {
+            // Over many layers the places are strips with room between
+            // them, and they count as one.
+            if narrow_side(some) < 2.0 * n.line { false } else { is_wide(outset(some, n.line, mut w)?, n.line, mut w) }
+        }
+    })
+    let s: u64 = 0
+    for one in move wide {
+        if (move one)? { keep[tops[s]] = true }
+        s += 1
     }
     let out: Vec<Contours> = []
     for i in 0..over.len() {
@@ -227,7 +265,7 @@ priv fn needed_ones(stack: Stack, which: [u64], move over: Vec<Contours>, n: Nee
         for r in 0..over[i].rings.len() {
             if over[i].rings[r].hole { continue }
             let g = root_of(group, from[i] + r)
-            if keep[g] || too_big(low[g], high[g], n.line) { append_curves(mut some, island(over[i], r)) } else { all = false }
+            if keep[g] { append_curves(mut some, island(over[i], r)) } else { all = false }
         }
         if all { out.push(over[i].clone()) } else {
             relink(mut some)
