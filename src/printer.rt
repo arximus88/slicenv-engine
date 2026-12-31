@@ -1474,7 +1474,8 @@ impl<'a> Pen<'a> {
         };
         let pull = self.z != self.top && (p.pull_up || self.at.is_none()) || !(d < p.least_travel || inside);
         if d == 0.0 && !pull && !self.back {
-            return;
+            // A layer may begin where the last one ended.
+            return self.lift(self.top);
         }
         let pace = if self.first { p.first_travel } else { p.travel };
         if pull {

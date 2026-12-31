@@ -1,0 +1,176 @@
+// SPDX-License-Identifier: Apache-2.0
+// Places where two lines next to each other have no room. One line through
+// the middle takes their place, as wide as the place is there.
+namespace slicenv
+
+// Up to how many lines wide a place gets only one: between visible walls, and
+// between inner ones. What is thinner than `thinnest` stays empty, and no
+// visible line is narrower than `narrow`, or than `first_narrow` on the first
+// layer, in millimetres.
+@derive(Copy)
+priv struct Beads { outer: f64, inner: f64, thinnest: f64, narrow: f64, first_narrow: f64 }
+
+// The same for what is left between walls, and for solid strips.
+priv const CHANNEL: f64 = 2.0
+
+// Splits `parts` into places for lines `line` wide on both sides, which it
+// gives back, and lines through the middle of the places that are too narrow
+// for that, which `full` gets. None if there are no such places. The lines
+// are as wide as the place, and `height` high ones a little more, if they are
+// between others. If `height` is 0, they are not.
+priv fn one_line(parts: Contours, line: f64, limit: f64, thinnest: f64, narrow: f64, height: u64, mut full: Contours, mut out: Strips, mut w: Bench) -> Option<Contours> fails { Invalid } {
+    let half = 0.5 * limit * line
+    let rest = Contours {}
+    let found = false
+    for i in 0..parts.rings.len() {
+        if parts.rings[i].hole { continue }
+        let core = match offset_island(parts, i, half, mut w) {
+            .Plain => {
+                if !has_tip(parts, i) {
+                    append_curves(mut rest, island(parts, i))
+                    continue
+                }
+                copy_of(w.offset.curves)
+            },
+            .Nothing => Contours {},
+            .Clipped { curves } => move curves,
+        }
+        relink(mut core)
+        // Where a narrow place gets only a little wider for a moment, the
+        // line goes on.
+        let kept = Contours {}
+        for j in 0..core.rings.len() {
+            if core.rings[j].hole { continue }
+            let one = island(core, j)
+            if line - half < 0.001 || length_round(one) >= 3.0 * line || !inset(one, line - half, mut w).rings.is_empty() { append_curves(mut kept, one) }
+        }
+        relink(mut kept)
+        let part = island(parts, i)
+        let near = outset(kept, half + 0.002, mut w)?
+        let places = opened(without(part, near, mut w)?, 0.5 * thinnest, mut w)?
+        let taken = Contours {}
+        for j in 0..places.rings.len() {
+            if places.rings[j].hole { continue }
+            let lines = Strips {}
+            add_middle(places, j, line, narrow, 0, mut lines)
+            // A dot stays with the walls, and so do the tips of corners. A
+            // line ends half its width before the place does.
+            if plastic_of(lines) < 0.6 * island_area(places, j) { continue }
+            append_strips(lines, near, line, height, mut out)
+            append_curves(mut taken, island(places, j))
+        }
+        if taken.rings.is_empty() { append_curves(mut rest, part); continue }
+        relink(mut taken)
+        append_curves(mut rest, without(part, taken, mut w)?)
+        append_curves(mut full, taken)
+        found = true
+    }
+    if !found { return .None }
+    relink(mut rest)
+    .Some(rest)
+}
+
+// Whether an island has a corner so sharp that a line does not reach into it.
+priv fn has_tip(c: Contours, i: u64) -> bool {
+    let j = i
+    while j != NONE {
+        let ring = c.rings[j]
+        let p = c.points.view_of()[ring.begin..ring.end]
+        let left = (ring.area2 > 0.0) != ring.hole
+        let a = p[p.len() - 1]
+        let u = sub(a, p[p.len() - 2])
+        for b in p {
+            let v = sub(b, a)
+            let d = dot(u, v)
+            // Most corners are not even right ones.
+            if d < 0.0 && (cross(u, v) > 0.0) == left && 1.0 + d / (dot(u, u) * dot(v, v)).sqrt() < 2.0 / 9.0 { return true }
+            u = v
+            a = b
+        }
+        j = ring.link
+    }
+    false
+}
+
+priv fn length_round(c: Contours) -> f64 {
+    let sum = 0.0
+    for ring in c.rings {
+        let a = c.points[ring.end - 1]
+        for b in c.points.view_of()[ring.begin..ring.end] {
+            sum += dot(sub(b, a), sub(b, a)).sqrt()
+            a = b
+        }
+    }
+    sum
+}
+
+// How much of a place the lines fill, in square millimetres.
+priv fn plastic_of(s: Strips) -> f64 {
+    let sum = 0.0
+    for j in 0..s.lines.ends.len() {
+        let from = path_start(s.lines, j)
+        let first = s.widths[from].to_f64() / 1000.0
+        sum += first * first
+        for i in from..(s.lines.ends[j] - 1) { sum += s.widths[i].to_f64() / 1000.0 * apart(s.lines.points[i], s.lines.points[i + 1]) }
+    }
+    sum
+}
+
+// Adds the lines, and lets those that end short of a wide place go on until
+// they are in it.
+priv fn append_strips(s: Strips, near: Contours, line: f64, height: u64, mut out: Strips) {
+    for j in 0..s.lines.ends.len() {
+        let from = path_start(s.lines, j)
+        let to = s.lines.ends[j]
+        let begin = out.lines.points.len()
+        for i in from..to {
+            out.lines.points.push(s.lines.points[i])
+            let wide = least(s.widths[i].to_f64(), 2000.0 * line)
+            out.widths.push(if i + 1 == to { 0 } else { whole(wide + height.to_f64() * 0.21460183660255172).to_u64() })
+        }
+        let end = out.lines.points.len()
+        out.lines.ends.push(end)
+        if s.lines.points[from] == s.lines.points[to - 1] { continue }
+        out.lines.points[begin] = goes_on(out.lines.points[begin + 1], out.lines.points[begin], s.widths[from].to_f64() / 1000.0, near, line)
+        out.lines.points[end - 1] = goes_on(out.lines.points[end - 2], out.lines.points[end - 1], s.widths[to - 2].to_f64() / 1000.0, near, line)
+    }
+}
+
+// Where a line from `a` that ends at `b` has to end to get into `near`.
+priv fn goes_on(a: XY, b: XY, wide: f64, near: Contours, line: f64) -> XY {
+    let long = apart(a, b)
+    let far = 0.25 * line
+    for k in 1..17u64 {
+        let d = 0.5 * far * k.to_f64()
+        if d > 1.5 * wide { break }
+        let p = towards(a, b, long + d)
+        if covers(near, Point { x: p.x.to_f64() / 1000.0, y: p.y.to_f64() / 1000.0 }) { return if d > far { towards(a, b, long + d - far) } else { b } }
+    }
+    b
+}
+
+// A ring starts where a visible seam would be, and ends short of that.
+priv fn seat_rings(mut s: Strips, p: Printer) {
+    if p.seam is .Nearest || p.seam is .Random { return }
+    for j in 0..s.lines.ends.len() {
+        let from = path_start(s.lines, j)
+        let n = s.lines.ends[j] - 1 - from
+        if n < 3 || s.lines.points[from] != s.lines.points[from + n] { continue }
+        let points: Vec<XY> = []
+        let widths: Vec<u64> = []
+        let plain: Vec<f64> = []
+        for i in 0..n {
+            points.push(s.lines.points[from + i])
+            widths.push(s.widths[from + i])
+            plain.push(0.0)
+        }
+        let start = if p.seam is .Back { rearmost(points) } else { seam_corner(points, plain, []) }
+        for i in 0..n {
+            s.lines.points[from + i] = points[(start + i) % n]
+            s.widths[from + i] = widths[(start + i) % n]
+        }
+        let a = s.lines.points[from + n - 1]
+        let b = s.lines.points[from]
+        s.lines.points[from + n] = if p.seam_gap >= 0.001 && apart(a, b) > p.seam_gap + 0.001 { towards(b, a, p.seam_gap) } else { b }
+    }
+}

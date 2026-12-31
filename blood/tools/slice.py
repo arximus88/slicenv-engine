@@ -19,10 +19,6 @@ NOT_YET = {
     "test_slice_leaves_tiny_overhangs_alone",
     "test_slice_support_has_a_floor_on_the_part",
     "test_slice_any_object_can_be_left_out",
-    "test_slice_keeps_details_inside",
-    "test_slice_fills_narrow_places",
-    "test_slice_is_solid_behind_slopes",
-    "test_slice_draws_one_line_in_thin_places",
     # It reads the preview, where lines of Blood have more plastic.
     "test_slice_draws_what_the_preview_draws",
 }

@@ -446,6 +446,9 @@ priv struct Stack {
     // Number of the first shape that is still here, and the shape of each layer.
     base: u64 = 0
     of: Vec<u64> = []
+    // What is inside the walls of each shape, if that counts.
+    deep: Vec<Contours> = []
+    deep_crude: Vec<Crude> = []
     // The corner of the model.
     low: Point = Point { x: 0.0, y: 0.0 }
 }

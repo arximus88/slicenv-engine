@@ -13,13 +13,16 @@ priv struct Order {
     // other way round, and the middle of each part.
     way: Vec<u32> = []
     middles: Vec<XY> = []
-    // The lines of each feature in each part, last those in gaps.
+    // The lines of each feature in each part, last those in gaps and those
+    // visible ones that are alone in a thin place.
     shares: Vec<Shares> = []
     // The inner walls that are nearest to each outer one.
     mates: Shares = Shares {}
     // The box round each line of each feature but those in gaps.
     boxes: Vec<Vec<Box>> = []
 }
+
+priv const LONE: u64 = 9
 
 // A hidden way inside a part that is shorter may cross inner walls without
 // pulling back.
@@ -84,8 +87,8 @@ priv fn find_order(c: Contours, mut d: Drawing) {
     let o = Order {}
     let count = std.num.max(roots.len(), 1)
     let used = Vec.filled(count, false)
-    for f in 0..9u64 {
-        let paths = if f == GAP { d.gaps.lines } else { d.groups[f] }
+    for f in 0..10u64 {
+        let paths = if f == GAP { d.gaps.lines } else if f == LONE { d.single.lines } else { d.groups[f] }
         let of = Vec.with_capacity<u32>(paths.ends.len())
         let last: u64 = 0
         for i in 0..paths.ends.len() {
@@ -97,7 +100,7 @@ priv fn find_order(c: Contours, mut d: Drawing) {
             of.push(last.to_u32())
         }
         o.shares.push(sorted_by(of, count))
-        if f != GAP { o.boxes.push(boxes_of(paths)) }
+        if f < GAP { o.boxes.push(boxes_of(paths)) }
     }
     let outer = d.groups[OUTER]
     let inner = d.groups[INNER]
@@ -213,6 +216,16 @@ priv fn meets_feature(a: XY, b: XY, d: Drawing, f: u64, isle: u64) -> bool {
     false
 }
 
+// The same for visible lines in thin places.
+priv fn meets_lone(a: XY, b: XY, d: Drawing, isle: u64) -> bool {
+    let paths = d.single.lines
+    for j in share(d.order.shares[LONE], isle) {
+        let i = j.to_u64()
+        if meets_path(a, b, paths.points.view_of()[path_start(paths, i)..paths.ends[i]], false) { return true }
+    }
+    false
+}
+
 // Whether nobody will see a drop on the way from `a` to `b`, two points in
 // part `isle`: it stays in the part, below what can be seen, or meets no wall
 // and nothing that can be seen.
@@ -220,7 +233,7 @@ priv fn may_drop(a: XY, b: XY, d: Drawing, isle: u64) -> bool {
     let visible: [u64; 3] = [BOTTOM, BRIDGE, TOP]
     let bare = false
     for f in visible { if !share(d.order.shares[f], isle).is_empty() { bare = true } }
-    if meets_feature(a, b, d, OUTER, isle) { return false }
+    if meets_feature(a, b, d, OUTER, isle) || meets_lone(a, b, d, isle) { return false }
     if !bare && apart(a, b) < COVERED { return true }
     if meets_feature(a, b, d, INNER, isle) { return false }
     if bare { for f in visible { if meets_feature(a, b, d, f, isle) { return false } } }
@@ -252,6 +265,7 @@ priv fn stays_in(c: Contours, a: XY, b: XY) -> bool {
 // `start`, on wall `mine`.
 priv fn reaches(a: XY, start: Start, mine: u64, d: Drawing, isle: u64) -> bool {
     let b = start.at
+    if meets_lone(a, b, d, isle) { return false }
     let paths = d.groups[OUTER]
     for j in share(d.order.shares[OUTER], isle) {
         let i = j.to_u64()
