@@ -220,8 +220,8 @@ priv fn draw_lines(c: Contours, step: f64, cos: f64, sin: f64, joined: bool, ful
 
 // Two sets of lines like those of `draw_lines` that cross, both `step`
 // apart. Joined ends go along the outline from one set to the other as well,
-// and nowhere twice.
-priv fn draw_grid(c: Contours, step: f64, least: f64, mut out: Paths) {
+// and nowhere twice. All that comes out are loops that are not closed yet.
+priv fn draw_grid(c: Contours, step: f64, least: f64, mut out: Paths, mut joints: Joints) {
     let hits: Vec<Hit> = []
     let ends: Vec<u64> = []
     for r in 0..c.rings.len() {
@@ -242,22 +242,24 @@ priv fn draw_grid(c: Contours, step: f64, least: f64, mut out: Paths) {
     let place = Vec.filled(n, 0u64)
     for i in 0..n { place[sorted[i]] = i }
     // Every other piece of the outline between two ends joins them, on each
-    // loop those that are shorter together. `link` is the other end of it.
-    let link = Vec.filled(n, 0u64)
-    let long = Vec.filled(n, 0.0f64)
-    let ahead = Vec.filled(n, false)
+    // loop either the even or the odd ones. `ring` has the ends loop by loop,
+    // `long` how far it is from each to the next one.
     let ring: Vec<u64> = []
-    let first: u64 = 0
+    let long = Vec.filled(n, 0.0f64)
+    let odd: Vec<u64> = []
+    // How much longer it is with the others.
+    let more: Vec<f64> = []
     let scrap = Paths {}
+    let first: u64 = 0
     for end in ends {
-        ring.clear()
-        for i in first..end { ring.push(i) }
+        let some: Vec<u64> = []
+        for i in first..end { some.push(i) }
         first = end
-        ring.sort_unstable_by { a, b => hits[a].edge.cmp(hits[b].edge).then(hits[a].t.cmp(hits[b].t)).then(a.cmp(b)) }
+        some.sort_unstable_by { a, b => hits[a].edge.cmp(hits[b].edge).then(hits[a].t.cmp(hits[b].t)).then(a.cmp(b)) }
         let sums: [f64; 2] = [0.0, 0.0]
-        for i in 0..ring.len() {
-            let a = ring[i]
-            let b = ring[next(i, ring.len())]
+        for i in 0..some.len() {
+            let a = some[i]
+            let b = some[next(i, some.len())]
             scrap.points.clear()
             add_printed(mut scrap, hits[a].at)
             follow_outline(c, hits[a], hits[b], true, mut scrap)
@@ -265,40 +267,134 @@ priv fn draw_grid(c: Contours, step: f64, least: f64, mut out: Paths) {
             for j in 1..scrap.points.len() { long[a] += apart(scrap.points[j - 1], scrap.points[j]) }
             sums[i & 1] += long[a]
         }
-        let odd: u64 = if sums[1] < sums[0] { 1 } else { 0 }
-        for i in 0..ring.len() / 2 {
-            let a = ring[2 * i + odd]
-            let b = ring[(2 * i + odd + 1) % ring.len()]
-            link[a] = b
-            link[b] = a
-            long[b] = long[a]
-            ahead[a] = true
-        }
+        for a in some { ring.push(a) }
+        odd.push(if sums[1] < sums[0] { 1 } else { 0 })
+        more.push((sums[1] - sums[0]).abs())
+    }
+    // `link` is the other end of the piece that joins an end.
+    let link = Vec.filled(n, 0u64)
+    let ahead = Vec.filled(n, false)
+    for r in 0..ends.len() { join_ring(ring, ends, r, odd[r], mut link, mut ahead) }
+    // The lines and what joins them go round. Fewer of these loops, and with
+    // that fewer ways between them, are worth a little more plastic.
+    let loops = loop_count(sorted, place, link)
+    for r in 0..std.num.min(ends.len(), 32) {
+        if loops == 1 { break }
+        if more[r] >= JUMP * (loops - 1).to_f64() { continue }
+        join_ring(ring, ends, r, 1 - odd[r], mut link, mut ahead)
+        let now = loop_count(sorted, place, link)
+        if JUMP * now.to_f64() + more[r] < JUMP * loops.to_f64() { loops = now; continue }
+        join_ring(ring, ends, r, odd[r], mut link, mut ahead)
     }
     let used = Vec.filled(n, false)
     for i in 0..n / 2 {
-        if used[sorted[2 * i]] { continue }
-        // The lines and what joins them go round. The longest piece of the
-        // outline is left out.
         let start = sorted[2 * i]
+        if used[start] { continue }
+        let begin = out.points.len()
+        let known = joints.all.len()
         let from = start
-        let at = link[sorted[2 * i + 1]]
-        while at != start {
-            if long[at] > long[from] { from = at }
-            at = link[sorted[place[at] ^ 1]]
-        }
         while true {
             let to = sorted[place[from] ^ 1]
             used[from] = true
             used[to] = true
             add_printed(mut out, hits[from].at)
             add_printed(mut out, hits[to].at)
-            if used[link[to]] { break }
+            let a = out.points.len() - 1
             from = link[to]
             follow_outline(c, hits[to], hits[from], ahead[to], mut out)
+            if from == start { joints.all.push(Joint { a, b: begin }); break }
+            add_printed(mut out, hits[from].at)
+            joints.all.push(Joint { a, b: out.points.len() - 1 })
         }
+        if out.points.len() > begin + 1 && out.points[out.points.len() - 1] == out.points[begin] {
+            out.points.truncate(out.points.len() - 1)
+            let last = joints.all.len() - 1
+            joints.all[last].a = std.num.min(joints.all[last].a, out.points.len() - 1)
+        }
+        let paths = out.ends.len()
         end_path(mut out, least)
+        if out.ends.len() == paths { joints.all.truncate(known) } else { joints.ends.push(joints.all.len()) }
     }
+}
+
+// A piece of the outline in a loop of sparse infill, from point `a` to point
+// `b`. The loop is open at one of them, and the nozzle comes and goes there.
+@derive(Copy)
+priv struct Joint { a: u64, b: u64 }
+
+// Those of each loop, and where they end. None if there are no loops.
+priv struct Joints {
+    all: Vec<Joint> = []
+    ends: Vec<u64> = []
+}
+
+// What a way to another line is worth, in millimetres of a line.
+priv const JUMP: f64 = 2.0
+
+// Joins the ends on loop `r` in pairs, beginning with number `odd`.
+priv fn join_ring(ring: [u64], ends: [u64], r: u64, odd: u64, mut link: Vec<u64>, mut ahead: Vec<bool>) {
+    let first = if r == 0 { 0 } else { ends[r - 1] }
+    let count = ends[r] - first
+    for i in 0..count / 2 {
+        let a = ring[first + 2 * i + odd]
+        let b = ring[first + (2 * i + odd + 1) % count]
+        link[a] = b
+        link[b] = a
+        ahead[a] = true
+        ahead[b] = false
+    }
+}
+
+priv fn loop_count(sorted: [u64], place: [u64], link: [u64]) -> u64 {
+    let seen = Vec.filled(sorted.len(), false)
+    let count: u64 = 0
+    for start in sorted {
+        if seen[start] { continue }
+        count += 1
+        let at = start
+        while !seen[at] {
+            let to = sorted[place[at] ^ 1]
+            seen[at] = true
+            seen[to] = true
+            at = link[to]
+        }
+    }
+    count
+}
+
+// Where to open loop `i` of `paths` for a nozzle at `at`: at a long piece of
+// the outline, but not far away. Gives twice its number, one more if the way
+// round is backwards, and how much there is to go in vain.
+priv fn opening(paths: Paths, joints: Joints, i: u64, at: Option<XY>) -> (u64, f64) {
+    let begin = path_start(paths, i)
+    let end = paths.ends[i]
+    let first = if i == 0 { 0 } else { joints.ends[i - 1] }
+    let longest = 0.0
+    for turn in 0..2u64 {
+        let best = first * 2
+        let least_loss = std.f64.INFINITY
+        for j in first..joints.ends[i] {
+            let q = joints.all[j]
+            let long = 0.0
+            let k = q.a
+            while k != q.b {
+                let after = if k + 1 == end { begin } else { k + 1 }
+                long += apart(paths.points[k], paths.points[after])
+                k = after
+            }
+            if turn == 0 { longest = most(longest, long); continue }
+            let there = 0.0
+            let back = 0.0
+            if at is .Some(p) {
+                there = apart(p, paths.points[q.b])
+                back = apart(p, paths.points[q.a])
+            }
+            let loss = longest - long + least(there, back)
+            if loss < least_loss { least_loss = loss; best = 2 * j + (if back < there { 1 } else { 0 }) }
+        }
+        if turn == 1 { return (best, least_loss) }
+    }
+    (0, 0.0)
 }
 
 // The angle, as (cos, sin), at which the most of a bridge has both ends on

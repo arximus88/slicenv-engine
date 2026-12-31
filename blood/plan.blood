@@ -6,6 +6,8 @@ namespace slicenv
 // The lines of each feature, in the order of `Feature`.
 priv struct Drawing {
     groups: Vec<Paths> = []
+    // Where the loops of sparse infill can be open.
+    joints: Joints = Joints {}
     gaps: Strips = Strips {}
     // Visible walls in places where there is room for only one.
     single: Strips = Strips {}
@@ -304,7 +306,7 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
         let step = width * 100.0 / p.shell.infill.to_f64()
         match p.shell.pattern {
             .Lines => draw_lines(middles, step, cos, sin, true, false, width, mut out.groups[SPARSE]),
-            .Grid => draw_grid(middles, 2.0 * step, width, mut out.groups[SPARSE]),
+            .Grid => draw_grid(middles, 2.0 * step, width, mut out.groups[SPARSE], mut out.joints),
             .Gyroid => draw_gyroid(middles, stack.low, height_at(p.shell, k), step, width, mut out.groups[SPARSE]),
         }
     }
