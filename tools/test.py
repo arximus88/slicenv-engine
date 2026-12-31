@@ -1359,10 +1359,14 @@ def test_slice_leaves_tiny_overhangs_alone():
     post = box(100, 100, 0, 110, 110, 12)
     knob = lambda x, y: post + box(109, 104, 8, 110 + x, 104 + y, 9)
     for kind in ("normal(auto)", "tree(auto)"):
-        assert not held(knob(0.7, 1.4), support_type=kind) and held(knob(0.7, 3), support_type=kind) and held(knob(1.6, 1.4), support_type=kind), kind
+        # A narrow ledge holds itself however long it is, a wide one does not.
+        assert not held(knob(0.7, 1.4), support_type=kind) and not held(knob(0.9, 6), support_type=kind) and held(knob(2.4, 4), support_type=kind), kind
+        # Neither does a slope, though what each layer adds to it is as narrow.
+        slope = [t for i in range(4) for t in box(109, 102, 8 + 0.2 * i, 110.8 + 0.8 * i, 108, 8.2 + 0.2 * i)]
+        assert held(post + slope, support_type=kind), kind
         # A tip that starts in the air has nothing else to stand on.
         assert held(post + box(112, 104, 8, 113.4, 105.4, 12) + box(109, 104, 10, 113.4, 105.4, 12), support_type=kind), kind
-    assert held(knob(0.7, 1.4), support_remove_small_overhang="0")
+    assert held(knob(0.7, 1.4), support_remove_small_overhang="0") and held(knob(0.9, 6), support_remove_small_overhang="0")
 
 
 def test_slice_branches_meet_round_a_wall():
