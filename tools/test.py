@@ -1393,6 +1393,22 @@ def test_slice_branches_meet_round_a_wall():
     assert count[10] == 1 and max(count) >= 2, count
 
 
+def test_slice_fills_narrow_solid_places_along():
+    # A bar that is solid inside, 2.7 mm wide between its walls: long lines, not hundreds of short ones across it.
+    def inside(y, **c):
+        r, text = sliced(stl(box(100, 100, 0, 140, 100 + y, 2)), sparse_infill_density="100%", wall_loops="2", **c)
+        assert r.returncode == 0 and json.loads(r.stdout)["ignored"] == [], r
+        lines = [l for l in Print(text, lazy=True).lines if l[0] == 5 and l[1] in ("Internal solid infill", "Gap infill")]
+        return lines, json.loads(r.stdout)
+    along, a = inside(4.5)
+    across, b = inside(4.5, detect_narrow_internal_solid_infill="0")
+    assert len(along) < 20 and len(across) > 100, (len(along), len(across))
+    assert all(abs(l[2][1] - l[3][1]) < 0.01 or abs(l[2][0] - l[3][0]) < 3.3 for l in along)
+    assert abs(a["filament_mm"] / b["filament_mm"] - 1) < 0.02 and a["seconds"] < b["seconds"], (a, b)
+    # A wide place has the same lines as before.
+    assert inside(12) == inside(12, detect_narrow_internal_solid_infill="0")
+
+
 def test_slice_support_has_a_floor_on_the_part():
     # A roof over a wide foot: the support stands on the foot, and on the plate beside it.
     shape = stl(box(100, 100, 0, 130, 130, 2) + box(100, 100, 2, 104, 130, 10) + box(100, 100, 10, 145, 130, 12))
@@ -1490,9 +1506,9 @@ def test_slice_draws_arcs():
             assert min(abs(math.dist(l[2], (120, 120)) - r) for r in (11.79, 9.21)) < 0.013, l
     walls = lambda text: len(re.findall(r"^G[123] X.* E", text.split("; CHANGE_LAYER")[5].split("FEATURE: Outer wall")[1].split("; FEATURE")[0], re.M))
     assert walls(b) < walls(a) / 5, (walls(a), walls(b))
-    # The time is about the same, whatever limits the acceleration. On an arc there are no corners to slow down at.
+    # The time of the walls is about the same, whatever limits the acceleration. On an arc there are no corners to slow down at.
     for c in ({k: "0" for k in PRINTER if k.endswith("_acceleration")}, {"machine_max_acceleration_x": "200", "machine_max_acceleration_y": "200", "machine_max_jerk_x": "1", "machine_max_jerk_y": "1"}):
-        x, y = (json.loads(sliced(tube, enable_arc_fitting=v, slow_down_for_layer_cooling="0", **c)[0].stdout)["seconds"] for v in ("0", "1"))
+        x, y = (json.loads(sliced(tube, enable_arc_fitting=v, slow_down_for_layer_cooling="0", detect_narrow_internal_solid_infill="0", **c)[0].stdout)["seconds"] for v in ("0", "1"))
         assert abs(x - y) < 0.2 * x, (x, y)
     # What has corners keeps them.
     for shape in (ring(12, 1, 12), ring(3, 1, 16), [(100, 100), (120, 100), (120, 120), (100, 120)]):

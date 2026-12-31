@@ -96,6 +96,8 @@ struct Settings {
     beads: Option<Beads>,
     /// Whether the inside is solid behind the walls of the layers nearby, too.
     behind: bool,
+    /// Whether narrow solid places get lines along them instead of across.
+    along: bool,
     sparse: Pattern,
     /// Smaller places for sparse infill are solid, in square micrometres.
     small: f64,
@@ -676,6 +678,9 @@ fn extend(s: &mut Strip, wide: &[Part], far: f64) {
 /// Up to how many lines wide a place between walls, or a solid strip, gets one line along it.
 const CHANNEL: f64 = 2.0;
 
+/// Up to how many lines wide a solid place gets lines along it.
+const NARROW: f64 = 8.0;
+
 /// How much of a line the infill goes into the walls.
 const OVERLAP: f64 = 0.15;
 
@@ -771,14 +776,62 @@ fn hollow(solid: &[Part], sparse: &[Part], step: f64, line: f64) -> Option<(Vec<
     Some((over, contours::opened(&rest, line / 2.0)?))
 }
 
+/// Splits the solid places `parts` into wide ones and those that are up to `NARROW` lines wide.
+fn narrow(parts: &[Part], line: f64) -> Option<(Vec<Part>, Vec<Part>)> {
+    let half = NARROW * line / 2.0;
+    let (mut wide, mut slim) = (Vec::new(), Vec::new());
+    for part in parts {
+        let core = contours::inset(part, half)?;
+        if core.is_empty() {
+            slim.push(part.clone());
+            continue;
+        }
+        let whole = std::slice::from_ref(part);
+        let mut some = contours::without(whole, &contours::outset(&core, half + 2.0)?)?;
+        // The tips of corners stay as they are.
+        some.retain(|p| contours::area(p) > 3.0 * half * half);
+        if some.is_empty() {
+            wide.push(part.clone());
+            continue;
+        }
+        let rest = contours::without(whole, &some)?;
+        let left = contours::opened(&rest, line / 2.0)?;
+        let mut some = infill::with(&some, &contours::without(&rest, &left)?, line / 2.0)?;
+        wide.append(&mut contours::opened(&contours::without(whole, &some)?, line / 2.0)?);
+        slim.append(&mut some);
+    }
+    Some((wide, slim))
+}
+
+/// Loops `line` apart from the outline of `parts` to their middle, where one line of the right width takes what is left.
+fn rings(parts: &[Part], line: f64) -> Option<(Vec<Path>, Vec<Strip>)> {
+    let (mut loops, mut strips) = (Vec::new(), Vec::new());
+    let mut rest = parts.to_vec();
+    while !rest.is_empty() {
+        let (wide, mut some) = one_line(&rest, line, CHANNEL, GAP_WIDTH, GAP_WIDTH, &mut Vec::new())?;
+        strips.append(&mut some);
+        rest.clear();
+        for part in &wide {
+            for mut p in contours::inset(part, line / 2.0)?.into_iter().flatten() {
+                p.push(p[0]);
+                loops.push(p);
+            }
+            rest.append(&mut contours::inset(part, line)?);
+        }
+    }
+    Some((loops, strips))
+}
+
 /// The infill of layer `k`, `height` high, in its `places`. `under` are the parts of the layer below, and `sparse` its
 /// places with sparse infill.
 fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sparse: &[Part], set: &Settings, joined: bool) -> Option<Fill> {
     let w = set.widths(k);
     let turned = k % 2 == 1;
     let mut out = Vec::new();
+    let mut strips = Vec::new();
     let mut solid: &[Part] = &places.solid;
     let rest;
+    let wide;
     if let Some(b) = set.inner_bridge {
         if density < 100 && !solid.is_empty() && !sparse.is_empty() {
             let step = if density > 0 { spacing(w.sparse, height) * 100.0 / density as f64 } else { 0.0 };
@@ -800,11 +853,23 @@ fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sp
         out.push(("Bridge", infill::bridges(&places.bottom, under, spacing(w.of("Bridge"), height), set.bridge, turned, joined)?));
     }
     let bottom: &[Part] = if k > 0 { &[] } else { &places.bottom };
+    let mut round = Vec::new();
+    if set.along && joined && !solid.is_empty() {
+        let line = spacing(w.solid, height);
+        let (most, slim) = narrow(solid, line)?;
+        (round, strips) = rings(&slim, line)?;
+        wide = most;
+        solid = &wide;
+    }
     for (feature, parts) in [("Bottom surface", bottom), ("Internal solid infill", solid), ("Top surface", places.top.as_slice())] {
         let line = spacing(w.of(feature), height);
         // The ends of single lines go a little further into the wall instead of along it.
         let single = set.single(feature);
-        out.push((feature, infill::hatch(parts, line, if single { line / 4.0 } else { line / 2.0 }, line / 2.0, turned, joined && !single)?));
+        let mut lines = infill::hatch(parts, line, if single { line / 4.0 } else { line / 2.0 }, line / 2.0, turned, joined && !single)?;
+        if feature == "Internal solid infill" {
+            lines.append(&mut round);
+        }
+        out.push((feature, lines));
     }
     if density > 0 {
         let line = spacing(w.sparse, height);
@@ -818,7 +883,7 @@ fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sp
         }));
     }
     out.retain(|f| !f.1.is_empty());
-    Some(out)
+    Some(Fill { lines: out, strips })
 }
 
 /// A proved check that no lines of a layer cross. Those of a grid do, so there the lines of each direction are
@@ -1085,7 +1150,12 @@ struct Walls {
     filled: Vec<Part>,
 }
 
-type Fill = Vec<(&'static str, Vec<Path>)>;
+#[derive(Clone)]
+struct Fill {
+    lines: Vec<(&'static str, Vec<Path>)>,
+    /// Lines of their own width in the middle of narrow places.
+    strips: Vec<Strip>,
+}
 
 /// How many layers are drawn at once.
 const AHEAD: usize = 128;
@@ -1223,7 +1293,7 @@ impl<'a> Painter<'a> {
     fn fill(&self, k: usize, places: &Places, below: Option<&Places>, joined: bool) -> Result<Fill, String> {
         let density = match self.set.infill {
             Some(d) => d,
-            None => return Ok(Vec::new()),
+            None => return Ok(Fill { lines: Vec::new(), strips: Vec::new() }),
         };
         let under: &[Part] = if k > 0 { &self.layers.shapes[self.layers.like[k - 1]] } else { &[] };
         fill(k, heights(k as u64, self.set).0, density, places, under, below.map(|p| p.sparse.as_slice()).unwrap_or(&[]), self.set, joined).ok_or_else(|| format!("the infill of layer {} could not be drawn", k + 1))
@@ -1232,7 +1302,7 @@ impl<'a> Painter<'a> {
     /// The lines of layer `k`, after a proved check that they do not cross.
     fn together(&self, k: usize, walls: &Walls, places: &Places, below: Option<&Places>, fill: &Fill) -> Result<Drawing, String> {
         let w = &walls.lines;
-        let mut now = Drawing { outer: w.outer.clone(), inner: w.inner.clone(), fill: fill.clone(), gaps: w.gaps.iter().chain(places.strips.iter()).cloned().collect(), thin: w.thin.clone(), grid: w.grid };
+        let mut now = Drawing { outer: w.outer.clone(), inner: w.inner.clone(), fill: fill.lines.clone(), gaps: w.gaps.iter().chain(places.strips.iter()).chain(fill.strips.iter()).cloned().collect(), thin: w.thin.clone(), grid: w.grid };
         // Lines on their own are the way out if rounding makes the ends that join them cross something.
         // Before that, the gaps that are in the way stay empty, and then all of them. In the end lines are left out.
         for tries in 0..5 {
@@ -1247,7 +1317,7 @@ impl<'a> Painter<'a> {
                 now.gaps.clear();
             }
             if tries == 3 {
-                now.fill = self.fill(k, places, below, false)?;
+                now.fill = self.fill(k, places, below, false)?.lines;
             }
             if tries == 4 {
                 free_fill(&mut now);
@@ -1453,7 +1523,7 @@ fn main() -> ExitCode {
         return usage();
     }
     let widths = Widths::all(420);
-    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3, bridge: None, inner_bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false, beads: None, behind: false, sparse: Pattern::Lines, small: infill::SMALL };
+    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, infill: None, top: 4, bottom: 3, bridge: None, inner_bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false, beads: None, behind: false, along: false, sparse: Pattern::Lines, small: infill::SMALL };
     let (mut width, mut inner_width) = (420, None);
     let mut i = 4;
     while i < args.len() {
