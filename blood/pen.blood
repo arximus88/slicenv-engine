@@ -21,6 +21,9 @@ priv enum Kind {
     Rise, Turn
     // M204, M205, and the fan for a bridge or back to normal.
     Push, Shake, Blow
+    // Here nobody knows what the speed and the fan are, because the printer
+    // may have left something out.
+    Free
 }
 
 @derive(Copy)
@@ -216,6 +219,29 @@ priv fn may_curl(n: Pen, to: XY, long: f64) -> bool {
     let count = (long / 0.5).ceil().to_u64()
     for i in 0..=count { if n.curled.contains(square_of(towards(n.at, to, least(i.to_f64() * 0.5, long)))) { return true } }
     false
+}
+
+// Goes to a state that does not depend on what was printed last: the filament
+// is back and the nozzle over everything.
+priv fn get_clear(mut n: Pen, p: Printer) {
+    pull(mut n, p)
+    // Over an empty plate it is not known how high the start G-code left it.
+    if n.layer > 0 || n.known { lift(mut n, std.num.min(n.top + std.num.max(p.hop, 400), p.tall), p) }
+}
+
+// Starts or ends what belongs to one object. The printer may leave that out,
+// so nothing after it may count on anything in it, and the other way round.
+priv fn cross_border(mut n: Pen, text: str, p: Printer) {
+    get_clear(mut n, p)
+    say(mut n, text)
+    n.steps.push(Act { kind: .Free })
+    n.steps.push(Act { kind: .Blow, a: 0 })
+    n.push = 0.0
+    n.jerk = 0.0
+    n.known = false
+    n.way.clear()
+    n.beside_inner = false
+    n.goal = .None
 }
 
 // Goes up to `z` before the way to `to`, as the printer is asked to.
@@ -821,12 +847,67 @@ priv fn draw_rings(mut n: Pen, d: Drawing, starts: [Start], inwards: bool, mut b
     }
 }
 
+// The visible and the inner walls of the part `n.isle`, and what is inside.
+priv fn draw_walls_of(mut n: Pen, d: Drawing, starts: [Start], inwards: bool, mut below: Outline, p: Printer) {
+    draw_rings(mut n, d, starts, inwards, mut below, p)
+    draw_strips(mut n, d, true, d.order.shares[LONE].lists[n.isle], mut below, p)
+}
+
+priv fn draw_inside_of(mut n: Pen, d: Drawing, starts: [Start], mut below: Outline, p: Printer) {
+    for f in OVER..=SPARSE { draw_mine(mut n, d, f, d.order.shares[f].lists[n.isle], starts, mut below, p) }
+    draw_strips(mut n, d, false, d.order.shares[GAP].lists[n.isle], mut below, p)
+}
+
+priv fn draw_place(mut n: Pen, d: Drawing, place: Place, need: Need, starts: [Start], mut below: Outline, p: Printer) {
+    let w = Bench {}
+    draw_all_of(mut n, d, PROP, draw_body(place, need, n.layer == 0, mut w), place, starts, mut below, p)
+    draw_all_of(mut n, d, PROP_SKIN, draw_skin(place, need, mut w), place, starts, mut below, p)
+}
+
+// Prints the parts of a layer object by object, each in a block of its own
+// with the support that holds it.
+priv fn draw_objects(mut n: Pen, d: Drawing, starts: [Start], stack: Stack, turned: bool, inwards: bool, mut below: Outline, job: Known) {
+    let p = job.printer
+    let k = n.layer
+    let owners = job.labels.parts[stack.of[k] - stack.base]
+    let way = d.order.way
+    let order: Vec<u32> = []
+    for m in 0..way.len() {
+        let l = owners[way[if turned { way.len() - 1 - m } else { m }].to_u64()]
+        if !order.contains(l) { order.push(l) }
+    }
+    let propped = p.support.is_some() && k < job.labels.props.len() && job.support.of[k] != NONE
+    if propped {
+        let held = job.labels.props[k]
+        for l in held.body { if l > 0 && !order.contains(l) { order.push(l) } }
+        for l in held.skin { if l > 0 && !order.contains(l) { order.push(l) } }
+        for l in held.floor { if l > 0 && !order.contains(l) { order.push(l) } }
+    }
+    for l in order {
+        if l > 0 {
+            cross_border(mut n, "; start printing object, unique label id: ${job.labels.names[l.to_u64() - 1]}\nM624 ${mask_of(l)}\n", p)
+            if propped {
+                if p.support is .Some(need) { draw_place(mut n, d, part_of_place(job.support.places[job.support.of[k]], job.labels.props[k], l), need, starts, mut below, p) }
+            }
+        }
+        for m in 0..way.len() {
+            n.isle = way[if turned { way.len() - 1 - m } else { m }].to_u64()
+            if owners[n.isle] != l { continue }
+            draw_walls_of(mut n, d, starts, inwards, mut below, p)
+            draw_inside_of(mut n, d, starts, mut below, p)
+        }
+        if l > 0 { cross_border(mut n, "; stop printing object, unique label id: ${job.labels.names[l.to_u64() - 1]}\nM625\n", p) }
+    }
+}
+
 priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known) -> Pen fails { Invalid } {
     let p = job.printer
     let top = p.shell.first + k * p.shell.step
     let n = Pen { top, layer: k }
     let now = Moment { layer: k, z: top, high: top }
-    if k > 0 {
+    let several = !job.labels.names.is_empty()
+    // With several objects the nozzle may come from anywhere.
+    if several { n.back = k > 0 && p.retract > 0 } else if k > 0 {
         n.back = p.retract > 0
         n.z = top - p.shell.step
         n.arrives = true
@@ -875,9 +956,9 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
     if k < job.support.of.len() && job.support.of[k] != NONE {
         if p.support is .Some(need) {
             let place = job.support.places[job.support.of[k]]
-            let w = Bench {}
-            draw_all_of(mut n, d, PROP, draw_body(place, need, k == 0, mut w), place, starts, mut below, p)
-            draw_all_of(mut n, d, PROP_SKIN, draw_skin(place, need, mut w), place, starts, mut below, p)
+            if !several { draw_place(mut n, d, place, need, starts, mut below, p) }
+            // What holds several objects is in no block.
+            else { draw_place(mut n, d, part_of_place(place, job.labels.props[k], 0), need, starts, mut below, p) }
         }
     }
     // From a brim the way goes inwards.
@@ -889,11 +970,18 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
     let count = way.len()
     let turned = k & 1 == 1
     if n.begun && n.known && count > 0 { turned = way2(n.at, d.order.middles[way[count - 1].to_u64()]) < way2(n.at, d.order.middles[way[0].to_u64()]) }
+    if several {
+        draw_objects(mut n, d, starts, stack, turned, inwards, mut below, job)
+        // Here no object is left out with it.
+        if may_move(lapse) { get_clear(mut n, p) }
+        insert_own(mut n, lapse)
+        if p.pull_up || k + 1 == job.count { pull(mut n, p) }
+        return n
+    }
     for m in 0..std.num.max(count, 1) {
         if count > 0 {
             n.isle = way[if turned { count - 1 - m } else { m }].to_u64()
-            draw_rings(mut n, d, starts, inwards, mut below, p)
-            draw_strips(mut n, d, true, d.order.shares[LONE].lists[n.isle], mut below, p)
+            draw_walls_of(mut n, d, starts, inwards, mut below, p)
         }
         if m + 1 >= count {
             if may_move(lapse) {
@@ -904,8 +992,7 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
             insert_own(mut n, lapse)
         }
         if count == 0 { break }
-        for f in OVER..=SPARSE { draw_mine(mut n, d, f, d.order.shares[f].lists[n.isle], starts, mut below, p) }
-        draw_strips(mut n, d, false, d.order.shares[GAP].lists[n.isle], mut below, p)
+        draw_inside_of(mut n, d, starts, mut below, p)
     }
     // Before the nozzle goes up, or away to the end.
     if p.pull_up || k + 1 == job.count { pull(mut n, p) }

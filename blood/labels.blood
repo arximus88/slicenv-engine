@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: Apache-2.0
+// Which object each part of a layer belongs to, so that the printer can leave
+// out one that went wrong. The two spare bytes of each STL triangle have the
+// number of its object, or 0. Here an object is its place in the list of all
+// of them, from 1, and 0 stands for none or several.
+namespace slicenv
+
+priv struct Labels {
+    // The numbers of the objects, from the lowest. Empty if there are none to
+    // tell apart.
+    names: Vec<u64> = []
+    // For each shape the objects of its parts.
+    parts: Vec<Vec<u32>> = []
+    // For each layer the objects that its support holds, by the rings of its
+    // body, its skin and its floor.
+    props: Vec<Held> = []
+}
+
+@derive(Eq)
+priv struct Held { body: Vec<u32> = [], skin: Vec<u32> = [], floor: Vec<u32> = [] }
+
+@inline
+priv fn label_at(data: [u8], i: u64) -> u64 { data[84 + 50 * i + 48].to_u64() | data[84 + 50 * i + 49].to_u64() << 8 }
+
+// One object alone cannot be left out, and more than 64 do not fit into the
+// command.
+priv fn object_names(data: [u8], count: u64) -> Vec<u64> {
+    let seen = Vec.filled(65536, false)
+    for i in 0..count { seen[label_at(data, i)] = true }
+    let out: Vec<u64> = []
+    for l in 1..65536u64 { if seen[l] { out.push(l) } }
+    if out.len() < 2 || out.len() > 64 { return [] }
+    out
+}
+
+@derive(Copy)
+priv struct Seen { shape: u64, label: u32 }
+
+priv struct Owned { shape: u64, parts: Vec<u32> }
+
+// Finds the objects of the parts of each shape, on its first layer.
+priv fn find_owners(data: [u8], mesh: Mesh, stack: Stack, names: [u64]) -> Vec<Vec<u32>> needs { std.tasks.Tasks } {
+    let place = Vec.filled(65536, 0u32)
+    for i in 0..names.len() { place[names[i]] = (i + 1).to_u32() }
+    let blocks = divide(mesh.load)
+    let bins = sort_triangles(mesh, blocks)
+    let numbers: Vec<u64> = []
+    for b in 0..blocks.len() { numbers.push(b) }
+    let out: Vec<Vec<u32>> = []
+    for _ in 0..stack.shapes.len() { out.push([]) }
+    let found = std.tasks.par_map_dynamic(numbers, 1, { b =>
+        let entries: Vec<Entry> = []
+        let batch = collect_layers(mesh, bins, blocks[b], b, mut entries)
+        let some: Vec<Owned> = []
+        for j in 0..batch.jobs.len() {
+            let k = batch.first + j
+            if k > 0 && stack.of[k] == stack.of[k - 1] { continue }
+            let job = batch.jobs[j]
+            let parts = owners_of(data, batch.ids.view_of()[job.begin..job.end], plane(mesh.grid, k), layer_shape(stack, k), place)
+            some.push(Owned { shape: stack.of[k] - stack.base, parts: move parts })
+        }
+        some
+    })
+    for group in move found {
+        for one in move group {
+            let Owned { shape, parts } = move one
+            out[shape] = move parts
+        }
+    }
+    out
+}
+
+// The object of each part: the one with the most corners in it.
+priv fn owners_of(data: [u8], ids: [u32], z: i64, c: Contours, place: [u32]) -> Vec<u32> {
+    let edges: Vec<Segment> = []
+    let whose: Vec<u32> = []
+    let one: Vec<Segment> = []
+    let at = Map.new<u64, u32>()
+    for i in 0..ids.len() {
+        section(data, ids[i..i + 1], z, mut one)
+        let label = place[label_at(data, ids[i].to_u64())]
+        for s in one {
+            edges.push(s)
+            whose.push(label)
+            at.insert(corner_key(s.a), label)
+        }
+    }
+    let out: Vec<u32> = []
+    let votes = Vec.filled(65, 0u64)
+    for ring in c.rings {
+        if ring.hole { continue }
+        for v in mut votes { v = 0 }
+        let any = false
+        for p in c.points.view_of()[ring.begin..ring.end] {
+            if at.lookup(corner_key(p)) is .Some(l) { votes[l.to_u64()] += 1; any = true }
+        }
+        if !any {
+            // Joining has moved all its corners a little.
+            let nearest = std.f64.INFINITY
+            for i in 0..edges.len() {
+                let d = off_edge2(c.points[ring.begin], edges[i])
+                if d < nearest { nearest = d; out_vote(mut votes, whose[i]) }
+            }
+        }
+        let best: u64 = 0
+        for l in 1..65u64 { if votes[l] > votes[best] { best = l } }
+        out.push(best.to_u32())
+    }
+    out
+}
+
+priv fn out_vote(mut votes: Vec<u64>, label: u32) {
+    for v in mut votes { v = 0 }
+    votes[label.to_u64()] = 1
+}
+
+@inline
+priv fn corner_key(p: Point) -> u64 {
+    let q = printed(p)
+    ((q.x + 2147483648).to_u64() << 32) | (q.y + 2147483648).to_u64()
+}
+
+// Whether two islands have something in common.
+priv fn touch(a: Contours, i: u64, b: Contours, j: u64, mut w: Bench) -> bool fails { Invalid } {
+    if !boxes_near(a.rings[i], b.rings[j], 0.0) { return false }
+    let r = a.rings[i]
+    // Mostly one of a few corners is enough.
+    for n in 0..4u64 { if in_part(b, j, a.points[r.begin + n * (r.end - r.begin) / 4]) { return true } }
+    let one = island(a, i)
+    let other = island(b, j)
+    !common(one, other, mut w)?.rings.is_empty()
+}
+
+// The one object that all islands of `b` that an island touches belong to.
+// `found` is what is known so far, NONE if nothing. 0 once there are several.
+priv fn add_label(a: Contours, i: u64, b: Contours, labels: [u32], by_part: bool, found: u64, mut w: Bench) -> u64 fails { Invalid } {
+    let out = found
+    let part: u64 = 0
+    for j in 0..b.rings.len() {
+        if b.rings[j].hole { continue }
+        let l = labels[if by_part { part } else { j }].to_u64()
+        part += 1
+        if out == 0 || out == l { continue }
+        if touch(a, i, b, j, mut w)? { out = if out == NONE { l } else { 0 } }
+    }
+    out
+}
+
+// The objects that the support of each layer holds, down from the top.
+priv fn find_held(stack: Stack, s: Support, parts: [Vec<u32>], above: u64) -> Vec<Held> fails { Invalid } {
+    let n = std.num.min(stack.of.len(), s.of.len())
+    let back: Vec<Held> = []
+    let w = Bench {}
+    for step in 0..n {
+        let k = n - 1 - step
+        if s.of[k] == NONE { back.push(Held {}); continue }
+        // Most layers are as the one above.
+        let alike = step > 1 && s.of[k] == s.of[k + 1] && s.of[k + 1] == s.of[k + 2] && k + above + 2 < stack.of.len()
+        if alike { for i in (k + 1)..(k + above + 2) { if stack.of[i] != stack.of[i + 1] { alike = false } } }
+        if alike && back[step - 1] == back[step - 2] { back.push(back[step - 1].clone()); continue }
+        let held = Held {}
+        let place = s.places[s.of[k]]
+        for turn in 0..3u64 {
+            let c = if turn == 0 { place.body } else if turn == 1 { place.skin } else { place.floor }
+            for i in 0..c.rings.len() {
+                let label = NONE
+                if !c.rings[i].hole {
+                    let last = NONE
+                    for m in (k + 1)..std.num.min(k + above + 2, stack.of.len()) {
+                        let shape = stack.of[m] - stack.base
+                        if shape == last { continue }
+                        last = shape
+                        label = add_label(c, i, stack.shapes[shape].contours, parts[shape], true, label, mut w)?
+                    }
+                    if step > 0 && s.of[k + 1] != NONE {
+                        let over = s.places[s.of[k + 1]]
+                        label = add_label(c, i, over.body, back[step - 1].body, false, label, mut w)?
+                        label = add_label(c, i, over.skin, back[step - 1].skin, false, label, mut w)?
+                        label = add_label(c, i, over.floor, back[step - 1].floor, false, label, mut w)?
+                    }
+                }
+                let l = if label == NONE { 0u32 } else { label.to_u32() }
+                if turn == 0 { held.body.push(l) } else if turn == 1 { held.skin.push(l) } else { held.floor.push(l) }
+            }
+        }
+        back.push(move held)
+    }
+    let out: Vec<Held> = []
+    for i in 0..back.len() { out.push(back[back.len() - 1 - i].clone()) }
+    out
+}
+
+// What of a place holds object `label`.
+priv fn part_of_place(place: Place, held: Held, label: u32) -> Place {
+    Place {
+        body: islands_with(place.body, held.body, label), skin: islands_with(place.skin, held.skin, label)
+        floor: islands_with(place.floor, held.floor, label), turned: place.turned
+    }
+}
+
+priv fn islands_with(c: Contours, labels: [u32], label: u32) -> Contours {
+    let out = Contours {}
+    for i in 0..c.rings.len() { if !c.rings[i].hole && labels[i] == label { append_curves(mut out, island(c, i)) } }
+    relink(mut out)
+    out
+}
+
+// The bit of an object in the list of all, as the printer reads it: 8 bytes
+// from the lowest, in Base64.
+priv fn mask_of(label: u32) -> str {
+    let bit = label.to_u64() - 1
+    let letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    let out = std.bytes.Bytes.new()
+    for k in 0..11u64 {
+        let six: u64 = 0
+        for j in 0..6u64 {
+            let at = 6 * k + j
+            let place = at / 8 * 8 + 7 - at % 8
+            six = six << 1 | (if place == bit { 1 } else { 0 })
+        }
+        out.push_byte(letters.byte(six))
+    }
+    out.push_byte('=')
+    as_text(out)
+}

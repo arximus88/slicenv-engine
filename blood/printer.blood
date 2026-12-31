@@ -833,6 +833,7 @@ priv struct Known {
     first: [i64; 4]
     rim: Rim
     support: Support
+    labels: Labels
     count: u64
     tall: u64
 }
