@@ -9,12 +9,12 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **473** | **398** | | |
-| ✅ працює | | | 227 | 224 |
+| ✅ працює | | | 227 | 227 |
 | ◐ працює частково | | | 15 | 15 |
-| 🔔 не працює, рушій про це каже | | | 115 | 117 |
+| 🔔 не працює, рушій про це каже | | | 115 | 115 |
 | ≈ рушій робить по-своєму | | | 2 | 2 |
 | 🔇 не працює, а рушій мовчить | | | 0 | 0 |
-| ↳ належить до функції, якої немає | | | 155 | 156 |
+| ↳ належить до функції, якої немає | | | 155 | 155 |
 | ⛔ рушій відмовляється різати | | | 3 | 3 |
 | — немає; у профілях Orca такого параметра теж немає | | | 44 | 44 |
 
@@ -52,12 +52,12 @@
 | `support_angle` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `support_base_pattern` | ✅ | ✅ | ◐ | ◐ | лише прямі лінії |
 | `support_base_pattern_spacing` | ✅ | ✅ | ✅ | ✅ |  |
-| `support_bottom_interface_spacing` | ✅ | ✅ | ✅ | ↳ | нижній роздільний шар |
+| `support_bottom_interface_spacing` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_bottom_z_distance` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_critical_regions_only` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `support_expansion` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `support_flow_ratio` | ✅ | — | ✅ | ✅ |  |
-| `support_interface_bottom_layers` | ✅ | ✅ | ✅ | 🔔 | є лише `0` |
+| `support_interface_bottom_layers` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_interface_flow_ratio` | ✅ | — | ✅ | ✅ |  |
 | `support_interface_loop_pattern` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `support_interface_pattern` | ✅ | ✅ | ◐ | ◐ | лише прямі лінії |
@@ -76,7 +76,7 @@
 | `support_object_first_layer_gap` | ✅ | ✅ | 🔔 | 🔔 | є лише `0.2` |
 | `support_object_xy_distance` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_on_build_plate_only` | ✅ | ✅ | ✅ | ✅ |  |
-| `support_remove_small_overhang` | ✅ | ✅ | ✅ | 🔔 | є лише `1` |
+| `support_remove_small_overhang` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_style` | ✅ | ✅ | ◐ | ◐ | лише своє дерево |
 | `support_threshold_angle` | ✅ | ✅ | ✅ | ✅ |  |

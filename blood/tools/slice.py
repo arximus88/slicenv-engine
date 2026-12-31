@@ -15,9 +15,6 @@ from gcode import Print, stl
 
 engine.ENGINE = PROGRAM
 NOT_YET = {
-    "test_slice_branches_meet_round_a_wall",
-    "test_slice_leaves_tiny_overhangs_alone",
-    "test_slice_support_has_a_floor_on_the_part",
     "test_slice_any_object_can_be_left_out",
     # It reads the preview, where lines of Blood have more plastic.
     "test_slice_draws_what_the_preview_draws",
