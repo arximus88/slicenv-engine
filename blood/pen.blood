@@ -541,6 +541,7 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
     let wall = f == OUTER || f == INNER
     let closed = wall || f == SKIRT || f == BRIM
     let placed = f == OUTER && !starts.is_empty()
+    let looped = f == SPARSE && !d.joints.ends.is_empty()
     let left = Vec.with_capacity<u32>(count)
     for i in which { left.push(i) }
     // Lines of other parts are nothing to wait for.
@@ -569,6 +570,10 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
                     let s = way2(n.at, q[j])
                     if s < nearest { best = m; corner = j; nearest = s }
                 }
+            } else if looped {
+                let (at, loss) = opening(paths, d.joints, i, .Some(n.at))
+                let s = 1000000.0 * loss * loss
+                if s < nearest { best = m; corner = at; nearest = s }
             } else {
                 let s = way2(n.at, q[0])
                 if s < nearest { best = m; corner = 0; nearest = s }
@@ -618,6 +623,17 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
                 if long > gap { n.points[n.points.len() - 1] = towards(b, a, gap); break }
                 n.points.truncate(n.points.len() - 1)
                 gap -= long
+            }
+        } else if looped {
+            if !n.known { corner = opening(paths, d.joints, i, .None).0 }
+            let open = d.joints.all[corner / 2]
+            let begin = path_start(paths, i)
+            let from = (if corner % 2 == 1 { open.a } else { open.b }) - begin
+            let to = (if corner % 2 == 1 { open.b } else { open.a }) - begin
+            n.points.push(q[from])
+            while from != to {
+                from = (if corner % 2 == 1 { from + q.len() - 1 } else { from + 1 }) % q.len()
+                n.points.push(q[from])
             }
         } else {
             for j in 0..q.len() { n.points.push(q[if corner > 0 { q.len() - 1 - j } else { j }]) }

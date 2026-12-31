@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace slicenv
+
+test "a grid in a frame is one loop, open next to the nozzle" {
+    let c = Contours {}
+    for (half, turn) in [(71.0f64, 1.0f64), (68.4f64, -1.0f64)] {
+        add_ring(mut c, [Point { x: -half, y: -half * turn }, Point { x: half, y: -half * turn }, Point { x: half, y: half * turn }, Point { x: -half, y: half * turn }])
+    }
+    relink(mut c)
+    let out = Paths {}
+    let joints = Joints {}
+    draw_grid(c, 5.4277, 0.45, mut out, mut joints)
+    // Joined the other way these would be 72.
+    assert out.ends.len() == 1
+    assert joints.ends.len() == 1
+    let corner = XY { x: 70000, y: -70000 }
+    let (at, loss) = opening(out, joints, 0, .Some(corner))
+    let open = joints.all[at / 2]
+    assert apart(corner, out.points[if at % 2 == 1 { open.a } else { open.b }]) < 8.0
+    assert loss < 12.0
+}
