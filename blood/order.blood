@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: Apache-2.0
+// In which order the lines of a layer are printed, so that the nozzle comes
+// to each part and to each hole once, and which ways need no pulling back,
+// because nobody will see a drop there. What belongs together is found once
+// for each different layer, as lists of numbers; no line is copied.
+namespace slicenv
+
+// Numbers sorted into places.
+priv struct Shares { lists: Vec<Vec<u32>> = [] }
+
+priv struct Order {
+    // The parts of the layer in the order in which they are printed, or the
+    // other way round, and the middle of each part.
+    way: Vec<u32> = []
+    middles: Vec<XY> = []
+    // The lines of each feature in each part, last those in gaps.
+    shares: Vec<Shares> = []
+    // The inner walls that are nearest to each outer one.
+    mates: Shares = Shares {}
+    // The box round each line of each feature but those in gaps.
+    boxes: Vec<Vec<Box>> = []
+}
+
+// A hidden way inside a part that is shorter may cross inner walls without
+// pulling back.
+priv const COVERED: f64 = 20.0
+
+// The same for a way from an inner wall to the visible one beside it.
+priv const BESIDE: f64 = 3.0
+
+priv fn sorted_by(of: [u32], count: u64) -> Shares {
+    let out = Shares {}
+    for _ in 0..count { out.lists.push([]) }
+    for i in 0..of.len() { out.lists[of[i].to_u64()].push(i.to_u32()) }
+    out
+}
+
+priv fn share(s: Shares, i: u64) -> view Vec<u32> from { s } { s.lists[i] }
+
+// The part that has `p` in it, first tried `last`. Rounding may put a point
+// outside: then the nearest one.
+priv fn part_with(c: Contours, roots: [u64], p: Point, last: u64) -> u64 {
+    if roots.len() < 2 { return 0 }
+    if in_part(c, roots[last], p) { return last }
+    let best: u64 = 0
+    let nearest = std.f64.INFINITY
+    for i in 0..roots.len() {
+        let r = c.rings[roots[i]]
+        let x = most(most(r.lo.x - p.x, p.x - r.hi.x), 0.0)
+        let y = most(most(r.lo.y - p.y, p.y - r.hi.y), 0.0)
+        let d = x * x + y * y
+        if d == 0.0 && in_part(c, roots[i], p) { return i }
+        if d < nearest { nearest = d; best = i }
+    }
+    best
+}
+
+priv fn in_part(c: Contours, root: u64, p: Point) -> bool {
+    let j = root
+    while j != NONE {
+        let r = c.rings[j]
+        let near = p.x >= r.lo.x && p.x <= r.hi.x && p.y >= r.lo.y && p.y <= r.hi.y
+        let hit = near && inside(p, c.points.view_of()[r.begin..r.end])
+        if hit != (j == root) { return false }
+        j = r.link
+    }
+    true
+}
+
+// How far a point is from a line, squared.
+priv fn off2(p: XY, a: XY, b: XY) -> f64 {
+    let x = (p.x - a.x).to_f64()
+    let y = (p.y - a.y).to_f64()
+    let u = (b.x - a.x).to_f64()
+    let v = (b.y - a.y).to_f64()
+    let t = least(most((x * u + y * v) / most(u * u + v * v, 1.0), 0.0), 1.0)
+    (x - t * u) * (x - t * u) + (y - t * v) * (y - t * v)
+}
+
+// Sorts the lines of a drawing by the parts of `c`, whose walls it knows.
+priv fn find_order(c: Contours, mut d: Drawing) {
+    let roots: Vec<u64> = []
+    for i in 0..c.rings.len() { if !c.rings[i].hole { roots.push(i) } }
+    let o = Order {}
+    let count = std.num.max(roots.len(), 1)
+    let used = Vec.filled(count, false)
+    for f in 0..9u64 {
+        let paths = if f == GAP { d.gaps.lines } else { d.groups[f] }
+        let of = Vec.with_capacity<u32>(paths.ends.len())
+        let last: u64 = 0
+        for i in 0..paths.ends.len() {
+            if f == OUTER { last = d.outer_of[i].to_u64() } else if f == INNER { last = d.inner_of[i].to_u64() } else {
+                let q = paths.points[path_start(paths, i)]
+                last = part_with(c, roots, Point { x: q.x.to_f64() / 1000.0, y: q.y.to_f64() / 1000.0 }, last)
+            }
+            used[last] = true
+            of.push(last.to_u32())
+        }
+        o.shares.push(sorted_by(of, count))
+        if f != GAP { o.boxes.push(boxes_of(paths)) }
+    }
+    let outer = d.groups[OUTER]
+    let inner = d.groups[INNER]
+    if !outer.ends.is_empty() {
+        let of = Vec.with_capacity<u32>(inner.ends.len())
+        for i in 0..inner.ends.len() {
+            let mine = share(o.shares[OUTER], d.inner_of[i].to_u64())
+            let p = inner.points[path_start(inner, i)]
+            let best: u32 = if mine.is_empty() { 0 } else { mine[0] }
+            let nearest = std.f64.INFINITY
+            if mine.len() > 1 { for j in mine {
+                let m = j.to_u64()
+                if way2_to(p, o.boxes[OUTER][m]) >= nearest { continue }
+                let q = outer.points.view_of()[path_start(outer, m)..outer.ends[m]]
+                let a = q[q.len() - 1]
+                for b in q {
+                    let s = off2(p, a, b)
+                    if s < nearest { nearest = s; best = j }
+                    a = b
+                }
+            } }
+            of.push(best)
+        }
+        o.mates = sorted_by(of, outer.ends.len())
+    }
+    let alive: Vec<u32> = []
+    let places: Vec<XY> = []
+    for i in 0..count {
+        let middle = XY { x: 0, y: 0 }
+        if i < roots.len() {
+            let r = c.rings[roots[i]]
+            middle = printed(Point { x: 0.5 * (r.lo.x + r.hi.x), y: 0.5 * (r.lo.y + r.hi.y) })
+        }
+        o.middles.push(middle)
+        if used[i] { alive.push(i.to_u32()); places.push(middle) }
+    }
+    for i in tour(places, .None) { o.way.push(alive[i.to_u64()]) }
+    d.order = move o
+}
+
+// A short way through all `places`, starting near `from`: each time to the
+// nearest one, and then every piece of the way that is shorter when it is
+// walked backwards is turned.
+priv fn tour(places: [XY], from: Option<XY>) -> Vec<u32> {
+    let n = places.len()
+    let way = Vec.with_capacity<u32>(n)
+    let left = Vec.with_capacity<u32>(n)
+    for i in 0..n { left.push(i.to_u32()) }
+    let at = from
+    while !left.is_empty() {
+        let best: u64 = 0
+        if at is .Some(a) {
+            let nearest = std.f64.INFINITY
+            for i in 0..left.len() {
+                let s = way2(a, places[left[i].to_u64()])
+                if s < nearest { nearest = s; best = i }
+            }
+        }
+        let i = left[best]
+        left.copy_within(best, best + 1, left.len() - best - 1)
+        left.truncate(left.len() - 1)
+        at = .Some(places[i.to_u64()])
+        way.push(i)
+    }
+    if n < 2 || n > 300 { return way }
+    for _ in 0..20u64 {
+        let better = false
+        for i in 0..n {
+            for j in (i + 1)..n {
+                let a = places[way[i].to_u64()]
+                let b = places[way[j].to_u64()]
+                let less_by = 0.0
+                if i > 0 {
+                    let c = places[way[i - 1].to_u64()]
+                    less_by = apart(c, a) - apart(c, b)
+                } else if from is .Some(c) { less_by = apart(c, a) - apart(c, b) }
+                if j + 1 < n {
+                    let c = places[way[j + 1].to_u64()]
+                    less_by += apart(b, c) - apart(a, c)
+                }
+                if less_by > 0.001 {
+                    let k: u64 = 0
+                    while i + k < j - k {
+                        let one = way[i + k]
+                        way[i + k] = way[j - k]
+                        way[j - k] = one
+                        k += 1
+                    }
+                    better = true
+                }
+            }
+        }
+        if !better { break }
+    }
+    way
+}
+
+@inline
+priv fn is_hidden(f: u64) -> bool { f == SPARSE || f == SOLID || f == OVER || f == GAP }
+
+@inline
+priv fn way_meets(a: XY, b: XY, box: Box) -> bool {
+    std.num.max(a.x, b.x) >= box.lo.x && std.num.min(a.x, b.x) <= box.hi.x && std.num.max(a.y, b.y) >= box.lo.y && std.num.min(a.y, b.y) <= box.hi.y
+}
+
+// Whether the way from `a` to `b` meets a line of a feature in part `isle`.
+priv fn meets_feature(a: XY, b: XY, d: Drawing, f: u64, isle: u64) -> bool {
+    let paths = d.groups[f]
+    for j in share(d.order.shares[f], isle) {
+        let i = j.to_u64()
+        if way_meets(a, b, d.order.boxes[f][i]) && meets_path(a, b, paths.points.view_of()[path_start(paths, i)..paths.ends[i]], f <= INNER) { return true }
+    }
+    false
+}
+
+// Whether nobody will see a drop on the way from `a` to `b`, two points in
+// part `isle`: it stays in the part, below what can be seen, or meets no wall
+// and nothing that can be seen.
+priv fn may_drop(a: XY, b: XY, d: Drawing, isle: u64) -> bool {
+    let visible: [u64; 3] = [BOTTOM, BRIDGE, TOP]
+    let bare = false
+    for f in visible { if !share(d.order.shares[f], isle).is_empty() { bare = true } }
+    if meets_feature(a, b, d, OUTER, isle) { return false }
+    if !bare && apart(a, b) < COVERED { return true }
+    if meets_feature(a, b, d, INNER, isle) { return false }
+    if bare { for f in visible { if meets_feature(a, b, d, f, isle) { return false } } }
+    true
+}
+
+// Whether the way from `a` to `b` stays in one of the places of `c`.
+priv fn stays_in(c: Contours, a: XY, b: XY) -> bool {
+    let p = Point { x: a.x.to_f64() / 1000.0, y: a.y.to_f64() / 1000.0 }
+    let q = Point { x: b.x.to_f64() / 1000.0, y: b.y.to_f64() / 1000.0 }
+    let low = Point { x: least(p.x, q.x), y: least(p.y, q.y) }
+    let high = Point { x: most(p.x, q.x), y: most(p.y, q.y) }
+    let hit = false
+    for r in c.rings {
+        if low.x > r.hi.x || high.x < r.lo.x || low.y > r.hi.y || high.y < r.lo.y { continue }
+        let ring = c.points.view_of()[r.begin..r.end]
+        if inside(p, ring) { hit = !hit }
+        let u = ring[ring.len() - 1]
+        for v in ring {
+            let apart_of = least(u.x, v.x) > high.x || most(u.x, v.x) < low.x || least(u.y, v.y) > high.y || most(u.y, v.y) < low.y
+            if !apart_of && cross(sub(q, p), sub(u, p)) * cross(sub(q, p), sub(v, p)) <= 0.0 && cross(sub(v, u), sub(p, u)) * cross(sub(v, u), sub(q, u)) <= 0.0 { return false }
+            u = v
+        }
+    }
+    hit
+}
+
+// Whether the way from `a` meets the visible walls of its part at most in
+// `start`, on wall `mine`.
+priv fn reaches(a: XY, start: Start, mine: u64, d: Drawing, isle: u64) -> bool {
+    let b = start.at
+    let paths = d.groups[OUTER]
+    for j in share(d.order.shares[OUTER], isle) {
+        let i = j.to_u64()
+        if !way_meets(a, b, d.order.boxes[OUTER][i]) { continue }
+        let q = paths.points.view_of()[path_start(paths, i)..paths.ends[i]]
+        if i != mine {
+            if meets_path(a, b, q, true) { return false }
+            continue
+        }
+        // From the corner after it round to the one before it.
+        let n = q.len()
+        let p = q[(start.corner + 1) % n]
+        for k in 2..(if q[start.corner] == b { n } else { n + 1 }) {
+            let r = q[(start.corner + k) % n]
+            let side_of_way: [XY; 2] = [p, r]
+            if meets_path(a, b, side_of_way, false) { return false }
+            p = r
+        }
+    }
+    true
+}
+
+// The way from the end of an inner wall to `start` on the visible one: first
+// along the inner wall `wall`, which begins there, if the straight way would
+// leave the part. Gives the points before it, or none if there is no way.
+priv fn slide(a: XY, start: Start, mine: u64, wall: [XY], d: Drawing, isle: u64) -> Option<Vec<XY>> {
+    if reaches(a, start, mine, d, isle) { return .Some([]) }
+    let b = start.at
+    let n = wall.len()
+    for turn in 0..2u64 {
+        let at = a
+        let long = 0.0
+        let way: Vec<XY> = []
+        for k in 0..n {
+            let to = wall[if turn == 0 { k } else { n - 1 - k }]
+            // Where this side is nearest to the goal, if not at its end.
+            let ux = (to.x - at.x).to_f64()
+            let uy = (to.y - at.y).to_f64()
+            let t = (ux * (b.x - at.x).to_f64() + uy * (b.y - at.y).to_f64()) / most(ux * ux + uy * uy, 1.0)
+            let q = to
+            if t < 1.0 { q = XY { x: at.x + whole(ux * most(t, 0.0)), y: at.y + whole(uy * most(t, 0.0)) } }
+            long += apart(at, q)
+            if long > BESIDE { break }
+            if q != at { way.push(q) }
+            if way2(q, b) < NEXT * NEXT && reaches(q, start, mine, d, isle) { return .Some(way) }
+            if q != to {
+                if q != at { way.truncate(way.len() - 1) }
+                long += apart(q, to)
+                way.push(to)
+            }
+            at = to
+        }
+    }
+    .None
+}
+
+// Puts a point into the loop `p` just as far from `goal` as an inner wall has
+// to start from a seam, and says where it is. NONE if all of the loop is
+// nearer, or if another seam is there.
+priv fn leave(mut p: Vec<XY>, goal: XY, starts: [Start]) -> u64 {
+    let n = p.len()
+    let near: u64 = 0
+    let nearest = std.f64.INFINITY
+    for i in 0..n {
+        let s = off2(goal, p[i], p[next(i, n)])
+        if s < nearest { nearest = s; near = i }
+    }
+    // A little more, because of the rounding.
+    let room = ASIDE.to_f64()
+    let d = room + 200.0
+    for turn in 0..2u64 {
+        for k in 0..n {
+            let i = if turn == 0 { (near + k) % n } else { (near + n - k) % n }
+            let j = next(i, n)
+            let a = p[if turn == 0 { i } else { j }]
+            let b = p[if turn == 0 { j } else { i }]
+            if way2(goal, b) < d * d { continue }
+            // Where the side leaves the circle round the goal.
+            let ux = (b.x - a.x).to_f64()
+            let uy = (b.y - a.y).to_f64()
+            let vx = (a.x - goal.x).to_f64()
+            let vy = (a.y - goal.y).to_f64()
+            let l = ux * ux + uy * uy
+            let m = ux * vx + uy * vy
+            let root = most(m * m - l * (vx * vx + vy * vy - d * d), 0.0).sqrt()
+            let t = least(most((root - m) / most(l, 1.0), 0.0), 1.0)
+            let q = XY { x: a.x + whole(ux * t), y: a.y + whole(uy * t) }
+            let close = way2(goal, q) < room * room
+            for s in starts { if way2(s.at, q) < room * room { close = true } }
+            if close { break }
+            if q == p[i] { return i }
+            if q == p[j] { return j }
+            p.push(q)
+            let m2 = p.len() - 1
+            while m2 > i + 1 {
+                p[m2] = p[m2 - 1]
+                m2 -= 1
+            }
+            p[i + 1] = q
+            return i + 1
+        }
+    }
+    NONE
+}
+
+// How far the nearest corner of a visible wall and of those inside it is,
+// squared, if less than `limit`.
+priv fn ring_near(d: Drawing, outer: u64, at: XY, limit: f64) -> f64 {
+    let best = nearest_corner(d, OUTER, outer, at, limit)
+    for j in share(d.order.mates, outer) { best = nearest_corner(d, INNER, j.to_u64(), at, best) }
+    best
+}
+
+priv fn nearest_corner(d: Drawing, f: u64, i: u64, at: XY, limit: f64) -> f64 {
+    if way2_to(at, d.order.boxes[f][i]) >= limit { return limit }
+    let best = limit
+    let p = d.groups[f]
+    for q in p.points.view_of()[path_start(p, i)..p.ends[i]] { best = least(best, way2(at, q)) }
+    best
+}

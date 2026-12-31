@@ -67,6 +67,12 @@ priv struct Pen {
     entry: u64 = NONE
     gate: XY = XY { x: 0, y: 0 }
     begun: bool = false
+    // Whether the last line was an inner wall, and where the visible wall
+    // will start that comes after the inner ones.
+    beside_inner: bool = false
+    goal: Option<XY> = .None
+    // The part of the layer that is printed.
+    isle: u64 = 0
 }
 
 // The most steps on the way to the next layer, if the filament is back.
@@ -508,9 +514,22 @@ priv fn line_speed(p: Printer, f: u64, usual: f64, q: [XY], closed: bool) -> f64
     least(usual, if wall { p.small.1 } else { most(usual * p.small_support.1, 1.0) })
 }
 
-// Prints the lines of a feature, each time the nearest one.
-priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, starts: [Start], mut below: Outline, p: Printer) {
-    let count = paths.ends.len()
+// Prints all of the lines of what is not a part of the drawing.
+priv fn draw_all_of(mut n: Pen, d: Drawing, f: u64, paths: Paths, place: Place, starts: [Start], mut below: Outline, p: Printer) {
+    let which = Vec.with_capacity<u32>(paths.ends.len())
+    for i in 0..paths.ends.len() { which.push(i.to_u32()) }
+    draw_group(mut n, d, f, paths, which, boxes_of(paths), place, starts, mut below, p)
+}
+
+// Prints the lines of a feature in one part of the layer.
+priv fn draw_mine(mut n: Pen, d: Drawing, f: u64, which: [u32], starts: [Start], mut below: Outline, p: Printer) {
+    draw_group(mut n, d, f, d.groups[f], which, d.order.boxes[f], Place {}, starts, mut below, p)
+}
+
+// Prints the lines `which` of a feature, each time the nearest one. `place`
+// is where the support is, if they are its lines.
+priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], boxes: [Box], place: Place, starts: [Start], mut below: Outline, p: Printer) {
+    let count = which.len()
     if count == 0 { return }
     let pace = paces_of(p, n.layer)[f]
     let usual = pace.speed
@@ -520,13 +539,16 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, starts: [Start]
     if blows { n.steps.push(Act { kind: .Blow, a: 1 }) }
     let wall = f == OUTER || f == INNER
     let closed = wall || f == SKIRT || f == BRIM
-    let lazy = p.lazy && f == SPARSE
     let placed = f == OUTER && !starts.is_empty()
-    let boxes = boxes_of(paths)
     let left = Vec.with_capacity<u32>(count)
-    for i in 0..count { left.push(i.to_u32()) }
-    let done = Vec.filled(count, false)
-    let begun = false
+    for i in which { left.push(i) }
+    // Lines of other parts are nothing to wait for.
+    let done: Vec<bool> = []
+    if f == TOP || f == BOTTOM {
+        done = Vec.filled(paths.ends.len(), true)
+        for i in which { done[i.to_u64()] = false }
+    }
+    let cut: Vec<XY> = []
     while !left.is_empty() {
         let best: u64 = 0
         let corner: u64 = 0
@@ -558,10 +580,24 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, starts: [Start]
         // other in it.
         left.copy_within(best, best + 1, left.len() - best - 1)
         left.truncate(left.len() - 1)
-        done[i] = true
-        let q = paths.points.view_of()[path_start(paths, i)..paths.ends[i]]
+        if !done.is_empty() { done[i] = true }
+        cut.clear()
         // From close by it comes without a drop.
-        if f == INNER && (nearest > NEXT * NEXT || n.back) { corner = aside(q, corner, if n.known { n.at } else { q[corner] }, starts) }
+        if f == INNER && !starts.is_empty() && (nearest > NEXT * NEXT || n.back || (n.goal.is_some() && !n.beside_inner)) {
+            // Not beside the seam, but not far from it either, since the
+            // nozzle goes there next.
+            let from = NONE
+            if n.goal is .Some(goal) {
+                for r in paths.points.view_of()[path_start(paths, i)..paths.ends[i]] { cut.push(r) }
+                from = leave(mut cut, goal, starts)
+            }
+            if from != NONE { corner = from } else {
+                cut.clear()
+                let whole_loop = paths.points.view_of()[path_start(paths, i)..paths.ends[i]]
+                corner = aside(whole_loop, corner, if n.known { n.at } else { whole_loop[corner] }, starts)
+            }
+        }
+        let q = if cut.is_empty() { paths.points.view_of()[path_start(paths, i)..paths.ends[i]] } else { cut.view_of()[0..cut.len()] }
         n.points.clear()
         if closed {
             let first = if placed { starts[i].at } else { q[corner] }
@@ -585,9 +621,26 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, starts: [Start]
         } else {
             for j in 0..q.len() { n.points.push(q[if corner > 0 { q.len() - 1 - j } else { j }]) }
         }
-        let free = lazy && begun && !n.back && n.known && way_is_clear(n.at, n.points[0], d)
-        travel(mut n, n.points[0], free, p)
-        begun = true
+        let to = n.points[0]
+        let free = false
+        if n.known && !n.back {
+            let far = apart(n.at, to)
+            if f == OUTER && n.beside_inner {
+                // To the visible wall beside it there is no time for a drop.
+                if far < BESIDE {
+                    let start = if placed { starts[i] } else { Start { corner, at: to } }
+                    if slide(n.at, start, i, n.way, d, n.isle) is .Some(way) {
+                        for r in way { travel(mut n, r, true, p) }
+                        free = true
+                    }
+                }
+            } else if p.lazy && far >= p.least_travel {
+                if f == PROP || f == PROP_SKIN { free = stays_in(place.body, n.at, to) || stays_in(place.skin, n.at, to) }
+                else if is_hidden(f) { free = may_drop(n.at, to, d, n.isle) }
+            }
+        }
+        travel(mut n, to, free, p)
+        n.beside_inner = f == INNER
         pace.speed = line_speed(p, f, usual, n.points, closed)
         if wall && below.there {
             let width = pace.width.to_f64() / 1000.0
@@ -607,47 +660,42 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, starts: [Start]
 priv fn wall_goes_back(p: Printer, f: u64) -> bool { p.clockwise && (f == OUTER || f == INNER) }
 
 // Prints lines whose width changes on the way.
-priv fn draw_strips(mut n: Pen, s: Strips, p: Printer) {
+priv fn draw_strips(mut n: Pen, d: Drawing, which: [u32], p: Printer) {
+    let s = d.gaps
     let paths = s.lines
-    let count = paths.ends.len()
-    let done = Vec.filled(count, false)
-    let left = count
-    if p.least_gap > 0.0 {
-        for i in 0..count {
-            done[i] = length_of(paths.points.view_of()[path_start(paths, i)..paths.ends[i]]) < p.least_gap
-            if done[i] { left -= 1 }
-        }
+    let left: Vec<u32> = []
+    for j in which {
+        let i = j.to_u64()
+        if p.least_gap == 0.0 || length_of(paths.points.view_of()[path_start(paths, i)..paths.ends[i]]) >= p.least_gap { left.push(j) }
     }
-    if left == 0 { return }
+    if left.is_empty() { return }
+    n.beside_inner = false
     say(mut n, "; FEATURE: Gap infill\n")
     let pace = paces_of(p, n.layer)[GAP]
     pace.width = 0
     let line: Vec<XY> = []
-    let first: u64 = 0
-    for _ in 0..left {
-        while done[first] { first += 1 }
-        let best = first
+    while !left.is_empty() {
+        let chosen: u64 = 0
         let back = false
         let nearest = std.f64.INFINITY
         if n.known {
-            let looked: u64 = 0
-            for i in first..count {
-                if done[i] { continue }
-                looked += 1
-                if looked > 2000 { break }
+            for m in 0..std.num.min(left.len(), 2000) {
+                let i = left[m].to_u64()
                 let a = way2(n.at, paths.points[path_start(paths, i)])
                 let b = way2(n.at, paths.points[paths.ends[i] - 1])
-                if a < nearest { best = i; back = false; nearest = a }
-                if b < nearest { best = i; back = true; nearest = b }
+                if a < nearest { chosen = m; back = false; nearest = a }
+                if b < nearest { chosen = m; back = true; nearest = b }
             }
         }
-        done[best] = true
+        let best = left[chosen].to_u64()
+        left.copy_within(chosen, chosen + 1, left.len() - chosen - 1)
+        left.truncate(left.len() - 1)
         let from = path_start(paths, best)
         let to = paths.ends[best]
         let m = to - from
         line.clear()
         for j in 0..m { line.push(paths.points[if back { to - 1 - j } else { from + j }]) }
-        travel(mut n, line[0], false, p)
+        travel(mut n, line[0], p.lazy && n.known && !n.back && apart(n.at, line[0]) >= p.least_travel && may_drop(n.at, line[0], d, n.isle), p)
         for j in 1..m {
             let width = s.widths[if back { to - 1 - j } else { from + j - 1 }]
             if width != pace.width {
@@ -679,19 +727,6 @@ priv fn waits(d: Drawing, f: u64, i: u64, done: [bool]) -> bool {
     false
 }
 
-// Whether the way from `a` to `b` meets no wall and no line that could be seen.
-priv fn way_is_clear(a: XY, b: XY, d: Drawing) -> bool {
-    for f in 0..SPARSE {
-        if f == SOLID || f == OVER { continue }
-        let p = d.groups[f]
-        for i in 0..p.ends.len() {
-            let q = p.points.view_of()[path_start(p, i)..p.ends[i]]
-            if meets_path(a, b, q, f <= INNER) { return false }
-        }
-    }
-    true
-}
-
 @inline
 priv fn side(p: XY, q: XY, r: XY) -> i64 {
     let v = twice(p, q, r)
@@ -709,6 +744,46 @@ priv fn meets_path(a: XY, b: XY, path: [XY], closed: bool) -> bool {
     false
 }
 
+// The first visible wall of a part, or NONE.
+priv fn first_wall_of(d: Drawing, isle: u64) -> u64 {
+    let all = share(d.order.shares[OUTER], isle)
+    if all.is_empty() { NONE } else { all[0].to_u64() }
+}
+
+// Prints the walls of a part: those of each hole together.
+priv fn draw_rings(mut n: Pen, d: Drawing, starts: [Start], inwards: bool, mut below: Outline, p: Printer) {
+    let all = d.order.shares[OUTER].lists[n.isle]
+    if all.is_empty() { draw_mine(mut n, d, INNER, d.order.shares[INNER].lists[n.isle], starts, mut below, p); return }
+    let left: Vec<u32> = []
+    if starts.is_empty() { for i in all { left.push(i) } } else {
+        let seams: Vec<XY> = []
+        for i in all { seams.push(starts[i.to_u64()].at) }
+        for i in tour(seams, if n.known { .Some(n.at) } else { .None }) { left.push(all[i.to_u64()]) }
+    }
+    let first: u64 = 0
+    while first < left.len() {
+        // Without seams the nearest one is next.
+        if starts.is_empty() && n.known {
+            let best = first
+            let nearest = std.f64.INFINITY
+            for m in first..std.num.min(left.len(), first + 2000) {
+                let s = ring_near(d, left[m].to_u64(), n.at, nearest)
+                if s < nearest { nearest = s; best = m }
+            }
+            let one = left[best]
+            left[best] = left[first]
+            left[first] = one
+        }
+        let i = left[first].to_u64()
+        n.goal = if inwards || starts.is_empty() { .None } else { .Some(starts[i].at) }
+        for turn in 0..2u64 {
+            if inwards == (turn == 0) { draw_mine(mut n, d, OUTER, left.view_of()[first..first + 1], starts, mut below, p) }
+            else { draw_mine(mut n, d, INNER, d.order.mates.lists[i], starts, mut below, p) }
+        }
+        first += 1
+    }
+}
+
 priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known) -> Pen fails { Invalid } {
     let p = job.printer
     let top = p.shell.first + k * p.shell.step
@@ -719,8 +794,12 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
         n.z = top - p.shell.step
         n.arrives = true
         // The way there is put in later. So begin as if the last layer had
-        // ended at the seam.
-        if !starts.is_empty() {
+        // ended at the seam of the first part.
+        let first = if d.order.way.is_empty() { NONE } else { first_wall_of(d, d.order.way[if k & 1 == 0 { 0u64 } else { d.order.way.len() - 1 }].to_u64()) }
+        if first != NONE && !starts.is_empty() {
+            n.at = starts[first].at
+            n.known = true
+        } else if !starts.is_empty() {
             n.at = starts[0].at
             n.known = true
         } else if !d.groups[OUTER].points.is_empty() {
@@ -751,31 +830,42 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
     let below = if hangs {
         new_outline(layer_shape(stack, k - 1), 0.002 * std.num.max(p.paces[OUTER].width, p.paces[INNER].width).to_f64())
     } else { Outline {} }
-    if k < p.skirt.layers { draw_group(mut n, d, SKIRT, job.rim.skirt, starts, mut below, p) }
-    if k == 0 { draw_group(mut n, d, BRIM, job.rim.brim, starts, mut below, p) }
+    if k < p.skirt.layers { draw_all_of(mut n, d, SKIRT, job.rim.skirt, Place {}, starts, mut below, p) }
+    if k == 0 { draw_all_of(mut n, d, BRIM, job.rim.brim, Place {}, starts, mut below, p) }
     if k < job.support.of.len() && job.support.of[k] != NONE {
         if p.support is .Some(need) {
             let place = job.support.places[job.support.of[k]]
             let w = Bench {}
-            draw_group(mut n, d, PROP, draw_body(place, need, k == 0, mut w), starts, mut below, p)
-            draw_group(mut n, d, PROP_SKIN, draw_skin(place, need, mut w), starts, mut below, p)
+            draw_all_of(mut n, d, PROP, draw_body(place, need, k == 0, mut w), place, starts, mut below, p)
+            draw_all_of(mut n, d, PROP_SKIN, draw_skin(place, need, mut w), place, starts, mut below, p)
         }
     }
     // From a brim the way goes inwards.
     let inwards = !p.inner_first || (k == 0 && !job.rim.brim.ends.is_empty())
-    for turn in 0..2u64 {
-        let f = if inwards == (turn == 0) { OUTER } else { INNER }
-        draw_group(mut n, d, f, d.groups[f], starts, mut below, p)
-    }
     let lapse = expand("the timelapse G-code", p.lapse, job, now)?
-    if may_move(lapse) {
-        // The infill hides it if a drop comes back with the nozzle.
-        pull(mut n, p)
-        lift(mut n, std.num.min(top + std.num.max(p.hop, 400), p.tall), p)
+    // One part after the other. Where the last layer ended is not known, but
+    // it went through them the other way round.
+    let way = d.order.way
+    let count = way.len()
+    let turned = k & 1 == 1
+    if n.begun && n.known && count > 0 { turned = way2(n.at, d.order.middles[way[count - 1].to_u64()]) < way2(n.at, d.order.middles[way[0].to_u64()]) }
+    for m in 0..std.num.max(count, 1) {
+        if count > 0 {
+            n.isle = way[if turned { count - 1 - m } else { m }].to_u64()
+            draw_rings(mut n, d, starts, inwards, mut below, p)
+        }
+        if m + 1 >= count {
+            if may_move(lapse) {
+                // The infill hides it if a drop comes back with the nozzle.
+                pull(mut n, p)
+                lift(mut n, std.num.min(top + std.num.max(p.hop, 400), p.tall), p)
+            }
+            insert_own(mut n, lapse)
+        }
+        if count == 0 { break }
+        for f in OVER..=SPARSE { draw_mine(mut n, d, f, d.order.shares[f].lists[n.isle], starts, mut below, p) }
+        draw_strips(mut n, d, d.order.shares[GAP].lists[n.isle], p)
     }
-    insert_own(mut n, lapse)
-    for f in OVER..=SPARSE { draw_group(mut n, d, f, d.groups[f], starts, mut below, p) }
-    draw_strips(mut n, d.gaps, p)
     // Before the nozzle goes up, or away to the end.
     if p.pull_up || k + 1 == job.count { pull(mut n, p) }
     n

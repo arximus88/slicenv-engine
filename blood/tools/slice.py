@@ -17,7 +17,6 @@ engine.ENGINE = PROGRAM
 NOT_YET = {
     "test_slice_leaves_tiny_overhangs_alone",
     "test_slice_support_has_a_floor_on_the_part",
-    "test_slice_does_not_pull_back_inside_a_support",
     "test_slice_any_object_can_be_left_out",
     "test_slice_keeps_details_inside",
     "test_slice_fills_narrow_places",
@@ -25,9 +24,6 @@ NOT_YET = {
     "test_slice_draws_one_line_in_thin_places",
     # It reads the preview, where lines of Blood have more plastic.
     "test_slice_draws_what_the_preview_draws",
-    # It still goes from part to part more than once on a layer.
-    "test_slice_finishes_one_part_after_the_other",
-    "test_slice_goes_from_the_inner_wall_to_the_seam_beside_it",
 }
 
 

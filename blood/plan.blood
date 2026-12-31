@@ -15,6 +15,10 @@ priv struct Drawing {
     // Which lines of the top and of the bottom have to be there before each.
     before_top: Vec<Vec<u64>> = []
     before_bottom: Vec<Vec<u64>> = []
+    // The part of the layer that each wall belongs to.
+    outer_of: Vec<u32> = []
+    inner_of: Vec<u32> = []
+    order: Order = Order {}
 }
 
 priv const OUTER: u64 = 0
@@ -107,10 +111,22 @@ priv fn draw_layer(stack: Stack, k: u64, p: Printer, mut w: Bench) -> Drawing fa
     let own = layer_shape(stack, k)
     let out = if k == 0 && p.shell.foot > 0.0 {
         let less = inset(own, p.shell.foot, mut w)
-        draw_parts(less, stack, k, p, mut w)?
-    } else { draw_parts(own, stack, k, p, mut w)? }
+        draw_sorted(less, stack, k, p, mut w)?
+    } else { draw_sorted(own, stack, k, p, mut w)? }
     if p.seam is .Aligned { hide_seams(mut out) }
     out
+}
+
+priv fn draw_sorted(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: Bench) -> Drawing fails { Invalid } {
+    let out = draw_parts(contours, stack, k, p, mut w)?
+    find_order(contours, mut out)
+    out
+}
+
+// The walls since the last call belong to part `number`.
+priv fn own_walls(mut out: Drawing, number: u32) {
+    while out.outer_of.len() < out.groups[OUTER].ends.len() { out.outer_of.push(number) }
+    while out.inner_of.len() < out.groups[INNER].ends.len() { out.inner_of.push(number) }
 }
 
 priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: Bench) -> Drawing fails { Invalid } {
@@ -124,8 +140,11 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
     let room = Contours {}
     // Places that no line reaches.
     let narrow = Contours {}
+    let parts: u32 = 0
     for i in 0..contours.rings.len() {
         if contours.rings[i].hole { continue }
+        if parts > 0 { own_walls(mut out, parts - 1) }
+        parts += 1
         let count = if alone(contours, i, stack, k, p, mut w)? { 1 } else { p.shell.walls }
         // The middle of the last wall. What comes after it is found from
         // there, where the rough places of the outline are gone.
@@ -200,6 +219,7 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
         }
         append_curves(mut room, inset(last, most(reach - OVERLAP * line, 0.0), mut w))
     }
+    if parts > 0 { own_walls(mut out, parts - 1) }
     relink(mut narrow)
     for i in 0..narrow.rings.len() { if !narrow.rings[i].hole { add_middle(narrow, i, h, mut out.gaps) } }
     if room.rings.is_empty() { return out }
