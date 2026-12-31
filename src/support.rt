@@ -85,8 +85,9 @@ fn under(over: &[Part], shape: &[Part], walls: &[Part], line: f64) -> Option<Vec
 }
 
 /// Of the places `over` that hang over in the layers `new`, those that need a support. Places in layers one after
-/// the other that touch belong together. If all of them together are less than two lines wide and five long, the
-/// print can do without, unless something starts there in the air or reaches out far.
+/// the other that touch belong together. A ledge in one layer can do without if it is less than four lines wide,
+/// however long it is, and a slope if all of it is less than two, unless something starts there in the air or
+/// reaches out far.
 fn needed(over: Vec<Vec<Part>>, new: &[usize], shapes: &[Vec<Part>], of: &[usize], need: &Need) -> Option<Vec<Vec<Part>>> {
     // For each place whether it is needed by itself, and which places of the layer before it touches.
     let looked = threads::all(new.len(), |i| {
@@ -136,16 +137,27 @@ fn needed(over: Vec<Vec<Part>>, new: &[usize], shapes: &[Vec<Part>], of: &[usize
             }
         }
     }
-    let mut boxes = vec![[i64::MAX, i64::MAX, i64::MIN, i64::MIN]; group.len()];
+    // All places of a group, seen from above.
+    let mut groups: Vec<Vec<Part>> = vec![Vec::new(); group.len()];
     for (i, part) in over.iter().flatten().enumerate() {
-        let (f, b) = (contours::frame(part), &mut boxes[root(&group, i)]);
-        *b = [b[0].min(f[0]), b[1].min(f[1]), b[2].max(f[2]), b[3].max(f[3])];
-    }
-    for (i, b) in boxes.iter().enumerate() {
-        if group[i] == i {
-            let (x, y) = ((b[2] - b[0]) as f64, (b[3] - b[1]) as f64);
-            keep[i] = keep[i] || x.min(y) >= 2.0 * need.line || x.max(y) >= 5.0 * need.line;
+        let top = root(&group, i);
+        if !keep[top] {
+            groups[top].push(part.clone());
         }
+    }
+    let wide = threads::all(groups.len(), |i| {
+        let some = &groups[i];
+        // Over many layers the places are strips with room between them, and they count as one.
+        let shape = if some.len() > 1 { contours::outset(some, need.line)? } else { some.clone() };
+        let mut middle = Vec::new();
+        for part in &shape {
+            middle.append(&mut contours::inset(part, need.line)?);
+        }
+        let b = middle.iter().map(contours::frame).fold([0; 4], |a, f| if a == [0; 4] { f } else { [a[0].min(f[0]), a[1].min(f[1]), a[2].max(f[2]), a[3].max(f[3])] });
+        Some((b[2] - b[0]).min(b[3] - b[1]) as f64 >= 2.0 * need.line)
+    });
+    for (i, wide) in wide.into_iter().enumerate() {
+        keep[i] = wide? || keep[i];
     }
     let mut out = Vec::new();
     for (i, parts) in over.iter().enumerate() {
