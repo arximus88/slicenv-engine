@@ -194,6 +194,11 @@ priv fn write_layer(n: Pen, before: XY, p: Printer) -> Written {
                 }
                 out.last_fan = v
             },
+            .Free => {
+                speed = 0
+                out.last_fan = -1
+                first = false
+            },
             .Push => {
                 out.text.push_str("M204 S")
                 out.text.push_i64(whole(s.speed))
@@ -507,7 +512,13 @@ priv fn slice(input: str, output: str, settings: str, tells: bool) -> str
     tell_done(tells, 20)
     let rim = draw_rim(stack, p, mut hold)?
     if rim.dropped { p.ignored.push("brim_type") }
-    let job = Known { printer: move p, first: rim.ground, rim: move rim, support: move hold, count, tall }
+    let labels = Labels {}
+    if p.looks { labels.names = object_names(data.view_of(), mesh.triangles) }
+    if !labels.names.is_empty() {
+        labels.parts = find_owners(data.view_of(), mesh, stack, labels.names)
+        if p.support is .Some(need) { labels.props = find_held(stack, hold, labels.parts, need.above)? }
+    }
+    let job = Known { printer: move p, first: rim.ground, rim: move rim, support: move hold, labels: move labels, count, tall }
 
     // Each different layer is drawn once.
     let which: Vec<u64> = []
@@ -564,6 +575,10 @@ priv fn slice(input: str, output: str, settings: str, tells: bool) -> str
     six(job.printer.diameter, mut head)
     head.push_str("\n; max_z_height: ")
     millimetres(mut head, tall)
+    for i in 0..job.labels.names.len() {
+        head.push_str(if i == 0 { "\n; model label id: " } else { "," })
+        head.push_u64(job.labels.names[i])
+    }
     head.push_str("\n; HEADER_BLOCK_END\n\n; EXECUTABLE_BLOCK_START\n")
     head.push_str(job.printer.limits)
     let tail = std.bytes.Bytes.new()

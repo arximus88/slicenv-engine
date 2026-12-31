@@ -94,7 +94,7 @@ priv fn run(args: [str]) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.tasks.Task
     }
     if args.len() == 1 && args[0] == "capabilities" {
         // Each command and what is new in it, with the version of its output.
-        std.sys.Stdio.write_out("{\"preview\":1,\"slice\":1,\"progress\":1}\n")?
+        std.sys.Stdio.write_out("{\"preview\":1,\"slice\":1,\"progress\":1,\"labels\":1}\n")?
         return 0
     }
     let tells = args.len() == 6 && args[5] == "--progress"
