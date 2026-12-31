@@ -48,10 +48,10 @@ priv fn plain_values() -> Vec<(str, str)> {
 priv fn plain_support_values() -> Vec<(str, str)> {
     [
         ("support_style", "default|organic"), ("support_base_pattern", "default|rectilinear"), ("support_interface_pattern", "auto|rectilinear"),
-        ("support_angle", "0"), ("support_interface_loop_pattern", "0"), ("support_ironing", "0"), ("support_remove_small_overhang", "1"),
+        ("support_angle", "0"), ("support_interface_loop_pattern", "0"), ("support_ironing", "0"),
         ("support_object_first_layer_gap", "0.2"), ("tree_support_angle_slow", "25"), ("tree_support_auto_brim", "1"),
         ("tree_support_brim_width", "3"), ("tree_support_with_infill", "0"), ("enforce_support_layers", "0"), ("tree_support_wall_count", "0|1"),
-        ("support_material_interface_fan_speed", "-1"), ("support_interface_bottom_layers", "0"), ("bridge_no_support", "0"),
+        ("support_material_interface_fan_speed", "-1"), ("bridge_no_support", "0"),
         ("support_critical_regions_only", "0"), ("support_expansion", "0"),
     ]
 }
@@ -751,6 +751,8 @@ priv fn read_need(c: Config, s: Shell, width: u64, wall: u64, first_width: u64) 
     let above = gap_layers(c, "support_top_z_distance", s.step)?
     let below = gap_layers(c, "support_bottom_z_distance", s.step)?
     let skin = whole(within_or(c, "support_interface_top_layers", 0.0, 100.0, 2.0)?).to_u64()
+    // -1 is as many as at the top.
+    let floor = within_or(c, "support_interface_bottom_layers", -1.0, 100.0, 0.0)?
     let beside = within_or(c, "support_object_xy_distance", 0.0, 10.0, 0.35)?
     let plate_only = is_on(c, "support_on_build_plate_only")
     let tree: Option<Growth> = .None
@@ -788,6 +790,8 @@ priv fn read_need(c: Config, s: Shell, width: u64, wall: u64, first_width: u64) 
         above
         below
         skin
+        floor: if floor < 0.0 { skin } else { whole(floor).to_u64() }
+        spare: first_value(c, "support_remove_small_overhang") != "0"
         plate_only
         width
         line
@@ -795,6 +799,7 @@ priv fn read_need(c: Config, s: Shell, width: u64, wall: u64, first_width: u64) 
         step: line + within_or(c, "support_base_pattern_spacing", 0.0, 100.0, 2.5)?
         crossed: first_value(c, "support_interface_pattern") != "rectilinear"
         skin_step: line + within_or(c, "support_interface_spacing", 0.0, 100.0, 0.5)?
+        floor_step: line + within_or(c, "support_bottom_interface_spacing", 0.0, 100.0, 0.5)?
         tree
     }
 }

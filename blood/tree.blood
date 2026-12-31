@@ -326,8 +326,10 @@ priv fn go_away(shape: Contours, from: Point, wish: Point, room: f64, lean: f64)
     if d >= room - 0.01 {
         // Along the wall it still gets to another branch.
         if far < 0.01 { return .None }
-        let t = room / far
-        return .Some(Point { x: near.x + (wish.x - near.x) * t, y: near.y + (wish.y - near.y) * t })
+        // The wall may even bulge between the two.
+        let t = if covers(shape, wish) { -room / far } else { room / far }
+        let along = Point { x: near.x + (wish.x - near.x) * t, y: near.y + (wish.y - near.y) * t }
+        return if t > 0.0 || way_to_point(along, from) <= 1.05 * lean + 0.003 { .Some(along) } else { .None }
     }
     if d < 0.01 { return .None }
     let t = least(lean, room - d) / d

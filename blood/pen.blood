@@ -652,7 +652,7 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
                     }
                 }
             } else if p.lazy && far >= p.least_travel {
-                if f == PROP || f == PROP_SKIN { free = stays_in(place.body, n.at, to) || stays_in(place.skin, n.at, to) }
+                if f == PROP || f == PROP_SKIN { free = stays_in(place.body, n.at, to) || stays_in(place.skin, n.at, to) || stays_in(place.floor, n.at, to) }
                 else if is_hidden(f) { free = may_drop(n.at, to, d, n.isle) }
             }
         }
