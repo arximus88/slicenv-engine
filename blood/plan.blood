@@ -266,7 +266,7 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
     let small = if p.shell.infill > 0 { p.least_sparse } else { 0.0 }
     let above = if k + 1 < stack.of.len() { trimmed_shape(stack, k + 1, mut around) } else { Contours {} }
     let below = if k > 0 { trimmed_shape(stack, k - 1, mut around) } else { Contours {} }
-    let places = sort_places(room, move covered, above, below, mut core, line, small, mut w)?
+    let places = sort_places(stack, k, p.shell, room, move covered, above, below, mut core, line, small, mut w)?
     if p.shell.infill == 100 {
         places.solid = together(places.solid, places.sparse, mut w)?
         places.sparse = Contours {}
@@ -296,6 +296,11 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
             draw_lines(middles, gap, c, s, true, true, 0.5 * gap, mut out.groups[BRIDGE])
         }
     } else { fill_place(places.bottom, BOTTOM, p.shell.single_bottom, k, p, cos, sin, mut w, mut out) }
+    if p.along && !places.solid.rings.is_empty() {
+        let along = spacing(paces[SOLID].width, h)
+        let slim = take_narrow(mut places.solid, along, mut w)?
+        draw_along(move slim, along, h, mut w, mut out)?
+    }
     fill_place(places.solid, SOLID, false, k, p, cos, sin, mut w, mut out)
     fill_place(places.top, TOP, p.shell.single_top, k, p, cos, sin, mut w, mut out)
     if p.shell.single_top { out.before_top = before_each(out.groups[TOP], spacing(paces[TOP].width, h), cos, sin) }
@@ -343,7 +348,7 @@ priv fn sparse_below(stack: Stack, k: u64, p: Printer, room: Contours, mut w: Be
     let covered = covered_part(stack, j, p.shell, inner, 0.5 * line, mut around, mut core, mut w)?
     let above = trimmed_shape(stack, k, mut around)
     let below = if j > 0 { trimmed_shape(stack, j - 1, mut around) } else { Contours {} }
-    let places = sort_places(inner, move covered, above, below, mut core, line, if p.shell.infill > 0 { p.least_sparse } else { 0.0 }, mut w)?
+    let places = sort_places(stack, j, p.shell, inner, move covered, above, below, mut core, line, if p.shell.infill > 0 { p.least_sparse } else { 0.0 }, mut w)?
     move places.sparse
 }
 
@@ -532,6 +537,99 @@ priv fn inside_walls(stack: Stack, n: u64, mut room: Outline) -> Contours {
     // Behind a sloping wall it is solid as well, if a wall of that layer is
     // there.
     if stack.deep.is_empty() { trimmed(stack.shapes[i].rough, stack.shapes[i].crude, mut room) } else { trimmed(stack.deep[i], stack.deep_crude[i], mut room) }
+}
+
+// Of the solid places `c` of layer `k` those that are at least `large`, or
+// that can be seen from outside. What the whole layers round it cover is only
+// behind their walls.
+priv fn seen_ones(stack: Stack, k: u64, s: Shell, move c: Contours, large: f64, mut w: Bench) -> Contours fails { Invalid } {
+    if stack.deep.is_empty() || k < s.bottom || k + s.top >= stack.of.len() { return c }
+    let out = Contours {}
+    let small = Contours {}
+    for i in 0..c.rings.len() {
+        if c.rings[i].hole { continue }
+        if island_area(c, i) < large { append_curves(mut small, island(c, i)) } else { append_curves(mut out, island(c, i)) }
+    }
+    if small.rings.is_empty() { return c }
+    relink(mut small)
+    // All of them at once, or each would be compared with every layer.
+    let left = Core { around: new_outline(small, 1.0), place: move small }
+    for n in stack.of[k - s.bottom]..=stack.of[k + s.top] {
+        if n == stack.of[k] { continue }
+        let shape = stack.shapes[n - stack.base]
+        let other = trimmed(shape.rough, shape.crude, mut left.around)
+        if is_over(other, mut left) { continue }
+        // Less than 0.02 mm is only rounding.
+        let bare = inset(without(left.place, other, mut w)?, 0.01, mut w)
+        if bare.rings.is_empty() { continue }
+        let rest = Contours {}
+        for i in 0..left.place.rings.len() {
+            let ring = left.place.rings[i]
+            if ring.hole { continue }
+            let one = island(left.place, i)
+            let seen = for b in bare.rings { if boxes_near(ring, b, 0.0) && covers(one, bare.points[b.begin]) { break true } } else { false }
+            if seen { append_curves(mut out, one) } else { append_curves(mut rest, one) }
+        }
+        if rest.rings.is_empty() { break }
+        relink(mut rest)
+        left = Core { around: new_outline(rest, 1.0), place: move rest }
+    }
+    relink(mut out)
+    out
+}
+
+// Up to how many lines wide a solid place gets lines along it.
+priv const NARROW: f64 = 8.0
+
+// Takes the places that are up to `NARROW` lines wide out of `solid`.
+priv fn take_narrow(mut solid: Contours, line: f64, mut w: Bench) -> Contours fails { Invalid } {
+    let half = 0.5 * NARROW * line
+    let slim = Contours {}
+    let wide = Contours {}
+    for i in 0..solid.rings.len() {
+        if solid.rings[i].hole { continue }
+        let one = island(solid, i)
+        let core = inset(one, half, mut w)
+        if core.rings.is_empty() { append_curves(mut slim, one); continue }
+        let far = without(one, outset(core, half + 0.002, mut w)?, mut w)?
+        // The tips of corners stay as they are.
+        let some = large(move far, 3.0 * half * half)
+        if some.rings.is_empty() { append_curves(mut wide, one); continue }
+        // Strips that are too thin for a line go along too.
+        let rest = without(one, some, mut w)?
+        let strips = without(rest, opened(rest, 0.5 * line, mut w)?, mut w)?
+        if !strips.rings.is_empty() { some = opened(together(some, strips, mut w)?, 0.5 * line, mut w)? }
+        append_curves(mut wide, opened(without(one, some, mut w)?, 0.5 * line, mut w)?)
+        append_curves(mut slim, some)
+    }
+    if slim.rings.is_empty() { return slim }
+    relink(mut slim)
+    relink(mut wide)
+    solid = move wide
+    slim
+}
+
+// Draws loops from the outline of `rest` to its middle, where one line of the
+// right width takes what is left.
+priv fn draw_along(move rest: Contours, line: f64, height: u64, mut w: Bench, mut out: Drawing) fails { Invalid } {
+    let scrap = Contours {}
+    while !rest.rings.is_empty() {
+        match one_line(rest, line, CHANNEL, GAP_WIDTH, GAP_WIDTH, height, mut scrap, mut out.gaps, mut w)? {
+            .Some(wide) => { rest = move wide },
+            .None => {},
+        }
+        let loops = inset(rest, 0.5 * line, mut w)
+        for ring in loops.rings {
+            let paths = out.groups[SOLID].ends.len()
+            add_loop(loops, ring, mut out.groups[SOLID])
+            if out.groups[SOLID].ends.len() == paths { continue }
+            // It ends where it starts.
+            let first = out.groups[SOLID].points[path_start(out.groups[SOLID], paths)]
+            out.groups[SOLID].points.push(first)
+            out.groups[SOLID].ends[paths] += 1
+        }
+        rest = inset(rest, line, mut w)
+    }
 }
 
 priv fn shape_at(stack: Stack, i: u64, below: u64) -> u64 {
