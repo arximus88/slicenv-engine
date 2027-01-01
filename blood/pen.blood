@@ -11,6 +11,8 @@ priv enum Kind {
     Note, Own
     // Along a line with plastic, or without.
     Draw, Travel
+    // Along a line with plastic and up at the same time, to the height `a`.
+    Slant
     // Along an arc with plastic, to the left or to the right. `a` and `b`
     // are where its centre is from the start.
     Left, Right
@@ -76,6 +78,10 @@ priv struct Pen {
     goal: Option<XY> = .None
     // The part of the layer that is printed.
     isle: u64 = 0
+    // How far below the top the next line starts, and whether walls go the
+    // other way round.
+    dip: u64 = 0
+    reversed: bool = false
 }
 
 // The most steps on the way to the next layer, if the filament is back.
@@ -377,7 +383,7 @@ priv fn travel(mut n: Pen, to: XY, free: bool, p: Printer) {
     n.at = to
     n.known = true
     n.way.clear()
-    lift(mut n, n.top, p)
+    lift(mut n, n.top - n.dip, p)
     if n.back {
         n.back = false
         let e = p.retract + p.extra
@@ -461,6 +467,133 @@ priv fn draw(mut n: Pen, f: u64, pace: Pace, p: Printer) {
     n.used += before
     n.drawn = if n.gaits.is_empty() { least(pace.speed, limit) } else { least(n.gaits[n.gaits.len() - 1].speed, limit) }
     n.at = n.points[n.points.len() - 1]
+}
+
+// How long the scarf of the closed line `q` is, in millimetres. 0 if its seam
+// is a usual one.
+priv fn scarf_length(n: Pen, f: u64, q: [XY], s: Scarf, width: f64, mut below: Outline) -> f64 {
+    if n.layer == 0 || (f == INNER && !s.inner) { return 0.0 }
+    let m = q.len() - 1
+    if m < 3 { return 0.0 }
+    if !s.holes {
+        let area: i64 = 0
+        for i in 1..=m { area += twice(q[0], q[i - 1], q[i]) }
+        // The other way round, if the printer wants it, is only the order here.
+        if (area < 0) != n.reversed { return 0.0 }
+    }
+    let round = length_of(q)
+    let long = if s.long > 1.0e9 { round } else { least(s.long, round / 3.0) }
+    // On a dot there is nothing to hide.
+    if round < 6.0 { return 0.0 }
+    let u = atan2_of(q[m - 1], q[0])
+    let v = atan2_of(q[0], q[1])
+    let turn = (v - u).abs()
+    if least(turn, 2.0 * std.f64.PI - turn) > s.bend { return 0.0 }
+    if below.there {
+        let sum = 0.0
+        for i in 1..=m {
+            let d = apart(q[i - 1], q[i])
+            let k = 0.0
+            while k < d && sum + k <= long {
+                if (outside(mut below, part_way(q[i - 1], q[i], k / d), 2.0 * width) + 0.5 * width) / width >= most(s.hang, 0.01) { return 0.0 }
+                k += 1.0
+            }
+            sum += d
+            if sum > long { break }
+        }
+    }
+    long
+}
+
+priv fn atan2_of(a: XY, b: XY) -> f64 { std.f64.atan2((b.y - a.y).to_f64(), (b.x - a.x).to_f64()) }
+
+// Where a scarf starts.
+@inline
+priv fn scarf_foot(n: Pen, s: Scarf, p: Printer) -> u64 {
+    let h = height_of(p.shell, n.layer)
+    n.top - h + whole(s.start * h.to_f64()).to_u64()
+}
+
+// Prints the first `long` millimetres of the closed line in `n.points`, twice:
+// going up with more and more plastic, and after all the rest with less and
+// less, so that together it is as much as anywhere else.
+priv fn draw_scarf(mut n: Pen, f: u64, pace: Pace, long: f64, s: Scarf, p: Printer) {
+    let all = std.mem.take(mut n.points)
+    let gaits = std.mem.take(mut n.gaits)
+    let head: Vec<XY> = [all[0]]
+    let rest: Vec<XY> = []
+    let rest_gaits: Vec<Gait> = []
+    let sum = 0.0
+    let most_long = long / s.steps.to_f64()
+    for i in 1..all.len() {
+        if !rest.is_empty() {
+            rest.push(all[i])
+            if !gaits.is_empty() { rest_gaits.push(gaits[i - 1]) }
+            continue
+        }
+        let d = apart(all[i - 1], all[i])
+        let ends = sum + d >= long - 0.001
+        let end = if sum + d > long + 0.001 { towards(all[i - 1], all[i], long - sum) } else { all[i] }
+        let part = apart(all[i - 1], end)
+        let count = most((part / most_long - 0.001).ceil(), 1.0)
+        for k in 1..count.to_u64() { head.push(towards(all[i - 1], end, part * k.to_f64() / count)) }
+        head.push(end)
+        sum += d
+        if ends {
+            rest.push(end)
+            if end != all[i] {
+                rest.push(all[i])
+                if !gaits.is_empty() { rest_gaits.push(gaits[i - 1]) }
+            }
+        }
+    }
+    slant(mut n, f, pace, head, true, s, p)
+    if rest.len() > 1 {
+        n.points = move rest
+        n.gaits = move rest_gaits
+        draw(mut n, f, pace, p)
+        n.gaits.clear()
+    }
+    slant(mut n, f, pace, head, false, s, p)
+    // It is wiped on where it ends.
+    n.points.clear()
+    n.points.push(n.at)
+    let from = 0.0
+    for i in 1..all.len() {
+        from += apart(all[i - 1], all[i])
+        if from > long + 0.001 { n.points.push(all[i]) }
+    }
+    if s.long > 1.0e9 { for r in all { n.points.push(r) } }
+}
+
+priv fn slant(mut n: Pen, f: u64, pace: Pace, q: [XY], up: bool, s: Scarf, p: Printer) {
+    let h = height_of(p.shell, n.layer)
+    let cross = spacing(pace.width, h) * h.to_f64() / 1000.0 * p.flow * pace.flow * s.flow
+    let speed = least(pace.speed * s.speed, p.melt / cross)
+    accelerate(mut n, pace.push)
+    shake(mut n, line_jerk(p, f, n.layer))
+    let scale = cross / p.filament * 100000.0
+    let whole_way = length_of(q)
+    let way = 0.0
+    let sum = 0.0
+    let before: i64 = 0
+    for i in 1..q.len() {
+        let d = apart(q[i - 1], q[i])
+        if d == 0.0 { continue }
+        let part = s.start + (1.0 - s.start) * (way + 0.5 * d) / whole_way
+        way += d
+        sum += d * (if up { part } else { 1.0 - part })
+        let e = whole(sum * scale)
+        if up {
+            let z = n.top - whole((1.0 - s.start) * (1.0 - least(way / whole_way, 1.0)) * h.to_f64()).to_u64()
+            n.steps.push(Act { kind: .Slant, to: q[i], e: e - before, length: d, speed, a: z })
+            n.z = z
+        } else { n.steps.push(Act { kind: .Draw, to: q[i], e: e - before, length: d, speed }) }
+        before = e
+    }
+    n.used += before
+    n.drawn = speed
+    n.at = q[q.len() - 1]
 }
 
 @derive(Copy)
@@ -637,6 +770,7 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
         }
         let q = if cut.is_empty() { paths.points.view_of()[path_start(paths, i)..paths.ends[i]] } else { cut.view_of()[0..cut.len()] }
         n.points.clear()
+        let scarf = 0.0
         if closed {
             let first = if placed { starts[i].at } else { q[corner] }
             if placed { corner = starts[i].corner }
@@ -646,8 +780,12 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
                 if r != n.points[n.points.len() - 1] { n.points.push(r) }
             }
             if n.points[n.points.len() - 1] != first { n.points.push(first) }
+            if wall && p.scarf is .Some(s) && !(f == OUTER && d.thin[i]) {
+                n.reversed = backwards
+                scarf = scarf_length(n, f, n.points, s, pace.width.to_f64() / 1000.0, mut below)
+            }
             // The end stops short of the start, where there is plastic already.
-            let gap = p.seam_gap
+            let gap = if scarf > 0.0 { 0.0 } else { p.seam_gap }
             while gap >= 0.001 && n.points.len() > 2 {
                 let a = n.points[n.points.len() - 2]
                 let b = n.points[n.points.len() - 1]
@@ -690,7 +828,10 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
                 else if is_hidden(f) { free = may_drop(n.at, to, d, n.isle) }
             }
         }
+        if scarf > 0.0 && p.scarf is .Some(s) { n.dip = n.top - scarf_foot(n, s, p) }
         travel(mut n, to, free, p)
+        lift(mut n, n.top - n.dip, p)
+        n.dip = 0
         n.beside_inner = f == INNER
         pace.speed = line_speed(p, f, usual, n.points, closed)
         if wall && below.there {
@@ -698,7 +839,7 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
             let off = if f == OUTER && d.thin[i] { 0.0 } else { 0.5 * width }
             cut_wall(mut n.points, mut n.gaits, mut n.curled, mut below, pace.speed, width, off, p)
         }
-        draw(mut n, f, pace, p)
+        if scarf > 0.0 && p.scarf is .Some(s) { draw_scarf(mut n, f, pace, scarf, s, p) } else { draw(mut n, f, pace, p) }
         n.gaits.clear()
         n.way.clear()
         let m = n.points.len()

@@ -21,6 +21,7 @@ jobs:
         run: JOBS=4 ./build.sh
       - name: Build for Windows
         run: ./build-windows.sh
+      - uses: oven-sh/setup-bun@v2
       - name: Build and test the fast preview
         run: |
           ./blood/build.sh
@@ -30,6 +31,7 @@ jobs:
           python3 blood/tools/accuracy.py build/slicenv-engine-blood
           python3 blood/tools/regression.py build/slicenv-engine-blood
           python3 blood/tools/slice.py build/slicenv-engine-blood
+          bun test ./blood/tools/scarf.test.ts
       - name: Test and pack
         run: ./pack.sh
       - uses: actions/upload-artifact@v4
