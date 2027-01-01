@@ -93,6 +93,48 @@ test("slice gyroid", () => {
   }
 });
 
+test("slice crosshatch", () => {
+  for (const [density, high] of [[10, 20], [25, 9], [60, 4]] as Point[]) {
+    const ell = [...box(100, 100, 0, 130, 115, high), ...box(100, 100, 0, 115, 130, high)];
+    const [r, text] = sliced(stl(ell), { sparse_infill_pattern: "crosshatch", sparse_infill_density: `${density}%` });
+    check(r.code === 0 && text && same(JSON.parse(r.out).ignored, []), r);
+    const layers = new Map<number, [Point, Point][]>();
+    for (const l of new Print(text).lines)
+      if (l.feature === "Sparse infill") layers.set(l.layer, [...(layers.get(l.layer) ?? []), [l.a, l.b]]);
+    const away = (p: Point, [a, b]: [Point, Point]) => {
+      const [x, y] = [b[0] - a[0], b[1] - a[1]];
+      const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * x + (p[1] - a[1]) * y) / (x * x + y * y || 1)));
+      return Math.hypot(p[0] - a[0] - x * t, p[1] - a[1] - y * t);
+    };
+    const inside = ([x, y]: Point) => x > 102 && y > 102 && (x < 113 ? y < 128 : x < 128 && y < 113);
+    let [total, free] = [0, 0];
+    const straight = new Set<number>();
+    for (const [k, group] of layers) {
+      total += sum(group.map(([a, b]) => dist(a, b)));
+      const middle = group.map(([a, b]): [Point, number, number] => [[(a[0] + b[0]) / 2, (a[1] + b[1]) / 2], dist(a, b), mod(round((Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI), 180)]).filter(l => inside(l[0]));
+      if (new Set(middle.map(l => l[2])).size === 1) straight.add(middle[0]![2]);
+      const below = layers.get(k - 1);
+      if (!below) continue;
+      // Each line lies on those below, as they move by no more than a layer is high.
+      for (const [a, b] of group)
+        for (const t of [0.2, 0.5, 0.8]) {
+          const p: Point = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+          if (inside(p)) free = Math.max(free, min(below.map(l => away(p, l))));
+        }
+    }
+    const want = (((28.4 * 13.4 + 13.4 * 15) * density) / 100 / 0.407) * layers.size;
+    check(0.9 < total / want && total / want < 1.35, [density, total / want]);
+    check(free < 0.3, [density, free]);
+    check(same(straight, new Set([45, 135])), [density, straight]);
+  }
+  // The bridges over it go across its lines, whichever way those go.
+  for (const [high, angle] of [[3.4, 45], [7, 135]] as Point[]) {
+    const p = new Print(gcode(stl(box(100, 100, 0, 130, 130, high + 1)), { sparse_infill_pattern: "crosshatch", sparse_infill_density: "25%" }));
+    const over = p.lines.filter(l => l.feature === "Internal Bridge" && dist(l.a, l.b) > 3);
+    check(over.length > 20 && over.every(l => mod(round((Math.atan2(l.b[1] - l.a[1], l.b[0] - l.a[0]) * 180) / Math.PI), 180) === angle), [high, angle, over.length, over[0]]);
+  }
+});
+
 test("slice inner bridge", () => {
   const data = stl(box(100, 100, 0, 130, 130, 4));
   const step = 0.42 - 0.2 * (1 - Math.PI / 4);

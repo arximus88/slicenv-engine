@@ -139,6 +139,8 @@ enum Pattern {
     Grid,
     /// Curves that are different on each layer.
     Gyroid,
+    /// In one direction for some layers, then bending into the other one.
+    Hatched,
 }
 
 impl Settings {
@@ -850,6 +852,7 @@ fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sp
             let (over, others) = hollow(solid, sparse, step, spacing(w.solid, height))?;
             // Across the lines below. Those of a layer go across those of the last one anyway.
             let angle = match (b.angle, set.has(Pattern::Gyroid)) {
+                (None, _) if set.has(Pattern::Hatched) && density > 0 => Some(infill::across(heights(k as u64 - 1, set).1 as f64, step)),
                 (None, true) => Some(if infill::flat(heights(k as u64 - 1, set).1 as f64, step) { 90.0 } else { 0.0 }),
                 (None, false) if density > 0 => Some(if turned { 45.0 } else { 135.0 }),
                 (angle, _) => angle,
@@ -890,6 +893,8 @@ fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sp
             infill::grid(&places.sparse, 2.0 * step, line / 2.0, line, joined)?
         } else if set.has(Pattern::Gyroid) {
             infill::gyroid(&places.sparse, heights(k as u64, set).1 as f64, step, line, line, joined)?
+        } else if set.has(Pattern::Hatched) {
+            infill::hatched(&places.sparse, heights(k as u64, set).1 as f64, step, line, line, joined)?
         } else {
             infill::hatch(&places.sparse, step, line / 2.0, line, turned, joined)?
         }));
@@ -1316,7 +1321,7 @@ impl<'a> Painter<'a> {
     /// are those of the layers from `low` on.
     fn same_fill(&self, k: usize, places: &[(usize, Arc<Places>)], low: usize) -> bool {
         let same = |a: usize, b: usize| places[a - low].0 == places[b - low].0;
-        let changes = |a: usize| self.set.has(Pattern::Gyroid) && !places[a - low].1.sparse.is_empty();
+        let changes = |a: usize| (self.set.has(Pattern::Gyroid) || self.set.has(Pattern::Hatched)) && !places[a - low].1.sparse.is_empty();
         k > 2 && same(k, k - 2) && !changes(k) && (self.set.inner_bridge.is_none() || same(k - 1, k - 3) && !changes(k - 1))
     }
 
