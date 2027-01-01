@@ -199,6 +199,28 @@ pub fn closed(segs: &[(u64, u64, u64, u64)], chain: &[usize]) -> bool
     true
 }
 
+/// Whether `order` has each of the numbers below its length exactly once: `place[i]` says where `i` is.
+/// How the order is found is not proved; this check of it is.
+pub fn each_once(order: &[usize], place: &[usize]) -> bool
+    ensures all { result ≡ true → specs.All order.now place.now }
+    ensures once { result ≡ true → specs.Once order.now }
+{
+    let n = order.len();
+    if place.len() != n {
+        return false;
+    }
+    let mut k = 0;
+    while k < n {
+        let i = order[k];
+        let p = place[k];
+        if i >= n || p >= n || place[i] != k || order[p] != k {
+            return false;
+        }
+        k += 1;
+    }
+    true
+}
+
 /// Whether the segments `s` and `t` cross: the ends of each lie strictly on opposite sides of the
 /// line through the other. Segments that only touch, or overlap along a line, do not cross.
 fn crossing(s: (u64, u64, u64, u64), t: (u64, u64, u64, u64)) -> bool

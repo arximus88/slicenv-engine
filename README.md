@@ -20,6 +20,7 @@ The kernel in [`slicing`](slicing) works on whole micrometres and is proved, for
 
 - each triangle that crosses a layer gives exactly one segment, inside the triangle's bounding box;
 - a contour is drawn only after a proved check that it is closed;
+- the lines of each kind, and those inside a part together, are printed in an order that has passed a proved check: each line is in it, and only once;
 - a layer is written only after a proved check that no two lines of its walls and infill cross (they may touch); the two directions of a grid, which have to cross, are each checked with everything else;
 - each E value is the exact volume of the path so far, rounded down.
 

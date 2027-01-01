@@ -4,11 +4,11 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.slicing.crate.given use isqrt-given, extrusions-given, fits-given, section-given, closed-given, uncrossed-given
+from Rattle.slicing.crate.given use isqrt-given, extrusions-given, fits-given, section-given, closed-given, each_once-given, uncrossed-given
 from Rattle.slicing.specs use total, feeds, hits, skips, Joins, Ready, Segment, crossing, in_range
 from RattleGenerated.Prelude use Some, false, length, true
 from Prim.Native.Nat use min
-from native.List use get_elem?
+from native.List use get_elem?, get_or
 from RattleGenerated.Prelude use ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌≡◌, ◌++◌
 
 abbrev pub isqrt {𝓁} : isqrt-given {𝓁, _}
@@ -39,6 +39,15 @@ abbrev pub closed {𝓁} : closed-given {𝓁, _}
 closed = record {
   loop-k = λ now. (now.n ≡ length now.chain.now) × (now.k ≤ now.n)
     × ((j : ℕ) → j < now.k → Joins now.segs.now now.chain.now j);
+  loop-k-measure = λ now. now.n - now.k;
+}
+
+abbrev pub each_once {𝓁} : each_once-given {𝓁, _}
+each_once = record {
+  -- The numbers before `k` are where `place` says, and `place` knows the first `k` of `order`.
+  loop-k = λ now. (now.n ≡ length now.order.now) × (length now.place.now ≡ now.n) × (now.k ≤ now.n)
+    × ((j : ℕ) → j < now.k → get_elem? now.order.now (get_or now.place.now j 0) ≡ Some j)
+    × ((j i : ℕ) → j < now.k → get_elem? now.order.now j ≡ Some i → get_or now.place.now i 0 ≡ j);
   loop-k-measure = λ now. now.n - now.k;
 }
 
