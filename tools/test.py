@@ -1368,6 +1368,16 @@ def test_slice_goes_through_the_inside_once():
     assert set(kinds) == {"Sparse infill", "Gap infill"} and len(kinds) >= 8, kinds
 
 
+def test_slice_takes_a_short_way_between_supports():
+    # Going to the nearest one each time leaves some for the end, and the way back to them makes 760 mm.
+    places = [(64, 175), (46, 95), (60, 156), (145, 150), (196, 127), (83, 54), (154, 37)]
+    places += [(185, 30), (208, 144), (98, 214), (88, 181), (37, 35), (36, 196), (127, 205)]
+    tris = [t for x, y in places for t in box(x, y, 4, x + 8, y + 8, 5)] + box(5, 5, 0, 10, 10, 5)
+    lines = [l for l in Print(sliced(stl(tris), **SUPPORT)[1], lazy=True).lines if l[:2] == (10, "Support")]
+    way = sum(math.dist(a[3], b[2]) for a, b in zip(lines, lines[1:]))
+    assert way < 600, way
+
+
 def test_slice_says_more():
     with tempfile.TemporaryDirectory() as d:
         model, out, conf = Path(d, "m.stl"), Path(d, "o.gcode"), Path(d, "s.txt")

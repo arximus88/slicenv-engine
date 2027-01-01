@@ -1,0 +1,225 @@
+//! The order in which lines are printed: a short way through all of them.
+//!
+//! Whatever comes out of here is checked by `slicing::each_once` before it is printed.
+
+use crate::contours::Point;
+
+/// What moving without printing costs, in seconds.
+pub struct Cost {
+    /// In mm/s and mm/s².
+    pub speed: f64,
+    pub push: f64,
+    /// Pulling the filament back and bringing it again.
+    pub pull: f64,
+    /// From what length on the filament is pulled back, in micrometres: on the way to another part, and anywhere.
+    pub other: f64,
+    pub long: f64,
+}
+
+/// A line: its points, whether it is a ring that may start anywhere, and in which part it is.
+pub struct Line<'a> {
+    pub points: &'a [Point],
+    pub ring: bool,
+    pub part: usize,
+}
+
+/// A line on the way: which one, the point it starts with, and where it starts and ends.
+#[derive(Clone, Copy)]
+struct Stop {
+    line: usize,
+    start: usize,
+    from: Point,
+    to: Point,
+    part: usize,
+}
+
+/// Ways shorter than this are not worth a better order, in micrometres.
+const SHORT: f64 = 1500.0;
+/// How many lines away a better place is looked for, and how many lines move there together.
+const WINDOW: usize = 400;
+const TOGETHER: usize = 12;
+/// How often the whole way is gone through.
+const ROUNDS: usize = 6;
+/// How many places are tried at most, so that a full plate does not take long.
+const TRIES: usize = 30000;
+
+fn far(a: Point, b: Point) -> f64 {
+    let (x, y) = ((a.0 - b.0) as f64, (a.1 - b.1) as f64);
+    (x * x + y * y).sqrt()
+}
+
+impl Cost {
+    fn of(&self, a: Point, b: Point, same: bool) -> f64 {
+        let d = far(a, b);
+        let mm = d / 1000.0;
+        // Speeding up and slowing down again, with a way at full speed between them if there is room for it.
+        let time = if mm * self.push < self.speed * self.speed { 2.0 * (mm / self.push).sqrt() } else { mm / self.speed + self.speed / self.push };
+        if d >= self.long || !same && d >= self.other { time + self.pull } else { time }
+    }
+
+    /// Between two lines one after the other; nothing before the first one or after the last one.
+    fn link(&self, a: Option<Stop>, b: Option<Stop>) -> f64 {
+        match (a, b) {
+            (Some(a), Some(b)) => self.of(a.to, b.from, a.part == b.part),
+            _ => 0.0,
+        }
+    }
+}
+
+/// The same line from its other end.
+fn turned(s: Stop, lines: &[Line]) -> Stop {
+    if lines[s.line].ring {
+        return s;
+    }
+    let last = lines[s.line].points.len() - 1;
+    Stop { start: last - s.start, from: s.to, to: s.from, ..s }
+}
+
+/// The order of `lines`, each with the number of the point it starts with, beginning at `at`.
+pub fn plan(lines: &[Line], at: Option<Point>, cost: &Cost) -> Vec<(usize, usize)> {
+    let mut way = nearest(lines, at);
+    if let Some(at) = at {
+        // Where the nozzle is counts as a line that is there already.
+        let part = way.first().map(|s| s.part).unwrap_or(0);
+        way.insert(0, Stop { line: usize::MAX, start: 0, from: at, to: at, part });
+        let mut tries = TRIES;
+        for _ in 0..ROUNDS {
+            let turned = turn(&mut way, lines, cost, &mut tries);
+            if !shift(&mut way, lines, cost, &mut tries) && !turned || tries == 0 {
+                break;
+            }
+        }
+        way.remove(0);
+    }
+    way.iter().map(|s| (s.line, s.start)).collect()
+}
+
+/// Each time the nearest line.
+fn nearest(lines: &[Line], mut at: Option<Point>) -> Vec<Stop> {
+    let mut left: Vec<usize> = (0..lines.len()).collect();
+    let mut way: Vec<Stop> = Vec::with_capacity(lines.len());
+    while !left.is_empty() {
+        let (mut best, mut start, mut least) = (0, 0, f64::MAX);
+        if let Some(at) = at {
+            // Looking at every line for each one would take too long on a full plate.
+            for n in 0..left.len().min(2000) {
+                let l = &lines[left[n]];
+                let mut look = |i: usize| {
+                    let d = far(at, l.points[i]);
+                    if d < least {
+                        (best, start, least) = (n, i, d);
+                    }
+                };
+                if l.ring {
+                    (0..l.points.len()).for_each(look);
+                } else {
+                    look(0);
+                    look(l.points.len() - 1);
+                }
+            }
+        }
+        // The order of the others stays, because neighbours are next to each other in it.
+        let line = left.remove(best);
+        let l = &lines[line];
+        let from = l.points[start];
+        let to = if l.ring { from } else { l.points[l.points.len() - 1 - start] };
+        way.push(Stop { line, start, from, to, part: l.part });
+        at = Some(to);
+    }
+    way
+}
+
+/// Walks pieces of the way backwards where that is shorter.
+fn turn(way: &mut [Stop], lines: &[Line], cost: &Cost, tries: &mut usize) -> bool {
+    let n = way.len();
+    let mut better = false;
+    for k in 1..n {
+        if far(way[k - 1].to, way[k].from) < SHORT {
+            continue;
+        }
+        if *tries == 0 {
+            break;
+        }
+        *tries = tries.saturating_sub(n.min(2 * WINDOW));
+        // The long way is before the piece i..j, or after it.
+        for other in k.saturating_sub(WINDOW).max(1)..(k + WINDOW).min(n) + 1 {
+            let (i, j) = (k.min(other), k.max(other));
+            if i == j {
+                continue;
+            }
+            let (before, after) = (Some(way[i - 1]), way.get(j).copied());
+            let (a, b) = (Some(way[i]), Some(way[j - 1]));
+            let now = cost.link(before, a) + cost.link(b, after);
+            let then = cost.link(before, b.map(|s| turned(s, lines))) + cost.link(a.map(|s| turned(s, lines)), after);
+            if then + 1e-6 < now {
+                way[i..j].reverse();
+                for s in way[i..j].iter_mut() {
+                    *s = turned(*s, lines);
+                }
+                better = true;
+            }
+        }
+    }
+    better
+}
+
+/// Moves a few lines to where they are on the way anyway.
+fn shift(way: &mut [Stop], lines: &[Line], cost: &Cost, tries: &mut usize) -> bool {
+    let n = way.len();
+    let mut better = false;
+    for k in 1..n {
+        if far(way[k - 1].to, way[k].from) < SHORT {
+            continue;
+        }
+        for many in 1..TOGETHER + 1 {
+            // The long way is before the piece, or after it.
+            for i in [Some(k), k.checked_sub(many)].into_iter().flatten() {
+                let j = i + many;
+                if i == 0 || j > n {
+                    continue;
+                }
+                if *tries == 0 {
+                    return better;
+                }
+                *tries = tries.saturating_sub(n.min(2 * WINDOW));
+                let (first, last) = (way[i], way[j - 1]);
+                let (before, after) = (Some(way[i - 1]), way.get(j).copied());
+                let won = cost.link(before, Some(first)) + cost.link(Some(last), after) - cost.link(before, after);
+                let (mut most, mut place) = (1e-6, None);
+                for q in i.saturating_sub(WINDOW).max(1)..(j + WINDOW).min(n) + 1 {
+                    if q >= i && q <= j {
+                        continue;
+                    }
+                    let (a, b) = (Some(way[q - 1]), way.get(q).copied());
+                    let old = cost.link(a, b);
+                    for back in [false, true] {
+                        let (f, l) = if back { (turned(last, lines), turned(first, lines)) } else { (first, last) };
+                        let gain = won + old - cost.link(a, Some(f));
+                        if gain <= most {
+                            continue;
+                        }
+                        let gain = gain - cost.link(Some(l), b);
+                        if gain > most {
+                            (most, place) = (gain, Some((q, back)));
+                        }
+                    }
+                }
+                if let Some((q, back)) = place {
+                    if back {
+                        way[i..j].reverse();
+                        for s in way[i..j].iter_mut() {
+                            *s = turned(*s, lines);
+                        }
+                    }
+                    if q < i {
+                        way[q..j].rotate_right(many);
+                    } else {
+                        way[i..q].rotate_left(many);
+                    }
+                    better = true;
+                }
+            }
+        }
+    }
+    better
+}
