@@ -1359,6 +1359,15 @@ def test_slice_top_goes_on_under_letters():
     assert len(long) == 2, long
 
 
+def test_slice_goes_through_the_inside_once():
+    # Wide places with sparse infill and narrow ones with one line, by turns: all that is inside is printed on one way along them.
+    upper = [(x, y) for i in range(5) for x, y in ((60 + 24 * i, 128), (72 + 24 * i, 128), (72 + 24 * i, 121.1), (84 + 24 * i, 121.1))]
+    bar = [(60, 119), (upper[-1][0], 119)] + upper[::-1]
+    lines = [l for l in Print(sliced(stl(prism(bar, 6)))[1]).lines if l[0] == 15 and "wall" not in l[1]]
+    kinds = [a[1] for a, b in zip(lines, lines[1:] + [None]) if b is None or a[1] != b[1]]
+    assert set(kinds) == {"Sparse infill", "Gap infill"} and len(kinds) >= 8, kinds
+
+
 def test_slice_says_more():
     with tempfile.TemporaryDirectory() as d:
         model, out, conf = Path(d, "m.stl"), Path(d, "o.gcode"), Path(d, "s.txt")
