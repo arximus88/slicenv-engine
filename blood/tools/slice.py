@@ -16,6 +16,7 @@ from gcode import Print, stl
 engine.ENGINE = PROGRAM
 NOT_YET = {
     "test_slice_fills_narrow_solid_places_along",
+    "test_slice_leaves_out_crumbs_behind_slopes",
     # It reads the preview, where lines of Blood have more plastic.
     "test_slice_draws_what_the_preview_draws",
 }

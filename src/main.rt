@@ -721,10 +721,12 @@ fn sorted_out(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64
     // Behind a sloping wall as well it is solid, if a wall of a layer nearby is there.
     let cover = |i: usize| if i >= of.len() { none } else if deep.is_empty() { layer(i) } else { deep[of[i]].as_slice() };
     let mut near: Vec<&[Part]> = Vec::new();
+    let mut hulls: Vec<&[Part]> = Vec::new();
     let mut last = of[k];
     for i in 1..set.top as usize + 1 {
         if k + i >= of.len() || of[k + i] != last {
             near.push(cover(k + i));
+            hulls.push(layer(k + i));
             last = if k + i < of.len() { of[k + i] } else { usize::MAX };
         }
         if last == usize::MAX {
@@ -735,16 +737,21 @@ fn sorted_out(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64
     for i in 1..set.bottom as usize + 1 {
         if i > k {
             near.push(none);
+            hulls.push(none);
             break;
         }
         if of[k - i] != last {
             last = of[k - i];
             near.push(cover(k - i));
+            hulls.push(layer(k - i));
         }
     }
     let line = spacing(w.inner, height);
     let under = if k > 0 { layer(k - 1) } else { none };
-    let mut places = infill::places(&inner, &near, layer(k + 1), under, line, if density > 0 { set.small } else { 0.0 })?;
+    if deep.is_empty() {
+        hulls.clear();
+    }
+    let mut places = infill::places(&inner, &near, &hulls, layer(k + 1), under, line, if density > 0 { set.small } else { 0.0 })?;
     if density == 100 {
         places.solid.append(&mut places.sparse);
         places.solid = contours::joined(&places.solid)?;

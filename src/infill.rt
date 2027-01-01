@@ -27,14 +27,29 @@ pub struct Places {
     pub strips: Vec<Strip>,
 }
 
+/// How long a line in a solid place behind a wall has to be at least, in micrometres.
+const CRUMB: f64 = 8000.0;
+
 /// Sorts out the places of `inner`, the layer without its walls. `near` are the outlines of the layers
 /// that have to cover a place for it to be sparse, `above` and `below` the next ones. `line` is the
 /// width of a line: what is thinner does not count. Sparse places under `small` are solid. A place with
 /// nothing below reaches a little over what is there, so that its lines have something to lie on.
-pub fn places(inner: &[Part], near: &[&[Part]], above: &[Part], below: &[Part], line: f64, small: f64) -> Option<Places> {
+/// A place up to `CRUMB` in size that the whole layers `hulls` cover is only behind their walls, and stays sparse.
+pub fn places(inner: &[Part], near: &[&[Part]], hulls: &[&[Part]], above: &[Part], below: &[Part], line: f64, small: f64) -> Option<Places> {
     let half = line / 2.0;
     let open = contours::without(inner, &contours::covered(inner, near)?)?;
-    let covered = contours::without(inner, &contours::opened(&open, half)?)?;
+    let mut open = contours::opened(&open, half)?;
+    if !hulls.is_empty() {
+        let mut seen = Vec::new();
+        for part in open {
+            let one = std::slice::from_ref(&part);
+            if contours::area(&part) >= CRUMB * line || !contours::opened(&contours::without(one, &contours::covered(one, hulls)?)?, 10.0)?.is_empty() {
+                seen.push(part);
+            }
+        }
+        open = seen;
+    }
+    let covered = contours::without(inner, &open)?;
     let mut sparse = contours::opened(&covered, half)?;
     sparse.retain(|p| contours::area(p) >= small);
     let mut solid = contours::without(inner, &sparse)?;
