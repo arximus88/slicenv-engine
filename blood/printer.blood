@@ -7,7 +7,7 @@ namespace slicenv
 priv fn plain_values() -> Vec<(str, str)> {
     [
         ("draft_shield", "disabled"), ("ironing_type", "no ironing"), ("fuzzy_skin", "none"),
-        ("xy_contour_compensation", "0"), ("xy_hole_compensation", "0"), ("seam_slope_type", "none"),
+        ("xy_contour_compensation", "0"), ("xy_hole_compensation", "0"),
         ("slow_down_layers", "0"), ("use_firmware_retraction", "0"), ("thick_bridges", "0"),
         ("sparse_infill_pattern", "grid|gyroid|line|zig-zag|rectilinear|alignedrectilinear"),
         ("top_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
@@ -95,6 +95,28 @@ priv struct Jerk {
     first_travel: f64
 }
 
+// A seam without a step: the wall starts low and with little plastic, gets up
+// to its height on the way, and at the end goes on over that part with what
+// is missing there.
+@derive(Copy)
+priv struct Scarf {
+    // On which walls.
+    holes: bool
+    inner: bool
+    // The height at the start, as a part of the layer.
+    start: f64
+    // Millimetres, without an end for all of the wall.
+    long: f64
+    steps: u64
+    // Only where the wall turns by less than this, in radians.
+    bend: f64
+    // Only where less than this part of the line hangs over.
+    hang: f64
+    // Compared with the usual wall.
+    speed: f64
+    flow: f64
+}
+
 // The layers and what is in them. Heights are in micrometres.
 @derive(Copy)
 priv struct Shell {
@@ -158,6 +180,7 @@ priv struct Printer {
     density: f64
     inner_first: bool
     seam_gap: f64
+    scarf: Option<Scarf>
     // In hundredths of a micrometre of filament.
     retract: i64
     extra: i64
@@ -317,6 +340,28 @@ priv fn jerk_of(c: Config, name: str, full: f64, usual: f64, limit: f64) -> f64 
     if !(v >= 0.0 && v <= 1000.0) { fail Invalid { reason: "$name = $v is not a jerk" } }
     if v == 0.0 { v = usual }
     if limit > 0.0 { least(v, limit) } else { v }
+}
+
+priv fn part_or(c: Config, name: str, full: f64, usual: f64) -> f64 fails { Invalid } {
+    if first_value(c, name).is_empty() { usual } else { part_of(c, name, full)? }
+}
+
+priv fn read_scarf(c: Config, height: f64, wall: f64) -> Option<Scarf> fails { Invalid } {
+    let kind = first_value(c, "seam_slope_type")
+    if kind != "external" && kind != "all" { return .None }
+    let long = within_or(c, "seam_slope_min_length", 0.0, 1000.0, 20.0)?
+    if long < 1.0 { return .None }
+    .Some(Scarf {
+        holes: kind == "all"
+        inner: is_on(c, "seam_slope_inner_walls")
+        start: least(most(part_or(c, "seam_slope_start_height", height, 0.0)? / height, 0.0), 0.95)
+        long: if is_on(c, "seam_slope_entire_loop") { std.f64.INFINITY } else { long }
+        steps: whole(within_or(c, "seam_slope_steps", 1.0, 1000.0, 10.0)?).to_u64()
+        bend: if is_on(c, "seam_slope_conditional") { (180.0 - within_or(c, "scarf_angle_threshold", 0.0, 180.0, 155.0)?) * std.f64.PI / 180.0 } else { std.f64.INFINITY }
+        hang: part_or(c, "scarf_overhang_threshold", 1.0, 0.4)?
+        speed: least(most(part_or(c, "scarf_joint_speed", wall, wall)? / wall, 0.01), 1.0)
+        flow: within_or(c, "scarf_joint_flow_ratio", 0.1, 2.0, 1.0)?
+    })
 }
 
 priv fn read_jerk(c: Config, limits: Limits) -> Option<Jerk> fails { Invalid } {
@@ -634,6 +679,7 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         density: within_or(c, "filament_density", 0.0, 30.0, 0.0)?
         inner_first: sequence != "outer wall/inner wall"
         seam_gap: least(most(gap, 0.0), 1.0)
+        scarf: read_scarf(c, step.to_f64() / 1000.0, outer.speed)?
         retract: hundredths(c, "retraction_length", 20.0)?
         extra: hundredths(c, "retract_restart_extra", 5.0)?
         retract_speed

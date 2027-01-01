@@ -105,6 +105,8 @@ To use a compiler of your own, set `RATTLE` to the `rattle` folder of an Open Ra
 
 [`blood`](blood) has no proofs, only tests. What both engines have, they do by the same rules. What is new in it gets a setting of its own and is off by default, because its `preview` has to show what the Rattle engine will print.
 
+So far that is the scarf seam: with `seam_slope_type` a wall starts low and thin, gets up to its height on the way, and at the end goes on over that part with what is missing there, so there is no step where it closes. The `seam_slope_*` and `scarf_*` settings are OrcaSlicer's. No printer has tried it yet.
+
 Its `preview` is there for speed: on 56 real models it takes 6 ms (median) where the other one takes 25 ms, and 12 ms instead of 100 ms with two walls and solid layers. A release has it next to the engine as `slicenv-preview`.
 
 By default it draws the outer wall only. `--walls`, `--inner-width`, `--infill`, `--top` and `--bottom` mean the same as for the engine, but `--top` and `--bottom` also work without `--infill`. The lines of the infill are not joined along the walls, and there are no bridges and no gap infill.
@@ -117,6 +119,7 @@ Its `slice` takes the same settings file, gives the same report and follows the 
 python3 blood/tools/preview.py "$PWD/build/slicenv-engine-blood"
 python3 blood/tools/accuracy.py build/slicenv-engine-blood
 python3 blood/tools/regression.py build/slicenv-engine-blood
+bun test ./blood/tools/scarf.test.ts
 python3 blood/tools/bench.py bazel-bin/slicenv_engine build/slicenv-engine-blood
 ```
 

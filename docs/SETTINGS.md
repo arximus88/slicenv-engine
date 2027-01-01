@@ -9,12 +9,12 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **473** | **398** | | |
-| ✅ працює | | | 228 | 228 |
+| ✅ працює | | | 228 | 239 |
 | ◐ працює частково | | | 15 | 15 |
-| 🔔 не працює, рушій про це каже | | | 115 | 115 |
+| 🔔 не працює, рушій про це каже | | | 115 | 114 |
 | ≈ рушій робить по-своєму | | | 1 | 1 |
 | 🔇 не працює, а рушій мовчить | | | 0 | 0 |
-| ↳ належить до функції, якої немає | | | 155 | 155 |
+| ↳ належить до функції, якої немає | | | 155 | 145 |
 | ⛔ рушій відмовляється різати | | | 3 | 3 |
 | — немає; у профілях Orca такого параметра теж немає | | | 44 | 44 |
 
@@ -209,7 +209,7 @@
 | `overhang_totally_speed` | — | ✅ | — | — |  |
 | `override_process_overhang_speed` | — | ✅ | — | — |  |
 | `relative_bridge_angle` | ✅ | — | 🔔 | 🔔 | є лише `0` |
-| `scarf_overhang_threshold` | ✅ | — | ↳ | ↳ | косий шов |
+| `scarf_overhang_threshold` | ✅ | — | ↳ | ✅ | косий шов |
 | `seam_placement_away_from_overhangs` | — | ✅ | — | — |  |
 | `thick_bridges` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `thick_internal_bridges` | ✅ | — | ✅ | ✅ |  |
@@ -225,20 +225,20 @@
 | `filament_scarf_seam_type` | — | ✅ | ↳ | ↳ | косий шов |
 | `has_scarf_joint_seam` | ✅ | ✅ | ↳ | ↳ | косий шов |
 | `override_filament_scarf_seam_setting` | — | ✅ | ↳ | ↳ | косий шов |
-| `scarf_angle_threshold` | ✅ | ✅ | ↳ | ↳ | косий шов |
-| `scarf_joint_flow_ratio` | ✅ | — | ↳ | ↳ | косий шов |
-| `scarf_joint_speed` | ✅ | — | ↳ | ↳ | косий шов |
+| `scarf_angle_threshold` | ✅ | ✅ | ↳ | ✅ | косий шов |
+| `scarf_joint_flow_ratio` | ✅ | — | ↳ | ✅ | косий шов |
+| `scarf_joint_speed` | ✅ | — | ↳ | ✅ | косий шов |
 | `seam_embedded_headroom` | — | ✅ | — | — |  |
 | `seam_gap` | ✅ | ✅ | ✅ | ✅ |  |
 | `seam_position` | ✅ | ✅ | ◐ | ◐ | немає aligned_back; береться aligned |
-| `seam_slope_conditional` | ✅ | ✅ | ↳ | ↳ | косий шов |
-| `seam_slope_entire_loop` | ✅ | ✅ | ↳ | ↳ | косий шов |
+| `seam_slope_conditional` | ✅ | ✅ | ↳ | ✅ | косий шов |
+| `seam_slope_entire_loop` | ✅ | ✅ | ↳ | ✅ | косий шов |
 | `seam_slope_gap` | — | ✅ | ↳ | ↳ | косий шов |
-| `seam_slope_inner_walls` | ✅ | ✅ | ↳ | ↳ | косий шов |
-| `seam_slope_min_length` | ✅ | ✅ | ↳ | ↳ | косий шов |
-| `seam_slope_start_height` | ✅ | ✅ | ↳ | ↳ | косий шов |
-| `seam_slope_steps` | ✅ | ✅ | ↳ | ↳ | косий шов |
-| `seam_slope_type` | ✅ | ✅ | 🔔 | 🔔 | є лише `none` |
+| `seam_slope_inner_walls` | ✅ | ✅ | ↳ | ✅ | косий шов |
+| `seam_slope_min_length` | ✅ | ✅ | ↳ | ✅ | косий шов |
+| `seam_slope_start_height` | ✅ | ✅ | ↳ | ✅ | косий шов |
+| `seam_slope_steps` | ✅ | ✅ | ↳ | ✅ | косий шов |
+| `seam_slope_type` | ✅ | ✅ | 🔔 | ✅ | є лише `none` |
 | `staggered_inner_seams` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `wipe_before_external_loop` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `wipe_inward` | ✅ | — | 🔔 | 🔔 | є лише `0` |

@@ -52,7 +52,7 @@ priv fn cool(n: Pen, p: Printer) -> (f64, f64) {
     let shares: Vec<Share> = []
     for s in n.steps {
         match s.kind {
-            .Draw | .Left | .Right => {
+            .Draw | .Slant | .Left | .Right => {
                 let known = for x in mut shares { if x.speed == s.speed { x.length += s.length; break true } } else { false }
                 if !known { shares.push(Share { speed: s.speed, length: s.length }) }
             },
@@ -98,6 +98,12 @@ priv fn time_steps(n: Pen, cap: f64, before: XY, p: Printer) -> Vec<f64> {
                 }
                 c.at[0] = x
                 c.at[1] = y
+            },
+            .Slant => {
+                let to = [s.to.x.to_f64() / 1000.0, s.to.y.to_f64() / 1000.0, s.a.to_f64() / 1000.0]
+                for k in 0..3u64 { d[k] = to[k] - c.at[k] }
+                move_by(mut c, d, d, 0.0, least(s.speed, cap), i)
+                for k in 0..3u64 { c.at[k] = to[k] }
             },
             .Left | .Right => {
                 let x = s.to.x.to_f64() / 1000.0
@@ -245,7 +251,7 @@ priv fn write_layer(n: Pen, before: XY, p: Printer) -> Written {
                     out.text.push_str(" Y")
                     place(mut out.text, s.to.y - p.offset.y)
                 }
-                if s.kind is .Rise {
+                if s.kind is .Rise || s.kind is .Slant {
                     out.text.push_str(" Z")
                     millimetres(mut out.text, s.a)
                 }
@@ -259,7 +265,7 @@ priv fn write_layer(n: Pen, before: XY, p: Printer) -> Written {
                     out.text.push_str(" E")
                     feed(mut out.text, s.e)
                 }
-                write_speed(mut out.text, mut speed, if arc || s.kind is .Draw { least(s.speed, cap) } else { s.speed })
+                write_speed(mut out.text, mut speed, if arc || s.kind is .Draw || s.kind is .Slant { least(s.speed, cap) } else { s.speed })
                 out.text.push_byte('\n')
             },
         }
