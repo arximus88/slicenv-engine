@@ -1334,6 +1334,20 @@ def test_slice_is_solid_behind_slopes():
     assert solid() > 3 and solid(ensure_vertical_shell_thickness="none") < solid() / 2, (solid(), solid(ensure_vertical_shell_thickness="none"))
 
 
+def test_slice_leaves_out_crumbs_behind_slopes():
+    # A star whose tips move in: what is behind their walls is too small to be solid. Under its flat top it is.
+    n = 24
+    ring = lambda tip, z: [(120 + r * math.cos(2 * math.pi * i / n), 120 + r * math.sin(2 * math.pi * i / n), z) for i in range(n) for r in [tip if i % 2 else 17]]
+    low, high = ring(20, 0), ring(15, 6)
+    shape = []
+    for i in range(n):
+        j = (i + 1) % n
+        shape += [(low[i], low[j], high[j]), (low[i], high[j], high[i]), (low[j], low[i], (120, 120, 0)), (high[i], high[j], (120, 120, 6))]
+    lines = Print(sliced(stl(shape))[1]).lines
+    solid = lambda k: sum(l[4] for l in lines if l[0] == k and l[1] in ("Gap infill", "Internal solid infill", "Top surface"))
+    assert solid(15) == 0 and solid(29) > 40, (solid(15), solid(29))
+
+
 def test_slice_says_more():
     with tempfile.TemporaryDirectory() as d:
         model, out, conf = Path(d, "m.stl"), Path(d, "o.gcode"), Path(d, "s.txt")
