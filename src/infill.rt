@@ -401,6 +401,38 @@ pub fn gyroid(parts: &[Part], z: f64, step: f64, line: f64, shortest: f64, joine
     Some(out)
 }
 
+/// How much longer the lines of `hatched` are than straight ones, on average over their height.
+const ZIGZAG: f64 = 1.0739;
+
+/// Lines at 45 degrees and, higher up, at 135. In between they bend into a zigzag, until together they are squares
+/// that stand on a corner, which are also the zigzags of the other direction. So each layer lies on the one below,
+/// and no lines cross. They are as dense as lines `step` apart, and nowhere closer than `line`.
+pub fn hatched(parts: &[Part], z: f64, step: f64, line: f64, shortest: f64, joined: bool) -> Option<Vec<Path>> {
+    let waves = Waves::hatched(z, ZIGZAG * step, line);
+    let mut out = Vec::new();
+    for part in parts {
+        for left in &contours::inset(part, line / 2.0)? {
+            waves.paths(left, shortest, joined, &mut out)?;
+        }
+    }
+    Some(out)
+}
+
+/// The angle across the lines of `hatched` at height `z`.
+pub fn across(z: f64, step: f64) -> f64 {
+    if bend(z, ZIGZAG * step).0 { 135.0 } else { 45.0 }
+}
+
+/// Whether the lines `apart` from each other go at 45 degrees at height `z`, and how far they bend to each side.
+/// They are straight for as long as they bend, and bend by as much as they go up.
+fn bend(z: f64, apart: f64) -> (bool, f64) {
+    let z = (z / apart / 4.0).fract() * 4.0;
+    // Straight up to 0.5, then the other direction from 1 to 3 with its middle at 2, and so on.
+    let other = z >= 1.0 && z < 3.0;
+    let middle = if other { 2.0 } else if z < 1.0 { 0.0 } else { 4.0 };
+    (!other, ((z - middle).abs() - 0.5).max(0.0) * apart)
+}
+
 /// Whether the curves at height `z` go along x, and not along y.
 pub fn flat(z: f64, step: f64) -> bool {
     let z = (z / (GYROID * step)).fract() * std::f64::consts::TAU;
@@ -412,6 +444,8 @@ pub fn flat(z: f64, step: f64) -> bool {
 struct Waves {
     /// Whether they go along x. Then x and y change places in everything here.
     flat: bool,
+    /// Whether everything here is turned by 45 degrees. Then it is also √2 as big, so that points stay whole.
+    turned: bool,
     period: f64,
     /// The rows of a period, and where the two curves of a period are on each of them.
     rows: i64,
@@ -444,11 +478,29 @@ impl Waves {
                 curve.push((v / TAU * period).round() as i64);
             }
         }
-        Waves { flat, period, rows: rows as i64, curves }
+        Waves { flat, turned: false, period, rows: rows as i64, curves }
+    }
+
+    /// Two zigzags in a period, each the mirror image of the other.
+    fn hatched(z: f64, apart: f64, line: f64) -> Waves {
+        let (flat, far) = bend(z, apart);
+        let big = std::f64::consts::SQRT_2;
+        // At some heights the two would touch.
+        let far = (far.min((apart - line) / 2.0).max(0.0) * big).round() as i64;
+        // Half a line to the side, the squares of both directions are the same.
+        let (one, two) = ((apart * big * 0.5).round() as i64, (apart * big * 1.5).round() as i64);
+        Waves { flat, turned: true, period: 2.0 * apart * big, rows: 2, curves: [vec![one + far, one - far], vec![two - far, two + far]] }
     }
 
     fn swap(&self, p: Point) -> Point {
+        let p = if self.turned { (p.0 + p.1, p.1 - p.0) } else { p };
         if self.flat { (p.1, p.0) } else { p }
+    }
+
+    /// The point that `swap` takes to `p`.
+    fn back(&self, p: Point) -> Point {
+        let p = if self.flat { (p.1, p.0) } else { p };
+        if self.turned { ((p.0 - p.1).div_euclid(2), (p.0 + p.1).div_euclid(2)) } else { p }
     }
 
     /// The y of a row.
@@ -526,7 +578,7 @@ impl Waves {
                     let part = (at[i] as f64 - a.2) / (b.2 - a.2);
                     let (x, y) = (a.1.0 + (b.1.0 - a.1.0) * part, a.1.1 + (b.1.1 - a.1.1) * part);
                     let v = y.round() as i64;
-                    hits.push(Hit { line: 2 * (low + i as i64) + curve as i64, v, at: self.swap((x.round() as i64, v)), ring, edge, t: a.0 + (b.0 - a.0) * part });
+                    hits.push(Hit { line: 2 * (low + i as i64) + curve as i64, v, at: self.back((x.round() as i64, v)), ring, edge, t: a.0 + (b.0 - a.0) * part });
                     i += 1;
                 }
             }
@@ -543,6 +595,7 @@ impl Waves {
         let (hits, moved) = self.cut(part)?;
         let mut used = vec![false; hits.len()];
         let (next, last) = neighbours(&hits);
+        let most = if self.turned { self.period / std::f64::consts::SQRT_2 } else { self.period };
         for first in 0..hits.len() / 2 {
             if used[2 * first] {
                 continue;
@@ -570,7 +623,7 @@ impl Waves {
                     }
                     way.push(hits[other].at);
                     let long = length(&way);
-                    if long <= self.period && best.as_ref().map(|b| long < b.0).unwrap_or(true) {
+                    if long <= most && best.as_ref().map(|b| long < b.0).unwrap_or(true) {
                         best = Some((long, other, way));
                     }
                 }
@@ -594,8 +647,11 @@ impl Waves {
     fn between(&self, moved: &Moved, a: &Hit, b: &Hit) -> Path {
         let far = moved.binary_search_by_key(&a.line, |m| m.0).map(|i| moved[i].1).unwrap_or(0);
         let curve = a.line.rem_euclid(2) as usize;
+        if self.rows == 2 && self.on(curve, 0) == self.on(curve, 1) {
+            return Vec::new();
+        }
         let (from, to) = (self.under(a.v.min(b.v)) + 1, self.under(a.v.max(b.v) - 1));
-        let mut out: Path = (from..to + 1).map(|i| self.swap((self.on(curve, i) + far, self.row(i)))).collect();
+        let mut out: Path = (from..to + 1).map(|i| self.back((self.on(curve, i) + far, self.row(i)))).collect();
         if a.v > b.v {
             out.reverse();
         }

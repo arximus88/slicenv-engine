@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 /// Settings that the engine does not follow, and the values that say what it does anyway.
 const UNKNOWN: &[(&str, &str)] = &[
-    ("sparse_infill_pattern", "grid|gyroid|line|zig-zag|rectilinear|alignedrectilinear"),
+    ("sparse_infill_pattern", "grid|gyroid|crosshatch|line|zig-zag|rectilinear|alignedrectilinear"),
     ("top_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
     ("bottom_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
     ("internal_solid_infill_pattern", "monotonic|zig-zag|rectilinear"),
@@ -708,6 +708,7 @@ impl Printer {
             sparse: match c.first("sparse_infill_pattern") {
                 "grid" => Pattern::Grid,
                 "gyroid" => Pattern::Gyroid,
+                "crosshatch" => Pattern::Hatched,
                 _ => Pattern::Lines,
             },
         };

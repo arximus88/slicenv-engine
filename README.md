@@ -47,7 +47,7 @@ The first solid lines above sparse infill are bridges from one of its lines to t
 
 A bridge reaches 3 lines over what it lies on. Its lines go in the direction in which the most of them lie on something at both ends, and of such directions in the one with the shortest lines.
 
-With `grid` for `sparse_infill_pattern`, `slice` draws half of the sparse lines each way on every layer. Their ends are joined along the walls, no piece of them twice. With `gyroid` it follows that surface: curves that change from layer to layer, and most of a layer is one path. Every other pattern gives the lines above.
+With `grid` for `sparse_infill_pattern`, `slice` draws half of the sparse lines each way on every layer. Their ends are joined along the walls, no piece of them twice. With `gyroid` it follows that surface: curves that change from layer to layer, and most of a layer is one path. Every other pattern gives the lines above. With `crosshatch` the lines go one way, higher up they bend into a zigzag, and that turns into lines of the other direction; they never cross in a layer.
 
 With `monotonicline` for `top_surface_pattern` or `bottom_surface_pattern`, `slice` draws single lines there, one after another in the same direction. With `only_one_wall_top`, a part of a layer with nothing at all above it has one wall; a step with more on top of it keeps them all.
 
