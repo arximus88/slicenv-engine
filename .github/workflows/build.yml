@@ -1,8 +1,8 @@
 name: build
-# Proves, builds and tests the engine for Linux and Windows. A tag vX.Y.Z also makes a draft release.
+# Proves, builds and tests the engine for Linux and Windows, and makes a draft release for a tag vX.Y.Z.
+# Pull requests are tested at home before they are merged, on Linux and on Windows. Start it by hand to check one here.
 on:
   workflow_dispatch:
-  pull_request:
   push:
     tags: ["v*"]
 permissions:
