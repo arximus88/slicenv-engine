@@ -81,6 +81,11 @@ priv struct Pen {
     // How far below the top the next line starts, and whether walls go the
     // other way round.
     dip: u64 = 0
+    // Whether each of the next lines goes backwards, if their order is found.
+    given: Vec<bool> = []
+    // Rings a little inside the visible walls of part `edges_of`.
+    edges: Vec<Vec<XY>> = []
+    edges_of: u64 = NONE
     reversed: bool = false
 }
 
@@ -678,6 +683,7 @@ priv fn line_speed(p: Printer, f: u64, usual: f64, q: [XY], closed: bool) -> f64
 priv fn draw_all_of(mut n: Pen, d: Drawing, f: u64, paths: Paths, place: Place, starts: [Start], mut below: Outline, p: Printer) {
     let which = Vec.with_capacity<u32>(paths.ends.len())
     for i in 0..paths.ends.len() { which.push(i.to_u32()) }
+    if (f == PROP || f == PROP_SKIN) && n.known && which.len() > 1 { which = prop_tour(mut n, f, paths, place, p) }
     draw_group(mut n, d, f, paths, which, boxes_of(paths), place, starts, mut below, p)
 }
 
@@ -690,6 +696,8 @@ priv fn draw_mine(mut n: Pen, d: Drawing, f: u64, which: [u32], starts: [Start],
 // is where the support is, if they are its lines.
 priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], boxes: [Box], place: Place, starts: [Start], mut below: Outline, p: Printer) {
     let count = which.len()
+    // Their order may be found already.
+    let given = std.mem.take(mut n.given)
     if count == 0 { return }
     let pace = paces_of(p, n.layer)[f]
     let usual = pace.speed
@@ -715,7 +723,7 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
         let corner: u64 = 0
         let nearest = std.f64.INFINITY
         // Looking at every line for each one would take too long on a full plate.
-        if n.known { for m in 0..std.num.min(left.len(), 2000) {
+        if n.known { for m in 0..std.num.min(left.len(), if given.is_empty() { 2000 } else { 1u64 }) {
             let i = left[m].to_u64()
             if way2_to(n.at, boxes[i]) >= nearest { continue }
             if waits(d, f, i, done) { continue }
@@ -741,8 +749,9 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
                 }
             } else {
                 let s = way2(n.at, q[0])
-                if s < nearest { best = m; corner = 0; nearest = s }
                 let e = way2(n.at, q[q.len() - 1])
+                if !given.is_empty() { corner = if given[count - left.len()] { 1 } else { 0 }; nearest = s; continue }
+                if s < nearest { best = m; corner = 0; nearest = s }
                 if e < nearest { best = m; corner = 1; nearest = e }
             }
         } }
@@ -825,7 +834,8 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
                 }
             } else if p.lazy && far >= p.least_travel {
                 if f == PROP || f == PROP_SKIN { free = stays_in(place.body, n.at, to) || stays_in(place.skin, n.at, to) || stays_in(place.floor, n.at, to) }
-                else if is_hidden(f) { free = may_drop(n.at, to, d, n.isle) }
+                // An inner wall hides what comes out as well.
+                else if is_hidden(f) || f == INNER { free = unseen(mut n, to, d, p) }
             }
         }
         if scarf > 0.0 && p.scarf is .Some(s) { n.dip = n.top - scarf_foot(n, s, p) }
@@ -861,6 +871,7 @@ priv fn draw_strips(mut n: Pen, d: Drawing, thin: bool, which: [u32], mut below:
     let f = if thin { OUTER } else { GAP }
     let paths = s.lines
     let left: Vec<u32> = []
+    let given = std.mem.take(mut n.given)
     for j in which {
         let i = j.to_u64()
         if thin || p.least_gap == 0.0 || length_of(paths.points.view_of()[path_start(paths, i)..paths.ends[i]]) >= p.least_gap { left.push(j) }
@@ -872,11 +883,12 @@ priv fn draw_strips(mut n: Pen, d: Drawing, thin: bool, which: [u32], mut below:
     let usual = pace.speed
     pace.width = 0
     let line: Vec<XY> = []
+    let all = left.len()
     while !left.is_empty() {
         let chosen: u64 = 0
         let back = false
         let nearest = std.f64.INFINITY
-        if n.known {
+        if given.len() == all { back = given[all - left.len()] } else if n.known {
             for m in 0..std.num.min(left.len(), 2000) {
                 let i = left[m].to_u64()
                 let a = way2(n.at, paths.points[path_start(paths, i)])
@@ -893,7 +905,8 @@ priv fn draw_strips(mut n: Pen, d: Drawing, thin: bool, which: [u32], mut below:
         let m = to - from
         line.clear()
         for j in 0..m { line.push(paths.points[if back { to - 1 - j } else { from + j }]) }
-        travel(mut n, line[0], !thin && p.lazy && n.known && !n.back && apart(n.at, line[0]) >= p.least_travel && may_drop(n.at, line[0], d, n.isle), p)
+        let free = !thin && p.lazy && n.known && !n.back && apart(n.at, line[0]) >= p.least_travel && unseen(mut n, line[0], d, p)
+        travel(mut n, line[0], free, p)
         pace.speed = line_speed(p, f, usual, line, false)
         let j: u64 = 0
         while j + 1 < m {
@@ -1005,30 +1018,28 @@ priv fn draw_walls_of(mut n: Pen, d: Drawing, starts: [Start], inwards: bool, mu
     draw_strips(mut n, d, true, d.order.shares[LONE].lists[n.isle], mut below, p)
 }
 
-// A line that cannot be seen: its feature and its number in it.
-@derive(Copy)
-priv struct Bit { f: u64, i: u32 }
-
 // The order of what cannot be seen in the part `n.isle`: the nearest line is
 // next, whatever its kind, so the nozzle goes round the part once and not once
-// for each kind.
-priv fn inside_tour(n: Pen, d: Drawing, p: Printer) -> Vec<Bit> {
-    let left: Vec<Bit> = []
+// for each kind. Then the way is made shorter.
+priv fn inside_tour(n: Pen, d: Drawing, p: Printer) -> Vec<Stop> {
+    let left: Vec<Stop> = []
     for f in [SOLID, SPARSE, GAP] {
         for i in d.order.shares[f].lists[n.isle] {
             if f == GAP && p.least_gap > 0.0 && length_of(whole_of(d.gaps.lines, i)) < p.least_gap { continue }
-            left.push(Bit { f, i })
+            left.push(Stop { from: n.at, to: n.at, f: f.to_u32(), i, part: 0 })
         }
     }
-    let out = Vec.with_capacity<Bit>(left.len())
+    let out = Vec.with_capacity<Stop>(left.len() + 1)
+    out.push(Stop { from: n.at, to: n.at, f: 0, i: 0, part: 0, fixed: true })
     let at = n.at
     let known = n.known
     while !left.is_empty() {
         let best: u64 = 0
-        let end = at
+        let stop = left[0]
         let nearest = std.f64.INFINITY
         for m in 0..std.num.min(left.len(), if known { 2000 } else { 1u64 }) {
-            let Bit { f, i } = left[m]
+            let i = left[m].i
+            let f = left[m].f.to_u64()
             if f != GAP && way2_to(at, d.order.boxes[f][i.to_u64()]) >= nearest { continue }
             let paths = if f == GAP { d.gaps.lines } else { d.groups[f] }
             let q = whole_of(paths, i)
@@ -1036,25 +1047,31 @@ priv fn inside_tour(n: Pen, d: Drawing, p: Printer) -> Vec<Bit> {
                 let (corner, loss) = opening(paths, d.joints, i.to_u64(), .Some(at))
                 let s = 1000000.0 * loss * loss
                 let open = d.joints.all[corner / 2]
-                if s < nearest { best = m; nearest = s; end = paths.points[if corner % 2 == 1 { open.b } else { open.a }] }
+                if s < nearest {
+                    best = m
+                    nearest = s
+                    let odd = corner % 2 == 1
+                    stop = Stop { from: paths.points[if odd { open.a } else { open.b }], to: paths.points[if odd { open.b } else { open.a }], f: left[m].f, i, part: 0, fixed: true }
+                }
             } else if f != GAP && goes_round(q) {
                 for r in q {
                     let s = way2(at, r)
-                    if s < nearest { best = m; nearest = s; end = r }
+                    if s < nearest { best = m; nearest = s; stop = Stop { from: r, to: r, f: left[m].f, i, part: 0, fixed: true } }
                 }
             } else {
                 let a = q[0]
                 let b = q[q.len() - 1]
-                if way2(at, a) < nearest { best = m; nearest = way2(at, a); end = b }
-                if way2(at, b) < nearest { best = m; nearest = way2(at, b); end = a }
+                if way2(at, a) < nearest { best = m; nearest = way2(at, a); stop = Stop { from: a, to: b, f: left[m].f, i, part: 0 } }
+                if way2(at, b) < nearest { best = m; nearest = way2(at, b); stop = Stop { from: b, to: a, f: left[m].f, i, part: 0, back: true } }
             }
         }
-        out.push(left[best])
+        out.push(stop)
         left.copy_within(best, best + 1, left.len() - best - 1)
         left.truncate(left.len() - 1)
-        at = end
+        at = stop.to
         known = true
     }
+    if n.known { shorten(mut out, toll_of(n, true, p)) }
     out
 }
 
@@ -1065,13 +1082,54 @@ priv fn draw_inside_of(mut n: Pen, d: Drawing, starts: [Start], mut below: Outli
     for f in OVER..=SPARSE { if f != SOLID && f != SPARSE { draw_mine(mut n, d, f, d.order.shares[f].lists[n.isle], starts, mut below, p) } }
     let all = inside_tour(n, d, p)
     let run: Vec<u32> = []
-    for k in 0..all.len() {
+    for k in 1..all.len() {
         let f = all[k].f
         run.push(all[k].i)
+        n.given.push(all[k].back)
         if k + 1 < all.len() && all[k + 1].f == f { continue }
-        if f == GAP { draw_strips(mut n, d, false, run, mut below, p) } else { draw_mine(mut n, d, f, run, starts, mut below, p) }
+        if f.to_u64() == GAP { draw_strips(mut n, d, false, run, mut below, p) } else { draw_mine(mut n, d, f.to_u64(), run, starts, mut below, p) }
         run.clear()
     }
+}
+
+// The lines of a support, in an order with a short way between them.
+priv fn prop_tour(mut n: Pen, f: u64, paths: Paths, place: Place, p: Printer) -> Vec<u32> {
+    let c = if f == PROP { place.body } else { place.skin }
+    let roots: Vec<u64> = []
+    for i in 0..c.rings.len() { if !c.rings[i].hole { roots.push(i) } }
+    let left: Vec<Stop> = []
+    let last: u64 = 0
+    for i in 0..paths.ends.len() {
+        let q = whole_of(paths, i.to_u32())
+        last = part_with(c, roots, Point { x: q[0].x.to_f64() / 1000.0, y: q[0].y.to_f64() / 1000.0 }, last)
+        left.push(Stop { from: q[0], to: q[q.len() - 1], f: 0, i: i.to_u32(), part: last.to_u32(), fixed: goes_round(q) })
+    }
+    let out = Vec.with_capacity<Stop>(left.len() + 1)
+    let at = n.at
+    out.push(Stop { from: at, to: at, f: 0, i: 0, part: 0, fixed: true })
+    while !left.is_empty() {
+        let best: u64 = 0
+        let back = false
+        let nearest = std.f64.INFINITY
+        for m in 0..std.num.min(left.len(), 2000) {
+            let s = left[m]
+            if way2(at, s.from) < nearest { best = m; back = false; nearest = way2(at, s.from) }
+            if !s.fixed && way2(at, s.to) < nearest { best = m; back = true; nearest = way2(at, s.to) }
+        }
+        let s = if back { turned_stop(left[best]) } else { left[best] }
+        if out.len() == 1 { out[0].part = s.part }
+        out.push(s)
+        at = s.to
+        left.copy_within(best, best + 1, left.len() - best - 1)
+        left.truncate(left.len() - 1)
+    }
+    shorten(mut out, toll_of(n, true, p))
+    let which = Vec.with_capacity<u32>(out.len())
+    for k in 1..out.len() {
+        which.push(out[k].i)
+        n.given.push(out[k].back)
+    }
+    which
 }
 
 priv fn draw_place(mut n: Pen, d: Drawing, place: Place, need: Need, starts: [Start], mut below: Outline, p: Printer) {

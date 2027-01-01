@@ -1,0 +1,330 @@
+// SPDX-License-Identifier: Apache-2.0
+// Short ways through lines that nobody sees: first each time to the nearest
+// one, then pieces of the whole way are turned round or moved to where they
+// are on the way anyway. And ways along the walls inside a part, where the
+// straight one would leave it.
+namespace slicenv
+
+// What moving without printing costs, in seconds.
+@derive(Copy)
+priv struct Toll {
+    // In mm/s and mm/s².
+    speed: f64
+    push: f64
+    // Pulling the filament back and bringing it again.
+    pull: f64
+    // From how many millimetres on that is done: on the way to another part,
+    // and anywhere.
+    other: f64
+    long: f64
+}
+
+priv fn toll_of(n: Pen, lazy: bool, p: Printer) -> Toll {
+    let pace = if n.layer == 0 { p.first_travel } else { p.travel }
+    let e = p.retract.to_f64() / 100000.0
+    let hop = if n.top >= p.hop_from && n.top <= p.hop_to { p.hop.to_f64() / 1000.0 } else { 0.0 }
+    Toll {
+        speed: most(pace.speed, 1.0)
+        push: if pace.push > 0.0 { pace.push } else { 1000.0 }
+        pull: e / most(p.retract_speed, 1.0) + e / most(p.return_speed, 1.0) + 2.0 * hop / most(p.lift_speed, 1.0)
+        other: p.least_travel
+        long: if lazy && p.lazy { COVERED } else { p.least_travel }
+    }
+}
+
+@inline
+priv fn toll(t: Toll, a: XY, b: XY, same: bool) -> f64 {
+    let d = apart(a, b)
+    // Speeding up and slowing down again, with a way at full speed between
+    // them if there is room for it.
+    let time = if d * t.push < t.speed * t.speed { 2.0 * (d / t.push).sqrt() } else { d / t.speed + t.speed / t.push }
+    if d >= t.long || (!same && d >= t.other) { time + t.pull } else { time }
+}
+
+// A line on the way: where it starts and ends, and in which part it is.
+@derive(Copy)
+priv struct Stop {
+    from: XY
+    to: XY
+    f: u32
+    i: u32
+    part: u32
+    // It starts at its last point.
+    back: bool = false
+    // It starts and ends where it does, whichever way it is reached.
+    fixed: bool = false
+}
+
+@inline
+priv fn stop_toll(t: Toll, a: Stop, b: Stop) -> f64 { toll(t, a.to, b.from, a.part == b.part) }
+
+@inline
+priv fn turned_stop(s: Stop) -> Stop {
+    if s.fixed { s } else { Stop { from: s.to, to: s.from, f: s.f, i: s.i, part: s.part, back: !s.back } }
+}
+
+// Ways shorter than this are not worth a better order, in millimetres.
+priv const WORTH: f64 = 1.0
+// How many lines away a better place is looked for, and how many lines move
+// there together.
+priv const WINDOW: u64 = 400
+priv const IN_A_GO: u64 = 12
+priv const ROUNDS: u64 = 8
+// How many places are tried at most, so that a full plate does not take long.
+priv const TRIES: u64 = 60000
+
+priv fn turn_stops(mut way: Vec<Stop>, i: u64, j: u64) {
+    let a = i
+    let b = j
+    while a < b {
+        b -= 1
+        let s = turned_stop(way[a])
+        way[a] = turned_stop(way[b])
+        way[b] = s
+        a += 1
+    }
+}
+
+// Makes `way` shorter. Its first stop is where the nozzle is.
+priv fn shorten(mut way: Vec<Stop>, t: Toll) {
+    let tries = TRIES
+    for _ in 0..ROUNDS {
+        let turned = turn_pieces(mut way, t, mut tries)
+        if (!shift_pieces(mut way, t, mut tries) && !turned) || tries == 0 { break }
+    }
+}
+
+priv fn turn_pieces(mut way: Vec<Stop>, t: Toll, mut tries: u64) -> bool {
+    let n = way.len()
+    let better = false
+    for k in 1..n {
+        if apart(way[k - 1].to, way[k].from) < WORTH { continue }
+        if tries == 0 { break }
+        tries -= std.num.min(tries, std.num.min(n, 2 * WINDOW))
+        let first = if k > WINDOW { k - WINDOW } else { 1u64 }
+        for other in first..=std.num.min(k + WINDOW, n) {
+            // The long way is before the piece i..j, or after it.
+            let i = std.num.min(k, other)
+            let j = std.num.max(k, other)
+            if i == j { continue }
+            let old = stop_toll(t, way[i - 1], way[i])
+            let new = stop_toll(t, way[i - 1], turned_stop(way[j - 1]))
+            if j < n {
+                old += stop_toll(t, way[j - 1], way[j])
+                new += stop_toll(t, turned_stop(way[i]), way[j])
+            }
+            if new + 0.000001 < old {
+                turn_stops(mut way, i, j)
+                better = true
+            }
+        }
+    }
+    better
+}
+
+priv fn shift_pieces(mut way: Vec<Stop>, t: Toll, mut tries: u64) -> bool {
+    let n = way.len()
+    let better = false
+    let moved: Vec<Stop> = []
+    for k in 1..n {
+        if apart(way[k - 1].to, way[k].from) < WORTH { continue }
+        for many in 1..=IN_A_GO {
+            // The long way is before the piece, or after it.
+            for side in 0..2u64 {
+                if side == 1 && k <= many { continue }
+                let i = if side == 0 { k } else { k - many }
+                let j = i + many
+                if j > n { continue }
+                if tries == 0 { return better }
+                tries -= std.num.min(tries, std.num.min(n, 2 * WINDOW))
+                let first = way[i]
+                let last = way[j - 1]
+                let won = stop_toll(t, way[i - 1], first)
+                if j < n { won += stop_toll(t, last, way[j]) - stop_toll(t, way[i - 1], way[j]) }
+                let gain = 0.000001
+                let place = NONE
+                let back = false
+                for q in (if i > WINDOW { i - WINDOW } else { 1u64 })..=std.num.min(j + WINDOW, n) {
+                    if q >= i && q <= j { continue }
+                    let here = won + (if q < n { stop_toll(t, way[q - 1], way[q]) } else { 0.0 })
+                    for turn in 0..2u64 {
+                        let f = if turn == 1 { turned_stop(last) } else { first }
+                        let g = here - stop_toll(t, way[q - 1], f)
+                        if g <= gain { continue }
+                        if q < n { g -= stop_toll(t, if turn == 1 { turned_stop(first) } else { last }, way[q]) }
+                        if g > gain { gain = g; place = q; back = turn == 1 }
+                    }
+                }
+                if place == NONE { continue }
+                if back { turn_stops(mut way, i, j) }
+                moved.clear()
+                for m in i..j { moved.push(way[m]) }
+                if place < i {
+                    let m = i
+                    while m > place { m -= 1; way[m + many] = way[m] }
+                    for m in 0..many { way[place + m] = moved[m] }
+                } else {
+                    for m in j..place { way[m - many] = way[m] }
+                    for m in 0..many { way[place - many + m] = moved[m] }
+                }
+                better = true
+            }
+        }
+    }
+    better
+}
+
+// How far from the middle of a visible wall the nozzle goes along it, and how
+// much room it needs there on both sides, in millimetres.
+priv const BEHIND: f64 = 0.15
+priv const ELBOW: f64 = 0.05
+// How many seconds longer that may take than pulling back: each time that is
+// not done is a hair less.
+priv const DETOUR: f64 = 0.05
+// A way with more corners is not looked at.
+priv const MOST_CORNERS: u64 = 200
+
+// Rings a little inside the visible walls of part `isle`.
+priv fn inner_rings(d: Drawing, isle: u64) -> Vec<Vec<XY>> {
+    let c = Contours {}
+    let paths = d.groups[OUTER]
+    for j in share(d.order.shares[OUTER], isle) {
+        let q = whole_of(paths, j)
+        if q.len() < 3 || d.thin[j.to_u64()] { continue }
+        let begin = c.points.len()
+        for r in q { c.points.push(Point { x: r.x.to_f64() / 1000.0, y: r.y.to_f64() / 1000.0 }) }
+        let area2 = twice_area(c.points.view_of()[begin..c.points.len()])
+        c.rings.push(Ring { begin, end: c.points.len(), lo: c.points[begin], hi: c.points[begin], area2 })
+    }
+    let out: Vec<Vec<XY>> = []
+    if c.rings.is_empty() { return out }
+    relink(mut c)
+    let w = Bench {}
+    let less = inset(c, BEHIND, mut w)
+    for r in less.rings {
+        let ring = Vec.with_capacity<XY>(r.end - r.begin)
+        for p in less.points.view_of()[r.begin..r.end] { ring.push(XY { x: whole(p.x * 1000.0), y: whole(p.y * 1000.0) }) }
+        out.push(move ring)
+    }
+    out
+}
+
+// Like `may_drop` for a short way, with room on both sides: a wall printed as
+// an arc is not quite where its corners are.
+priv fn has_room(a: XY, b: XY, d: Drawing, isle: u64) -> bool {
+    let long = most(apart(a, b), 0.001)
+    let x = whole((b.y - a.y).to_f64() * ELBOW / long)
+    let y = whole((a.x - b.x).to_f64() * ELBOW / long)
+    for s in [0i64, 1, -1] {
+        let u = XY { x: a.x + s * x, y: a.y + s * y }
+        let v = XY { x: b.x + s * x, y: b.y + s * y }
+        if meets_feature(u, v, d, OUTER, isle) || meets_lone(u, v, d, isle) { return false }
+    }
+    true
+}
+
+// Where the way from `a` to `b` meets a ring for the first and for the last
+// time: how far on, and the edge.
+@derive(Copy)
+priv struct Meeting { first: f64, first_edge: u64, last: f64, last_edge: u64 }
+
+priv fn meeting(a: XY, b: XY, ring: [XY]) -> Option<Meeting> {
+    let x = (b.x - a.x).to_f64()
+    let y = (b.y - a.y).to_f64()
+    let out = Meeting { first: 2.0, first_edge: 0, last: -1.0, last_edge: 0 }
+    for i in 0..ring.len() {
+        let p = ring[i]
+        let q = ring[next(i, ring.len())]
+        let s = x * (p.y - a.y).to_f64() - y * (p.x - a.x).to_f64()
+        let t = x * (q.y - a.y).to_f64() - y * (q.x - a.x).to_f64()
+        if (s < 0.0) == (t < 0.0) { continue }
+        let u = s / (s - t)
+        let d = (((p.x - a.x).to_f64() + (q.x - p.x).to_f64() * u) * x + ((p.y - a.y).to_f64() + (q.y - p.y).to_f64() * u) * y) / (x * x + y * y)
+        if !(d > 0.0 && d < 1.0) { continue }
+        if d < out.first { out.first = d; out.first_edge = i }
+        if d > out.last { out.last = d; out.last_edge = i }
+    }
+    if out.last < 0.0 { .None } else { .Some(out) }
+}
+
+// The corners of a way from `a` to `b` along `rings`, no longer than a hidden
+// one may be.
+priv fn inside_way(a: XY, b: XY, rings: [Vec<XY>], d: Drawing, isle: u64) -> Option<Vec<XY>> {
+    let way: Vec<XY> = [a]
+    let used = Vec.filled(rings.len(), false)
+    let at = a
+    while !has_room(at, b, d, isle) {
+        let n = NONE
+        let m = Meeting { first: 2.0, first_edge: 0, last: 0.0, last_edge: 0 }
+        for i in 0..rings.len() {
+            if used[i] { continue }
+            if meeting(at, b, rings[i]) is .Some(o) { if o.first < m.first { m = o; n = i } }
+        }
+        if n == NONE { return .None }
+        used[n] = true
+        let ring = rings[n]
+        let count = ring.len()
+        let p = XY { x: at.x + whole((b.x - at.x).to_f64() * m.first), y: at.y + whole((b.y - at.y).to_f64() * m.first) }
+        let q = XY { x: at.x + whole((b.x - at.x).to_f64() * m.last), y: at.y + whole((b.y - at.y).to_f64() * m.last) }
+        // Along the ring, on the shorter side.
+        let best: Vec<XY> = []
+        let least_way = std.f64.INFINITY
+        for turn in 0..2u64 {
+            let side: Vec<XY> = []
+            let steps = if turn == 0 { (m.last_edge + count - m.first_edge) % count } else { (m.first_edge + count - m.last_edge) % count }
+            let long = 0.0
+            let from = p
+            for k in 0..steps {
+                let r = ring[(if turn == 0 { m.first_edge + 1 + k } else { m.first_edge + count - k }) % count]
+                long += apart(from, r)
+                from = r
+                side.push(r)
+            }
+            long += apart(from, q)
+            if long < least_way { least_way = long; best = move side }
+        }
+        if way.len() + best.len() > MOST_CORNERS { return .None }
+        way.push(p)
+        for r in best { way.push(r) }
+        way.push(q)
+        at = q
+    }
+    way.push(b)
+    // Straight on as far as one can see.
+    let out: Vec<XY> = []
+    let i: u64 = 0
+    let long = 0.0
+    while i + 1 < way.len() {
+        let j = way.len() - 1
+        while j > i && !has_room(way[i], way[j], d, isle) { j -= 1 }
+        if j == i { return .None }
+        long += apart(way[i], way[j])
+        if long > COVERED { return .None }
+        if j + 1 < way.len() { out.push(way[j]) }
+        i = j
+    }
+    .Some(out)
+}
+
+// Whether the filament may stay where it is on the way to `to`, because nobody
+// will see a drop. If the straight way leaves the part, but there is one
+// inside it that takes hardly longer, goes to its last corner.
+priv fn unseen(mut n: Pen, to: XY, d: Drawing, p: Printer) -> bool {
+    if may_drop(n.at, to, d, n.isle) { return true }
+    if !n.begun || n.z != n.top || apart(n.at, to) >= COVERED { return false }
+    for f in [BOTTOM, BRIDGE, TOP] { if !share(d.order.shares[f], n.isle).is_empty() { return false } }
+    if n.edges_of != n.isle {
+        n.edges = inner_rings(d, n.isle)
+        n.edges_of = n.isle
+    }
+    let way = inside_way(n.at, to, n.edges, d, n.isle) ?? []
+    if way.is_empty() { return false }
+    let t = toll_of(n, true, p)
+    let time = 0.0
+    let from = n.at
+    for q in way { time += toll(t, from, q, true); from = q }
+    time += toll(t, from, to, true)
+    if time > toll(t, n.at, to, true) + t.pull + DETOUR { return false }
+    for q in way { travel(mut n, q, true, p) }
+    true
+}
