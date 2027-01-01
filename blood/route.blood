@@ -174,6 +174,30 @@ priv fn shift_pieces(mut way: Vec<Stop>, t: Toll, mut tries: u64) -> bool {
     better
 }
 
+// On shorter ways than this from one branch of a support to another the
+// filament stays where it is: a hair there goes with the support.
+priv const HAIR: f64 = 5.0
+// How far from the middle of a visible wall such a way has to be.
+priv const CLEAR: f64 = 0.4
+
+// Whether a way between two branches is so short and so far from the part that
+// a hair there does no harm.
+priv fn between(a: XY, b: XY, d: Drawing) -> bool {
+    let long = apart(a, b)
+    if long >= HAIR { return false }
+    let x = whole((b.y - a.y).to_f64() * CLEAR / most(long, 0.001))
+    let y = whole((a.x - b.x).to_f64() * CLEAR / most(long, 0.001))
+    for s in [0i64, 1, -1] {
+        let u = XY { x: a.x + s * x, y: a.y + s * y }
+        let v = XY { x: b.x + s * x, y: b.y + s * y }
+        for i in 0..d.groups[OUTER].ends.len() {
+            if way_meets(u, v, d.order.boxes[OUTER][i]) && meets_path(u, v, whole_of(d.groups[OUTER], i.to_u32()), true) { return false }
+        }
+        for i in 0..d.single.lines.ends.len() { if meets_path(u, v, whole_of(d.single.lines, i.to_u32()), false) { return false } }
+    }
+    true
+}
+
 // How far from the middle of a visible wall the nozzle goes along it, and how
 // much room it needs there on both sides, in millimetres.
 priv const BEHIND: f64 = 0.15

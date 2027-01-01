@@ -529,6 +529,28 @@ priv fn check_place(b: [i64; 4], height: u64, p: Printer) fails { Invalid } {
     }
 }
 
+// Makes all outlines as big as the settings want them. The box round them,
+// because a sharp corner goes further out than the sides do.
+priv fn resize(mut stack: Stack, s: Shell) -> [i64; 4] needs { std.tasks.Tasks } fails { Invalid } {
+    let numbers: Vec<u64> = []
+    for i in 0..stack.shapes.len() { numbers.push(i) }
+    let made = std.tasks.par_map_dynamic(numbers, 4, { i => try {
+        let w = Bench {}
+        sized(stack.shapes[i].contours, s.wider, s.wider_holes, mut w)?
+    } })
+    let b: [f64; 4] = [1.0e9, 1.0e9, -1.0e9, -1.0e9]
+    let i: u64 = 0
+    for one in move made {
+        let c = move one?
+        for r in c.rings { b = [least(b[0], r.lo.x), least(b[1], r.lo.y), most(b[2], r.hi.x), most(b[3], r.hi.y)] }
+        stack.shapes[i].rough = coarse(c, 0.008)
+        stack.shapes[i].crude = crude(stack.shapes[i].rough)
+        stack.shapes[i].contours = move c
+        i += 1
+    }
+    [whole(b[0] * 1000.0), whole(b[1] * 1000.0), whole(b[2] * 1000.0), whole(b[3] * 1000.0)]
+}
+
 // How many layers are planned before their text is written.
 priv const AHEAD: u64 = 512
 
@@ -549,13 +571,15 @@ priv fn slice(input: str, output: str, settings: str, tells: bool) -> str
     if count == 0 { fail Invalid { reason: "the model is lower than a layer" } }
     let tall = p.shell.first + (count - 1) * p.shell.step
     let area = footprint(data.view_of(), mesh.runs)
-    check_place(area, tall, p)?
+    let resized = p.shell.wider != 0.0 || p.shell.wider_holes != 0.0
+    if !resized { check_place(area, tall, p)? }
     let stack = outlines(data.view_of(), mesh, s)?
     stack.low = Point { x: area[0].to_f64() / 1000.0, y: area[1].to_f64() / 1000.0 }
-    if p.behind && p.shell.infill < 100 { find_deep(mut stack, p) }
     let holes: u64 = 0
     for i in stack.of { if stack.shapes[i].open > 0 { holes += 1 } }
     if holes > 0 { fail Invalid { reason: "the mesh has holes on $holes layers" } }
+    if resized { check_place(resize(mut stack, p.shell)?, tall, p)? }
+    if p.behind && p.shell.infill < 100 { find_deep(mut stack, p) }
     tell_done(tells, 5)
     let hold = Support {}
     if p.support is .Some(need) {

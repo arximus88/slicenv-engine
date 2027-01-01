@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The curves in which a layer cuts a gyroid:
 // sin x cos y + sin y cos z + sin z cos x = 0.
+// And the zigzags of a crosshatch, which are drawn in the same way.
 namespace slicenv
 
 // How long they are on an area of 1 if the period is 1, on average over the
@@ -12,6 +13,8 @@ priv const GYROID: f64 = 2.4584
 priv struct Waves {
     // Whether they go along x. Then x and y change places in all of this.
     flat: bool
+    // Whether all of this is turned by 45 degrees.
+    turned: bool = false
     // The corner of the model, from where they are counted, so that they stay
     // the same wherever it is on the plate.
     low: Point
@@ -58,12 +61,15 @@ priv fn new_waves(low: Point, height: f64, period: f64, line: f64) -> Waves {
 @inline
 priv fn to_waves(w: Waves, p: Point) -> Point {
     let q = sub(p, w.low)
+    if w.turned { q = Point { x: (q.x + q.y) * HALF_ROOT, y: (q.y - q.x) * HALF_ROOT } }
     if w.flat { Point { x: q.y, y: q.x } } else { q }
 }
 
 @inline
 priv fn from_waves(w: Waves, p: Point) -> Point {
-    if w.flat { Point { x: p.y + w.low.x, y: p.x + w.low.y } } else { Point { x: p.x + w.low.x, y: p.y + w.low.y } }
+    let q = if w.flat { Point { x: p.y, y: p.x } } else { p }
+    if w.turned { q = Point { x: (q.x - q.y) * HALF_ROOT, y: (q.x + q.y) * HALF_ROOT } }
+    Point { x: q.x + w.low.x, y: q.y + w.low.y }
 }
 
 @inline
@@ -121,6 +127,8 @@ priv fn cut_waves(w: Waves, c: Contours, r: u64, mut hits: Vec<Hit>) {
 
 // The corners of a curve on the way from `a` to `b`.
 priv fn follow_wave(w: Waves, a: Hit, b: Hit, mut out: Paths) {
+    // Nothing bends where the lines of a crosshatch are straight.
+    if w.turned && w.curves[0][0] == w.curves[0][1] { return }
     let high = w.period / w.rows.to_f64()
     let low_row = (least(a.u, b.u) / high).floor().to_i64() + 1
     let count = (most(a.u, b.u) / high).ceil().to_i64() - low_row
@@ -132,11 +140,39 @@ priv fn follow_wave(w: Waves, a: Hit, b: Hit, mut out: Paths) {
     }
 }
 
-// The curves at `height` on `c`, where their middles may be. They are as
-// dense as lines `step` apart, and nowhere closer than `line`. The end of one
-// goes on along the outline to one next to it, if that is not far.
-priv fn draw_gyroid(c: Contours, low: Point, height: f64, step: f64, line: f64, mut out: Paths) {
-    let w = new_waves(low, height, GYROID * step, line)
+// How much longer the lines of a crosshatch are than straight ones, on average
+// over the height.
+priv const ZIGZAG: f64 = 1.0739
+
+// Whether the lines of a crosshatch go at 135 degrees at `height`, and how far
+// they bend to each side if they are `gap` apart. They are straight for as
+// long as they bend, and bend by as much as they go up.
+priv fn bend_of(height: f64, gap: f64) -> (bool, f64) {
+    let z = height / gap / 4.0
+    z = (z - z.floor()) * 4.0
+    // Straight up to 0.5, then the other way from 1 to 3 with the middle at 2.
+    let other = z >= 1.0 && z < 3.0
+    let middle = if other { 2.0 } else if z < 1.0 { 0.0 } else { 4.0 }
+    (other, most((z - middle).abs() - 0.5, 0.0) * gap)
+}
+
+// Lines at 45 degrees and, higher up, at 135. In between they bend into a
+// zigzag, until together they are squares that stand on a corner, which are
+// the zigzags of the other direction too. So each layer lies on the one below,
+// and no lines cross.
+priv fn new_zigzags(low: Point, height: f64, gap: f64, line: f64) -> Waves {
+    let (other, far) = bend_of(height, gap)
+    // At some heights two of them would touch.
+    far = least(far, most(0.5 * (gap - line), 0.0))
+    // Half a line to the side the squares of both directions are the same.
+    let one = 0.5 * gap
+    let two = 1.5 * gap
+    Waves { flat: !other, turned: true, low, period: 2.0 * gap, rows: 2, curves: [[one + far, one - far], [two - far, two + far]] }
+}
+
+// The curves `w` on `c`, where their middles may be. The end of one goes on
+// along the outline to one next to it, if that is not far.
+priv fn draw_waves(w: Waves, c: Contours, line: f64, mut out: Paths) {
     let hits: Vec<Hit> = []
     let next_hit: Vec<u64> = []
     for r in 0..c.rings.len() {

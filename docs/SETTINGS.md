@@ -9,9 +9,9 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **473** | **398** | | |
-| ✅ працює | | | 230 | 239 |
+| ✅ працює | | | 230 | 241 |
 | ◐ працює частково | | | 15 | 15 |
-| 🔔 не працює, рушій про це каже | | | 113 | 114 |
+| 🔔 не працює, рушій про це каже | | | 113 | 112 |
 | ≈ рушій робить по-своєму | | | 1 | 1 |
 | 🔇 не працює, а рушій мовчить | | | 0 | 0 |
 | ↳ належить до функції, якої немає | | | 155 | 145 |
@@ -447,7 +447,7 @@
 | `solid_infill_rotate_template` | ✅ | — | 🔔 | 🔔 | є лише порожнє |
 | `sparse_infill_density` | ✅ | ✅ | ✅ | ✅ |  |
 | `sparse_infill_line_width` | ✅ | ✅ | ✅ | ✅ |  |
-| `sparse_infill_pattern` | ✅ | ✅ | ◐ | ◐ | лінії, сітка, gyroid, crosshatch; Blood: `grid`, `gyroid`, `line`, `zig-zag`, `rectilinear`, `alignedrectilinear` |
+| `sparse_infill_pattern` | ✅ | ✅ | ◐ | ◐ | лінії, сітка, gyroid, crosshatch |
 | `sparse_infill_rotate_template` | ✅ | — | 🔔 | 🔔 | є лише порожнє |
 | `sparse_infill_smooth_factor` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
 | `sub_top_surface_pattern` | — | ✅ | ↳ | ↳ | інші візерунки заповнення |
@@ -577,8 +577,8 @@
 | `wall_transition_angle` | ✅ | ✅ | 🔔 | 🔔 | є лише `10` |
 | `wall_transition_filter_deviation` | ✅ | ✅ | 🔔 | 🔔 | є лише `25%` |
 | `wall_transition_length` | ✅ | ✅ | 🔔 | 🔔 | є лише `100%` |
-| `xy_contour_compensation` | ✅ | ✅ | ✅ | 🔔 | є лише `0` |
-| `xy_hole_compensation` | ✅ | ✅ | ✅ | 🔔 | є лише `0` |
+| `xy_contour_compensation` | ✅ | ✅ | ✅ | ✅ |  |
+| `xy_hole_compensation` | ✅ | ✅ | ✅ | ✅ |  |
 | `z_offset` | ✅ | — | ⛔ | ⛔ | зсув по висоті |
 
 ## Принтер, G-code та інше

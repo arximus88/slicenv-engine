@@ -75,6 +75,8 @@ priv struct Pen {
     // Whether the last line was an inner wall, and where the visible wall
     // will start that comes after the inner ones.
     beside_inner: bool = false
+    // Whether it was a line of a support.
+    on_prop: bool = false
     goal: Option<XY> = .None
     // The part of the layer that is printed.
     isle: u64 = 0
@@ -252,6 +254,7 @@ priv fn cross_border(mut n: Pen, text: str, p: Printer) {
     n.known = false
     n.way.clear()
     n.beside_inner = false
+    n.on_prop = false
     n.goal = .None
 }
 
@@ -833,7 +836,7 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
                     }
                 }
             } else if p.lazy && far >= p.least_travel {
-                if f == PROP || f == PROP_SKIN { free = stays_in(place.body, n.at, to) || stays_in(place.skin, n.at, to) || stays_in(place.floor, n.at, to) }
+                if f == PROP || f == PROP_SKIN { free = stays_in(place.body, n.at, to) || stays_in(place.skin, n.at, to) || stays_in(place.floor, n.at, to) || (n.on_prop && between(n.at, to, d)) }
                 // An inner wall hides what comes out as well.
                 else if is_hidden(f) || f == INNER { free = unseen(mut n, to, d, p) }
             }
@@ -843,6 +846,7 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
         lift(mut n, n.top - n.dip, p)
         n.dip = 0
         n.beside_inner = f == INNER
+        n.on_prop = f == PROP || f == PROP_SKIN
         pace.speed = line_speed(p, f, usual, n.points, closed)
         if wall && below.there {
             let width = pace.width.to_f64() / 1000.0
@@ -878,6 +882,7 @@ priv fn draw_strips(mut n: Pen, d: Drawing, thin: bool, which: [u32], mut below:
     }
     if left.is_empty() { return }
     n.beside_inner = false
+    n.on_prop = false
     say(mut n, if thin { "; FEATURE: Outer wall\n" } else { "; FEATURE: Gap infill\n" })
     let pace = paces_of(p, n.layer)[f]
     let usual = pace.speed
@@ -1123,7 +1128,9 @@ priv fn prop_tour(mut n: Pen, f: u64, paths: Paths, place: Place, p: Printer) ->
         left.copy_within(best, best + 1, left.len() - best - 1)
         left.truncate(left.len() - 1)
     }
-    shorten(mut out, toll_of(n, true, p))
+    let cost = toll_of(n, true, p)
+    if p.lazy { cost.other = most(cost.other, HAIR) }
+    shorten(mut out, cost)
     let which = Vec.with_capacity<u32>(out.len())
     for k in 1..out.len() {
         which.push(out[k].i)
