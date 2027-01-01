@@ -1391,6 +1391,20 @@ def test_slice_branches_in_a_row_meet():
     assert count(45) > 40 and 0 < count(35) < 0.6 * count(45), [count(k) for k in range(0, 50, 5)]
 
 
+def test_slice_goes_round_inside_the_part():
+    # A comb: from one tooth to the next the straight way is through the air, but there is one inside the back.
+    teeth = [(x, y) for i in range(12) for x, y in ((60 + 5 * i, 126), (60 + 5 * i, 120), (61.1 + 5 * i, 120), (61.1 + 5 * i, 126))]
+    comb = prism(teeth + [(teeth[-1][0], 129), (60, 129)], 4)
+    pulls = {}
+    for lazy in "01":
+        text = sliced(stl(comb), reduce_infill_retraction=lazy)[1]
+        # No way without pulling back crosses a visible wall: Print looks at each.
+        ways = Print(text, lazy=True).low
+        pulls[lazy] = text.count("; WIPE_START")
+        bent = sum(a[2] == b[1] for a, b in zip(ways, ways[1:]))
+    assert pulls["1"] < 0.5 * pulls["0"] and bent > 50, (pulls, bent)
+
+
 def test_slice_says_more():
     with tempfile.TemporaryDirectory() as d:
         model, out, conf = Path(d, "m.stl"), Path(d, "o.gcode"), Path(d, "s.txt")

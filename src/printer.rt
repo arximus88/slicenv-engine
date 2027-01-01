@@ -12,7 +12,7 @@ use crate::order::{plan, Cost, Line};
 use crate::support::{self, Joints, Need};
 use crate::tree::Growth;
 use crate::template::{self, Names, Value};
-use crate::{infill, threads, uncrossed, gap_width, heights, mm, Beads, InnerBridge, plastic, spacing, survey, Drawing, Layers, Model, Painter, Pattern, Settings, Widths, AHEAD, LIMIT};
+use crate::{infill, route, threads, uncrossed, gap_width, heights, mm, Beads, InnerBridge, plastic, spacing, survey, Drawing, Layers, Model, Painter, Pattern, Settings, Widths, AHEAD, LIMIT};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -1229,6 +1229,8 @@ struct Pen<'a> {
     dice: u64,
     /// With which point each of the next lines starts, if their order is found already.
     given: Vec<usize>,
+    /// Rings a little inside the visible walls of the part, to go along, once they are needed.
+    edges: Option<Vec<Loop>>,
 }
 
 fn far(a: Point, b: Point) -> f64 {
@@ -1632,6 +1634,45 @@ impl<'a> Pen<'a> {
         Ok(())
     }
 
+    /// Whether the filament may stay where it is on the way to `to`, because nobody will see a drop. If the straight way
+    /// leaves the part, but there is one inside it that takes hardly longer, goes to its last corner.
+    fn unseen(&mut self, to: Point, now: &Drawing) -> bool {
+        let at = match self.at {
+            Some(at) => at,
+            None => return false,
+        };
+        if covered(at, to, now) || clear(at, to, now) {
+            return true;
+        }
+        if self.z != self.top || far(at, to) >= COVERED || !now.fill.iter().all(|f| hidden(f.0) || f.1.is_empty()) {
+            return false;
+        }
+        if self.edges.is_none() {
+            let mut rings = Vec::new();
+            for part in contours::unite(&now.outer).unwrap_or_default() {
+                rings.extend(contours::inset(&part, BEHIND).unwrap_or_default().into_iter().flatten());
+            }
+            self.edges = Some(rings);
+        }
+        let way = match route::round(at, to, self.edges.as_ref().map(|e| e.as_slice()).unwrap_or(&[]), COVERED, |a, b| roomy(a, b, now)) {
+            Some(way) => way,
+            None => return false,
+        };
+        let cost = self.cost(true);
+        let (mut time, mut from) = (0.0, at);
+        for &q in way.iter().chain([&to]) {
+            time += cost.of(from, q, true);
+            from = q;
+        }
+        if time > cost.of(at, to, true) + cost.pull + DETOUR {
+            return false;
+        }
+        for q in way {
+            self.travel(q, true);
+        }
+        true
+    }
+
     /// What moving without printing costs here. With `lazy` the filament stays where it is inside a part.
     fn cost(&self, lazy: bool) -> Cost {
         let p = self.p;
@@ -1727,10 +1768,7 @@ impl<'a> Pen<'a> {
                 points.reverse();
                 widths.reverse();
             }
-            let inside = match self.at {
-                Some(at) if !thin && self.p.lazy && !self.back => covered(at, points[0], now) || clear(at, points[0], now),
-                _ => false,
-            };
+            let inside = !thin && self.p.lazy && !self.back && self.unseen(points[0], now);
             self.travel(points[0], inside);
             let speed = self.p.speed(feature, self.first, long(&points));
             // Between other lines the plastic takes all the room, but a line on its own is as wide as it is.
@@ -1918,7 +1956,8 @@ impl<'a> Pen<'a> {
             }
             let inside = match self.at {
                 Some(at) if self.p.lazy && !self.back && feature.starts_with("Support") => within(at, points[0], &self.room),
-                Some(at) if lazy && !self.back => covered(at, points[0], now) || clear(at, points[0], now),
+                // An inner wall is hidden as well, and so is what comes out on the way to it from the last line inside.
+                Some(_) if (lazy || self.p.lazy && feature == "Inner wall") && !self.back => self.unseen(points[0], now),
                 // From an inner wall to the visible one beside it there is no time for a drop.
                 Some(at) if closed && feature == "Outer wall" && self.beside_inner && !self.back && far(at, points[0]) < BESIDE => match slide(at, points[0], &self.way, now) {
                     Some(way) => {
@@ -2061,6 +2100,15 @@ fn somewhere(p: &mut Vec<Point>, t: f64) -> usize {
 
 /// A way inside the part that is shorter may cross inner walls without pulling back.
 const COVERED: f64 = 20000.0;
+
+/// How far from the middle of a visible wall the nozzle goes along it, when it goes round something inside the part.
+const BEHIND: f64 = 150.0;
+
+/// How much room it needs there on both sides.
+const ROOM: f64 = 50.0;
+
+/// How many seconds longer that may take than pulling back: each time that is not done is a hair less.
+const DETOUR: f64 = 0.05;
 
 /// A way from an inner wall to the visible one that is shorter needs no pulling back.
 const BESIDE: f64 = 3000.0;
@@ -2274,6 +2322,13 @@ fn slide(a: Point, b: Point, wall: &[Point], now: &Drawing) -> Option<Vec<Point>
 /// Whether the short way from `a` to `b` stays inside the part, below what can be seen. It may cross inner walls.
 fn covered(a: Point, b: Point, now: &Drawing) -> bool {
     far(a, b) < COVERED && now.fill.iter().all(|f| hidden(f.0) || f.1.is_empty()) && now.outer.iter().all(|p| misses(a, b, p, true)) && now.thin.iter().all(|s| misses(a, b, &s.0, false))
+}
+
+/// Like `covered`, with some room on both sides: a wall printed as an arc is not quite where its corners are.
+fn roomy(a: Point, b: Point, now: &Drawing) -> bool {
+    let d = far(a, b).max(1.0);
+    let (x, y) = (((b.1 - a.1) as f64 * ROOM / d).round() as i64, ((a.0 - b.0) as f64 * ROOM / d).round() as i64);
+    covered(a, b, now) && [1, -1].iter().all(|s| covered((a.0 + s * x, a.1 + s * y), (b.0 + s * x, b.1 + s * y), now))
 }
 
 /// Whether the way from `a` to `b` stays in one of the parts.
@@ -2910,7 +2965,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     };
     p.done(35);
     let mut painter = Painter::new(&layers, set);
-    let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, jerk: 0.0, curled: HashSet::new(), way: Vec::new(), drawn: 0.0, beside_inner: false, goal: None, room: Vec::new(), steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1, given: Vec::new() };
+    let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, jerk: 0.0, curled: HashSet::new(), way: Vec::new(), drawn: 0.0, beside_inner: false, goal: None, room: Vec::new(), steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1, given: Vec::new(), edges: None };
     let mut fan = 0;
     let mut beside = 0;
     let mut ahead = Vec::new().into_iter();
@@ -3030,6 +3085,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             let (island, rings) = (&*ready.islands[i].lines, &ready.islands[i].rings);
             // The walls of another part may be in the way.
             pen.beside_inner = false;
+            pen.edges = None;
             let seams: Vec<Option<Point>> = rings.iter().map(|ring| pen.seam(&ring.outer)).collect();
             let known: Vec<Point> = seams.iter().flatten().copied().collect();
             let mut left: Vec<usize> = if known.len() == rings.len() { tour(&known, pen.at) } else { (0..rings.len()).collect() };

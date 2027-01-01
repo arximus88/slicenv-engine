@@ -1,0 +1,98 @@
+//! A way for the nozzle that stays inside a part where the straight one would leave it.
+
+use crate::contours::Point;
+
+/// A way with more corners than this is not looked at.
+const CORNERS: usize = 200;
+
+fn far(a: Point, b: Point) -> f64 {
+    let (x, y) = ((a.0 - b.0) as f64, (a.1 - b.1) as f64);
+    (x * x + y * y).sqrt()
+}
+
+/// Where the way from `a` to `b` meets the ring for the first and for the last time: how far on, and the edge.
+fn meets(a: Point, b: Point, ring: &[Point]) -> Option<((f64, usize), (f64, usize))> {
+    let (x, y) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+    let mut out: Option<((f64, usize), (f64, usize))> = None;
+    for i in 0..ring.len() {
+        let (p, q) = (ring[i], ring[(i + 1) % ring.len()]);
+        let side = |r: Point| x * (r.1 - a.1) as f64 - y * (r.0 - a.0) as f64;
+        let (s, t) = (side(p), side(q));
+        if (s < 0.0) == (t < 0.0) {
+            continue;
+        }
+        // The point of the edge on the line, and then how far along the way it is.
+        let u = s / (s - t);
+        let at = (p.0 as f64 + (q.0 - p.0) as f64 * u - a.0 as f64, p.1 as f64 + (q.1 - p.1) as f64 * u - a.1 as f64);
+        let d = (at.0 * x + at.1 * y) / (x * x + y * y);
+        if !(d > 0.0 && d < 1.0) {
+            continue;
+        }
+        out = Some(match out {
+            None => ((d, i), (d, i)),
+            Some((first, last)) => (if d < first.0 { (d, i) } else { first }, if d > last.0 { (d, i) } else { last }),
+        });
+    }
+    out
+}
+
+/// The corners of a way from `a` to `b` along `rings`, which lie a little inside the part, no longer than `most`.
+/// Every piece of it is `free`.
+pub fn round(a: Point, b: Point, rings: &[Vec<Point>], most: f64, free: impl Fn(Point, Point) -> bool) -> Option<Vec<Point>> {
+    let mut way = vec![a];
+    let mut used = vec![false; rings.len()];
+    let mut at = a;
+    while !free(at, b) {
+        let mut next: Option<(usize, (f64, usize), (f64, usize))> = None;
+        for (n, ring) in rings.iter().enumerate() {
+            if used[n] {
+                continue;
+            }
+            if let Some((first, last)) = meets(at, b, ring) {
+                if next.map(|m| first.0 < (m.1).0).unwrap_or(true) {
+                    next = Some((n, first, last));
+                }
+            }
+        }
+        let (n, first, last) = next?;
+        used[n] = true;
+        let ring = &rings[n];
+        let m = ring.len();
+        let place = |t: f64| (at.0 + ((b.0 - at.0) as f64 * t).round() as i64, at.1 + ((b.1 - at.1) as f64 * t).round() as i64);
+        let (p, q) = (place(first.0), place(last.0));
+        // Along the ring, on the shorter side.
+        let forward: Vec<Point> = (0..(last.1 + m - first.1) % m).map(|k| ring[(first.1 + 1 + k) % m]).collect();
+        let back: Vec<Point> = (0..(first.1 + m - last.1) % m).map(|k| ring[(first.1 + m - k) % m]).collect();
+        let long = |side: &[Point]| {
+            let (mut d, mut from) = (0.0, p);
+            for &to in side {
+                d += far(from, to);
+                from = to;
+            }
+            d + far(from, q)
+        };
+        let side = if long(&forward) <= long(&back) { forward } else { back };
+        if way.len() + side.len() > CORNERS {
+            return None;
+        }
+        way.push(p);
+        way.extend(side);
+        way.push(q);
+        at = q;
+    }
+    way.push(b);
+    // Straight on as far as one can see.
+    let (mut out, mut i, mut total) = (Vec::new(), 0, 0.0);
+    while i + 1 < way.len() {
+        let j = (i + 1..way.len()).rev().find(|&j| free(way[i], way[j]))?;
+        total += far(way[i], way[j]);
+        if total > most {
+            return None;
+        }
+        if j + 1 < way.len() {
+            out.push(way[j]);
+        }
+        i = j;
+    }
+    Some(out)
+}

@@ -49,7 +49,7 @@ fn far(a: Point, b: Point) -> f64 {
 }
 
 impl Cost {
-    fn of(&self, a: Point, b: Point, same: bool) -> f64 {
+    pub fn of(&self, a: Point, b: Point, same: bool) -> f64 {
         let d = far(a, b);
         let mm = d / 1000.0;
         // Speeding up and slowing down again, with a way at full speed between them if there is room for it.
