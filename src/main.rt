@@ -147,6 +147,8 @@ enum Pattern {
     Hexagons,
     /// The same, moved with the height so that there are cubes on their tips.
     Cubic,
+    /// Along the walls, one in the other.
+    Concentric,
 }
 
 impl Settings {
@@ -917,6 +919,8 @@ fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sp
             infill::gyroid(&places.sparse, heights(k as u64, set).1 as f64, step, line, line, joined)?
         } else if set.has(Pattern::Hatched) {
             infill::hatched(&places.sparse, heights(k as u64, set).1 as f64, step, line, line, joined)?
+        } else if set.has(Pattern::Concentric) {
+            infill::concentric(&places.sparse, step, line / 2.0, line)?
         } else if set.sets() == 3 {
             let shift = if set.has(Pattern::Cubic) { heights(k as u64, set).1 as f64 * infill::LEAN } else if set.has(Pattern::Hexagons) { 1.5 * step } else { 0.0 };
             infill::triple(&places.sparse, 3.0 * step, shift, line / 2.0, line, joined)?

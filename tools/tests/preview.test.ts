@@ -125,6 +125,28 @@ test("slice three directions", () => {
   }
 });
 
+test("slice concentric", () => {
+  for (const density of [15, 40]) {
+    const [r, text] = sliced(stl(box(100, 100, 0, 130, 120, 4)), { sparse_infill_pattern: "concentric", sparse_infill_density: `${density}%` });
+    check(r.code === 0 && text && same(JSON.parse(r.out).ignored, []), r);
+    const lines = new Print(text).lines.filter(l => l.feature === "Sparse infill");
+    const apart = (0.407 * 100) / density;
+    const first = Math.min(...lines.map(l => Math.min(l.a[0], l.b[0]))) - 100;
+    check(first > 0.9 && first < 1.1, first);
+    for (const l of lines) {
+      // As far from the side of the box as a whole number of steps from the first line.
+      const away = (p: Point) => Math.min(p[0] - 100, 130 - p[0], p[1] - 100, 120 - p[1]) - first;
+      for (const p of [l.a, l.b]) check(Math.abs(mod(away(p) + apart / 2, apart) - apart / 2) < 0.04, [density, p]);
+      check(l.a[0] === l.b[0] || l.a[1] === l.b[1], l);
+    }
+    const layers = new Set(lines.map(l => l.layer));
+    for (const k of layers) {
+      const sides = new Set(lines.filter(l => l.layer === k).map(l => `${l.a[0] === l.b[0]} ${Math.round((l.a[0] === l.b[0] ? l.a[0] : l.a[1]) * 100)}`));
+      check(sides.size === 4 * Math.ceil((10 - first) / apart), [density, k, sides.size, first, apart]);
+    }
+  }
+});
+
 test("slice crosshatch", () => {
   for (const [density, high] of [[10, 20], [25, 9], [60, 4]] as Point[]) {
     const ell = [...box(100, 100, 0, 130, 115, high), ...box(100, 100, 0, 115, 130, high)];

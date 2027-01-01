@@ -323,6 +323,29 @@ pub fn triple(parts: &[Part], step: f64, shift: f64, edge: f64, shortest: f64, j
     Some(out)
 }
 
+/// Lines along the outline, `step` apart, from `edge` inside it to the middle. Those under `shortest` are left out.
+pub fn concentric(parts: &[Part], step: f64, edge: f64, shortest: f64) -> Option<Vec<Path>> {
+    let mut out = Vec::new();
+    for part in parts {
+        let mut rest = contours::inset(part, edge)?;
+        while !rest.is_empty() {
+            let mut next = Vec::new();
+            for p in &rest {
+                next.append(&mut contours::inset(p, step)?);
+                for ring in p {
+                    let mut path = ring.clone();
+                    path.push(ring[0]);
+                    if length(&path) >= shortest {
+                        out.push(path);
+                    }
+                }
+            }
+            rest = next;
+        }
+    }
+    Some(out)
+}
+
 /// Which of the `sets` of lines that cross, two or three, a line belongs to. None if it is no such line.
 pub fn set_of(a: Point, b: Point, sets: usize) -> Option<usize> {
     let (x, y) = (b.0 - a.0, b.1 - a.1);
