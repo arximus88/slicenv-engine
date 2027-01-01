@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 root=$(realpath ..)
-BLOOD=${BLOOD:-$root/build/blood-0.0.26/blood}
+BLOOD=${BLOOD:-$root/build/blood-0.0.30/blood}
 out=$root/build/windows-blood
 mingw=$root/build/mingw-w64-14.0.0
 sha256=2802e3b2cc08c4732c1aae490457df5e8f2468ccb66d7974c8b4a76ea59ae449
