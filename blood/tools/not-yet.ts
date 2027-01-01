@@ -7,4 +7,5 @@ export const NOT_YET = [
   "slice does not part a line for a moment",
   // `triangles`, `tri-hexagon` and `cubic`.
   "slice three directions",
+  "slice concentric",
 ];
