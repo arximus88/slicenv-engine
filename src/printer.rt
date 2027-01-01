@@ -7,6 +7,7 @@ use crate::clock::{self, Limits};
 use crate::contours::{self, Loop, Part, Point};
 use crate::edge::{self, Outline};
 use crate::gaps::Strip;
+use crate::infill::Path;
 use crate::support::{self, Joints, Need};
 use crate::tree::Growth;
 use crate::template::{self, Names, Value};
@@ -1628,9 +1629,68 @@ impl<'a> Pen<'a> {
         Ok(())
     }
 
+    /// Prints what cannot be seen: the lines of `groups`, and the gaps. The nearest one is next, whatever its kind,
+    /// so the nozzle goes round a part once and not once for each kind.
+    fn inside(&mut self, now: &Drawing, groups: &[(&'static str, &[Path])], w: Widths, height: u64) -> Result<(), String> {
+        let gaps = groups.len();
+        let mut left: Vec<(usize, usize)> = (0..gaps).flat_map(|g| (0..groups[g].1.len()).map(move |i| (g, i))).collect();
+        left.extend((0..now.gaps.len()).map(|i| (gaps, i)));
+        let path = |(g, i): (usize, usize)| if g == gaps { &now.gaps[i].0 } else { &groups[g].1[i] };
+        let least_gap = self.p.least_gap;
+        left.retain(|&(g, i)| {
+            let p = path((g, i));
+            p.len() > 1 && (g < gaps || least_gap == 0.0 || (1..p.len()).map(|k| far(p[k - 1], p[k])).sum::<f64>() >= least_gap)
+        });
+        let mut at = self.at;
+        let mut order: Vec<(usize, usize)> = Vec::with_capacity(left.len());
+        while !left.is_empty() {
+            let (mut best, mut end, mut least) = (0, path(left[0])[0], f64::MAX);
+            if let Some(at) = at {
+                for n in 0..left.len().min(2000) {
+                    let p = path(left[n]);
+                    let last = p.len() - 1;
+                    if left[n].0 < gaps && p.len() > 3 && p[0] == p[last] {
+                        for &q in p {
+                            let d = far(at, q);
+                            if d < least {
+                                (best, end, least) = (n, q, d);
+                            }
+                        }
+                    } else {
+                        for (q, other) in [(p[0], p[last]), (p[last], p[0])] {
+                            let d = far(at, q);
+                            if d < least {
+                                (best, end, least) = (n, other, d);
+                            }
+                        }
+                    }
+                }
+            }
+            order.push(left.remove(best));
+            at = Some(end);
+        }
+        let mut i = 0;
+        while i < order.len() {
+            let g = order[i].0;
+            let mut end = i + 1;
+            while end < order.len() && order[end].0 == g {
+                end += 1;
+            }
+            if g == gaps {
+                let some: Vec<Strip> = order[i..end].iter().map(|o| now.gaps[o.1].clone()).collect();
+                self.strips(now, &some, false, height, None)?;
+            } else {
+                let some: Vec<Path> = order[i..end].iter().map(|o| groups[g].1[o.1].clone()).collect();
+                self.lines(now, groups[g].0, &some, false, w.of(groups[g].0), height, None)?;
+            }
+            i = end;
+        }
+        Ok(())
+    }
+
     /// Prints lines whose width changes on the way: gaps, or walls in thin places.
-    fn strips(&mut self, now: &Drawing, thin: bool, height: u64, below: Option<&Overhang>) -> Result<(), String> {
-        let (all, feature) = if thin { (&now.thin, "Outer wall") } else { (&now.gaps, "Gap infill") };
+    fn strips(&mut self, now: &Drawing, all: &[Strip], thin: bool, height: u64, below: Option<&Overhang>) -> Result<(), String> {
+        let feature = if thin { "Outer wall" } else { "Gap infill" };
         let least = if thin { 0.0 } else { self.p.least_gap };
         let long = |points: &[Point]| (1..points.len()).map(|i| far(points[i - 1], points[i])).sum::<f64>();
         let mut left: Vec<Strip> = all.iter().filter(|s| least == 0.0 || long(&s.0) >= least).cloned().collect();
@@ -2949,7 +3009,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
                     pen.lines(island, feature, group, true, w.of(feature), h, ready.below.as_ref())?;
                 }
             }
-            pen.strips(island, true, h, ready.below.as_ref())?;
+            pen.strips(island, &island.thin, true, h, ready.below.as_ref())?;
             if names.is_empty() && printed == order.len() {
                 // The infill hides it if a drop comes back with the nozzle.
                 if moves(&lapse) {
@@ -2958,10 +3018,12 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
                 }
                 pen.custom(lapse.clone());
             }
-            for (feature, paths) in &island.fill {
+            let mixes = |feature: &str| matches!(feature, "Sparse infill" | "Internal solid infill") && !p.set.single(feature);
+            for (feature, paths) in island.fill.iter().filter(|f| !mixes(f.0)) {
                 pen.lines(island, feature, paths, false, w.of(feature), h, None)?;
             }
-            pen.strips(island, false, h, None)?;
+            let hidden: Vec<(&'static str, &[Path])> = island.fill.iter().filter(|f| mixes(f.0)).map(|f| (f.0, f.1.as_slice())).collect();
+            pen.inside(island, &hidden, w, h)?;
             if label != 0 && closes {
                 pen.border(end);
             }
