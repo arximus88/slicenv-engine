@@ -490,6 +490,20 @@ pub fn hatched(parts: &[Part], z: f64, step: f64, line: f64, shortest: f64, join
     Some(out)
 }
 
+/// Six-sided cells. Each line goes along one side of a cell, over to the other side of the next one and back, so every
+/// third side has two lines next to each other. From layer to layer everything is turned by 60 degrees round the middle
+/// of a cell, and it is another third. The lines are as dense as straight ones `step` apart.
+pub fn honeycomb(parts: &[Part], layer: usize, step: f64, line: f64, shortest: f64, joined: bool) -> Option<Vec<Path>> {
+    let waves = Waves::honeycomb(layer, step, line);
+    let mut out = Vec::new();
+    for part in parts {
+        for left in &contours::inset(part, line / 2.0)? {
+            waves.paths(left, shortest, joined, &mut out)?;
+        }
+    }
+    Some(out)
+}
+
 /// The angle across the lines of `hatched` at height `z`.
 pub fn across(z: f64, step: f64) -> f64 {
     if bend(z, ZIGZAG * step).0 { 135.0 } else { 45.0 }
@@ -518,7 +532,11 @@ struct Waves {
     flat: bool,
     /// Whether everything here is turned by 45 degrees. Then it is also √2 as big, so that points stay whole.
     turned: bool,
+    /// The cosine and the sine of a turn on top of that.
+    angle: Option<(f64, f64)>,
+    /// How long a curve goes on until it repeats, and how far it is to the next one of its kind.
     period: f64,
+    apart: f64,
     /// The rows of a period, and where the two curves of a period are on each of them.
     rows: i64,
     curves: [Vec<i64>; 2],
@@ -550,7 +568,7 @@ impl Waves {
                 curve.push((v / TAU * period).round() as i64);
             }
         }
-        Waves { flat, turned: false, period, rows: rows as i64, curves }
+        Waves { flat, turned: false, angle: None, period, apart: period, rows: rows as i64, curves }
     }
 
     /// Two zigzags in a period, each the mirror image of the other.
@@ -561,16 +579,42 @@ impl Waves {
         let far = (far.min((apart - line) / 2.0).max(0.0) * big).round() as i64;
         // Half a line to the side, the squares of both directions are the same.
         let (one, two) = ((apart * big * 0.5).round() as i64, (apart * big * 1.5).round() as i64);
-        Waves { flat, turned: true, period: 2.0 * apart * big, rows: 2, curves: [vec![one + far, one - far], vec![two - far, two + far]] }
+        Waves { flat, turned: true, angle: None, period: 2.0 * apart * big, apart: 2.0 * apart * big, rows: 2, curves: [vec![one + far, one - far], vec![two - far, two + far]] }
+    }
+
+    /// The sides of six-sided cells, one of them round 0.
+    fn honeycomb(layer: usize, step: f64, line: f64) -> Waves {
+        let root = 3.0f64.sqrt();
+        // In three sides of length 1 there are four lines of that length, on an area of 1.5 √3.
+        let side = step * 4.0 / (1.5 * root);
+        let quarter = side * root / 4.0;
+        // Two lines on the same side of a cell are next to each other.
+        let far = (quarter - line / 2.0).max(0.0);
+        let row = |near: f64, off: f64| -> Vec<i64> { [off, off, near, near, near, off].iter().map(|v| v.round() as i64).collect() };
+        let curves = [row(-3.0 * quarter - far, far - 3.0 * quarter), row(far - quarter, -quarter - far)];
+        let angle = match layer % 3 {
+            0 => None,
+            1 => Some((0.5, root / 2.0)),
+            _ => Some((-0.5, root / 2.0)),
+        };
+        Waves { flat: false, turned: false, angle, period: 3.0 * side, apart: 4.0 * quarter, rows: 6, curves }
     }
 
     fn swap(&self, p: Point) -> Point {
+        if let Some((c, s)) = self.angle {
+            let (x, y) = (p.0 as f64, p.1 as f64);
+            return ((x * c + y * s).round() as i64, (y * c - x * s).round() as i64);
+        }
         let p = if self.turned { (p.0 + p.1, p.1 - p.0) } else { p };
         if self.flat { (p.1, p.0) } else { p }
     }
 
     /// The point that `swap` takes to `p`.
     fn back(&self, p: Point) -> Point {
+        if let Some((c, s)) = self.angle {
+            let (x, y) = (p.0 as f64, p.1 as f64);
+            return ((x * c - y * s).round() as i64, (x * s + y * c).round() as i64);
+        }
         let p = if self.flat { (p.1, p.0) } else { p };
         if self.turned { ((p.0 - p.1).div_euclid(2), (p.0 + p.1).div_euclid(2)) } else { p }
     }
@@ -636,9 +680,9 @@ impl Waves {
             if corners.is_empty() {
                 continue;
             }
-            let low = (corners[0] as f64 / self.period).floor() as i64;
-            let high = (corners[corners.len() - 1] as f64 / self.period).ceil() as i64;
-            let at: Vec<i64> = (low..high + 1).map(|k| clear(&corners, (k as f64 * self.period).round() as i64, 60)).collect();
+            let low = (corners[0] as f64 / self.apart).floor() as i64;
+            let high = (corners[corners.len() - 1] as f64 / self.apart).ceil() as i64;
+            let at: Vec<i64> = (low..high + 1).map(|k| clear(&corners, (k as f64 * self.apart).round() as i64, 60)).collect();
             for (i, &u) in at.iter().enumerate() {
                 moved.push((2 * (low + i as i64) + curve as i64, u));
             }
@@ -667,7 +711,7 @@ impl Waves {
         let (hits, moved) = self.cut(part)?;
         let mut used = vec![false; hits.len()];
         let (next, last) = neighbours(&hits);
-        let most = if self.turned { self.period / std::f64::consts::SQRT_2 } else { self.period };
+        let most = if self.turned { self.apart / std::f64::consts::SQRT_2 } else { self.apart };
         for first in 0..hits.len() / 2 {
             if used[2 * first] {
                 continue;
@@ -723,7 +767,10 @@ impl Waves {
             return Vec::new();
         }
         let (from, to) = (self.under(a.v.min(b.v)) + 1, self.under(a.v.max(b.v) - 1));
-        let mut out: Path = (from..to + 1).map(|i| self.back((self.on(curve, i) + far, self.row(i)))).collect();
+        let mut out: Path = (from..to + 1).filter(|&i| {
+            // In the middle of a straight piece nothing is needed.
+            self.rows != 6 || self.on(curve, i - 1) != self.on(curve, i) || self.on(curve, i) != self.on(curve, i + 1)
+        }).map(|i| self.back((self.on(curve, i) + far, self.row(i)))).collect();
         if a.v > b.v {
             out.reverse();
         }

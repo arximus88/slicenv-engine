@@ -149,6 +149,8 @@ enum Pattern {
     Cubic,
     /// Along the walls, one in the other.
     Concentric,
+    /// Six-sided cells.
+    Honeycomb,
 }
 
 impl Settings {
@@ -919,6 +921,8 @@ fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sp
             infill::gyroid(&places.sparse, heights(k as u64, set).1 as f64, step, line, line, joined)?
         } else if set.has(Pattern::Hatched) {
             infill::hatched(&places.sparse, heights(k as u64, set).1 as f64, step, line, line, joined)?
+        } else if set.has(Pattern::Honeycomb) {
+            infill::honeycomb(&places.sparse, k, step, line, line, joined)?
         } else if set.has(Pattern::Concentric) {
             infill::concentric(&places.sparse, step, line / 2.0, line)?
         } else if set.sets() == 3 {
@@ -1350,7 +1354,7 @@ impl<'a> Painter<'a> {
     /// are those of the layers from `low` on.
     fn same_fill(&self, k: usize, places: &[(usize, Arc<Places>)], low: usize) -> bool {
         let same = |a: usize, b: usize| places[a - low].0 == places[b - low].0;
-        let changes = |a: usize| (self.set.has(Pattern::Gyroid) || self.set.has(Pattern::Hatched) || self.set.has(Pattern::Cubic)) && !places[a - low].1.sparse.is_empty();
+        let changes = |a: usize| (self.set.has(Pattern::Gyroid) || self.set.has(Pattern::Hatched) || self.set.has(Pattern::Cubic) || self.set.has(Pattern::Honeycomb)) && !places[a - low].1.sparse.is_empty();
         k > 2 && same(k, k - 2) && !changes(k) && (self.set.inner_bridge.is_none() || same(k - 1, k - 3) && !changes(k - 1))
     }
 
