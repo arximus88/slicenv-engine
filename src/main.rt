@@ -20,6 +20,7 @@ mod contours;
 mod edge;
 mod gaps;
 mod infill;
+mod order;
 mod printer;
 mod support;
 mod template;
