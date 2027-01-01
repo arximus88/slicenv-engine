@@ -312,7 +312,9 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
         match p.shell.pattern {
             .Lines => draw_lines(middles, step, cos, sin, true, false, width, mut out.groups[SPARSE]),
             .Grid => draw_grid(middles, 2.0 * step, width, mut out.groups[SPARSE], mut out.joints),
-            .Gyroid => draw_gyroid(middles, stack.low, height_at(p.shell, k), step, width, mut out.groups[SPARSE]),
+            // These are as dense as lines `step` apart, and nowhere closer than one.
+            .Gyroid => draw_waves(new_waves(stack.low, height_at(p.shell, k), GYROID * step, width), middles, width, mut out.groups[SPARSE]),
+            .Hatched => draw_waves(new_zigzags(stack.low, height_at(p.shell, k), ZIGZAG * step, width), middles, width, mut out.groups[SPARSE]),
         }
     }
     out
@@ -391,6 +393,8 @@ priv fn draw_over(stack: Stack, k: u64, p: Printer, mut places: Places, room: Co
         // Across the lines below, which is how lines go on this layer.
         .None => if p.shell.infill == 0 { .None } else if p.shell.pattern is .Gyroid {
             if waves_are_flat(height_at(p.shell, k - 1), GYROID * step) { .Some((0.0, 1.0)) } else { .Some((1.0, 0.0)) }
+        } else if p.shell.pattern is .Hatched {
+            .Some((HALF_ROOT, if bend_of(height_at(p.shell, k - 1), ZIGZAG * step).0 { HALF_ROOT } else { -HALF_ROOT }))
         } else { .Some((cos, sin)) },
     }
     if angle is .Some(a) {
@@ -639,7 +643,7 @@ priv fn shape_at(stack: Stack, i: u64, below: u64) -> u64 {
 // Whether everything that the lines of layer `k` depend on is as two layers
 // below, where they go in the same direction.
 priv fn repeats(stack: Stack, k: u64, s: Shell) -> bool {
-    if k < 3 || (s.pattern is .Gyroid && s.infill > 0 && s.infill < 100) { return false }
+    if k < 3 || ((s.pattern is .Gyroid || s.pattern is .Hatched) && s.infill > 0 && s.infill < 100) { return false }
     // Whether the layer below is sparse depends on one more.
     let below = std.num.max(s.bottom, 1) + (if s.infill < 100 { 1 } else { 0 })
     let above = std.num.max(s.top, 1)

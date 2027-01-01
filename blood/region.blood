@@ -441,10 +441,13 @@ priv fn inset(c: Contours, by: f64, mut w: Bench) -> Contours {
     out
 }
 
-priv fn outset(c: Contours, by: f64, mut w: Bench) -> Contours fails { Invalid } {
+// A place that was made narrower must not grow beyond what it was.
+priv fn outset(c: Contours, by: f64, mut w: Bench) -> Contours fails { Invalid } { grown(c, by, 1.5, mut w)? }
+
+// A sharp corner reaches no further out than `limit` times `by`.
+priv fn grown(c: Contours, by: f64, limit: f64, mut w: Bench) -> Contours fails { Invalid } {
     let edges: Vec<Link> = []
-    // A place that was made narrower must not grow beyond what it was.
-    w.offset.limit = 1.5
+    w.offset.limit = limit
     for i in 0..c.rings.len() {
         if c.rings[i].hole { continue }
         let _ = prepare(c, i, -by, mut w.offset)
@@ -461,6 +464,48 @@ priv fn outset(c: Contours, by: f64, mut w: Bench) -> Contours fails { Invalid }
     }
     w.offset.limit = 4.0
     resolve(move edges, .Positive, mut w)?
+}
+
+// Ring `i` and nothing else, as a part.
+priv fn add_alone(c: Contours, i: u64, mut out: Contours) {
+    let ring = c.rings[i]
+    let begin = out.points.len()
+    for p in c.points.view_of()[ring.begin..ring.end] { out.points.push(p) }
+    out.rings.push(Ring { begin, end: out.points.len(), lo: ring.lo, hi: ring.hi, area2: ring.area2 })
+}
+
+priv fn moved_by(c: Contours, by: f64, mut w: Bench) -> Contours fails { Invalid } {
+    if by > 0.0 { grown(c, by, 4.0, mut w)? } else if by < 0.0 { inset(c, -by, mut w) } else { copy_of(c) }
+}
+
+// The parts with each outline moved `wider` outwards, and that of each hole
+// `holes`. Less than 0 is inwards. As in OrcaSlicer, whatever gets bigger does
+// so first.
+priv fn sized(c: Contours, wider: f64, holes: f64, mut w: Bench) -> Contours fails { Invalid } {
+    let now = copy_of(c)
+    for turn in 0..2u64 {
+        let out = if turn == 0 { most(wider, 0.0) } else { least(wider, 0.0) }
+        let open = if turn == 0 { most(holes, 0.0) } else { least(holes, 0.0) }
+        if out == 0.0 && open == 0.0 { continue }
+        let all: Vec<Link> = []
+        for i in 0..now.rings.len() {
+            if now.rings[i].hole { continue }
+            let shell = Contours {}
+            add_alone(now, i, mut shell)
+            let empty = Contours {}
+            let j = now.rings[i].link
+            while j != NONE { add_alone(now, j, mut empty); j = now.rings[j].link }
+            let part = moved_by(shell, out, mut w)?
+            if !empty.rings.is_empty() { part = without(part, moved_by(empty, open, mut w)?, mut w)? }
+            add_edges(part, 1, mut all)
+        }
+        now = resolve(move all, .Positive, mut w)?
+    }
+    // As simple as the outlines of a model are.
+    let tidy = Contours {}
+    for r in now.rings { add_ring(mut tidy, now.points.view_of()[r.begin..r.end]) }
+    classify(mut tidy)
+    tidy
 }
 
 // Without what is narrower than twice `half`.
