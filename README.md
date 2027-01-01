@@ -63,6 +63,8 @@ The two spare bytes of each STL triangle may have the number of the object that 
 
 With `--progress`, lines like `progress 40` go to stderr, in percent. If the lowest point of the model is not at 0, the model is put on the plate anyway, and the report says by how much in `moved_z_mm`.
 
+A model with nothing to print on the first layer is an error. Parts that start in the air, with neither the model nor a support below them, are printed, but the report warns about them: `floating` is how many there are, and `floating_at` has a corner (`x`, `y`), the height of the underside (`z`) and the area (`mm2`) of the 20 biggest ones.
+
 The start, end and layer change G-code come from the settings too, with OrcaSlicer's placeholders: `[name]`, `{expression}` and `{if}` with `{elsif}`, `{else}` and `{endif}`. A name that the engine does not know is an error, so nothing unfinished gets to a printer. For nine Bambu Lab printers with one nozzle (the A2L is not supported yet) the result is the same as OrcaSlicer 2.5.0 writes, give or take 0.002 mm.
 
 What the start G-code does not heat, the bed or the nozzle, is heated before it, and both are turned off at the end in any case.

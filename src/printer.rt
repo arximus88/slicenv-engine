@@ -2757,6 +2757,32 @@ fn timed(body: &str, p: &Printer) -> (String, f64, f64) {
     (out, prepare.unwrap_or(0.0), total)
 }
 
+/// The parts that start in the air, with nothing of the model or its support below: the layer, a corner, and how big
+/// they are. The biggest come first. What is smaller than `least` is hardly printed at all.
+fn floating(layers: &Layers, hold: Option<&support::Support>, above: usize, least: f64) -> Vec<(usize, Point, f64)> {
+    let new: Vec<usize> = (1..layers.of.len()).filter(|&k| layers.of[k] != layers.of[k - 1]).collect();
+    let found = threads::all(new.len(), |i| {
+        let k = new[i];
+        let mut out = Vec::new();
+        for part in &layers.shapes[layers.of[k]] {
+            let size = contours::area(part);
+            if size < least {
+                continue;
+            }
+            // Something that cannot be told is not worth a warning.
+            let on = |parts: &[Part]| contours::shares(part, parts).unwrap_or(true);
+            let held = |s: &support::Support| (k.saturating_sub(above + 1)..k).any(|j| on(&s.places[s.of[j]].body) || on(&s.places[s.of[j]].skin));
+            if !on(&layers.shapes[layers.of[k - 1]]) && !hold.map(held).unwrap_or(false) {
+                out.push((k, part[0][0], size));
+            }
+        }
+        out
+    });
+    let mut all: Vec<(usize, Point, f64)> = found.into_iter().flatten().collect();
+    all.sort_by(|a, b| b.2.total_cmp(&a.2).then(a.0.cmp(&b.0)).then(a.1.cmp(&b.1)));
+    all
+}
+
 pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let set = &p.set;
     p.done(5);
@@ -2987,6 +3013,11 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         let now: &Drawing = &ready.lines;
         let (h, top) = heights(k as u64, set);
         let w = set.widths(k);
+        let bare = now.outer.is_empty() && now.thin.is_empty() && now.inner.is_empty() && now.gaps.is_empty() && now.fill.iter().all(|f| f.1.is_empty());
+        if k == 0 && bare && hold.as_ref().map(|s| s.places[s.of[0]].body.is_empty() && s.places[s.of[0]].skin.is_empty()).unwrap_or(true) {
+            // All the rest would be printed in the air.
+            return Err("the first layer is empty".to_string());
+        }
         pen.first = k == 0;
         pen.seams.swap(0, 1);
         pen.seams[1].clear();
@@ -3234,10 +3265,21 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     out.push_str("; EXECUTABLE_BLOCK_END\n\n");
     out.push_str(&format!("; filament used [mm] = {:.2}\n; filament used [cm3] = {:.2}\n; filament used [g] = {:.2}\n", used, volume, volume * p.density));
     crate::save(out_path, &out)?;
+    let above = p.support.as_ref().map(|s| s.0.above).unwrap_or(0);
+    let air = floating(&layers, hold.as_ref(), above, (round * round) as f64);
+    let air = if air.is_empty() {
+        String::new()
+    } else {
+        let places: Vec<String> = air.iter().take(20).map(|&(k, p, size)| {
+            let z = if k == 0 { 0 } else { heights(k as u64 - 1, set).1 };
+            format!("{{\"x\":{},\"y\":{},\"z\":{},\"mm2\":{:.2}}}", mm(p.0 + left), mm(p.1 + front), mm(z as i64), size / 1.0e6)
+        }).collect();
+        format!("\"floating\":{},\"floating_at\":[{}],", air.len(), places.join(","))
+    };
     let ignored = ignored.iter().map(|name| format!("\"{}\"", name)).collect::<Vec<String>>().join(",");
     p.done(100);
     // The model always goes onto the plate.
     let moved = if model.low[2] == 0 { String::new() } else { format!("\"moved_z_mm\":{},", mm(-model.low[2])) };
-    println!("{{{}\"layers\":{},\"seconds\":{},\"filament_mm\":{:.2},\"ignored\":[{}],\"triangles\":{}}}", moved, count, total.round() as u64, used, ignored, model.tris.len());
+    println!("{{{}{}\"layers\":{},\"seconds\":{},\"filament_mm\":{:.2},\"ignored\":[{}],\"triangles\":{}}}", moved, air, count, total.round() as u64, used, ignored, model.tris.len());
     Ok(())
 }
