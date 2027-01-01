@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 /// Settings that the engine does not follow, and the values that say what it does anyway.
 const UNKNOWN: &[(&str, &str)] = &[
-    ("sparse_infill_pattern", "grid|gyroid|crosshatch|line|zig-zag|rectilinear|alignedrectilinear"),
+    ("sparse_infill_pattern", "grid|gyroid|crosshatch|triangles|tri-hexagon|cubic|line|zig-zag|rectilinear|alignedrectilinear"),
     ("top_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
     ("bottom_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
     ("internal_solid_infill_pattern", "monotonic|zig-zag|rectilinear"),
@@ -709,6 +709,9 @@ impl Printer {
                 "grid" => Pattern::Grid,
                 "gyroid" => Pattern::Gyroid,
                 "crosshatch" => Pattern::Hatched,
+                "triangles" => Pattern::Triangles,
+                "tri-hexagon" => Pattern::Hexagons,
+                "cubic" => Pattern::Cubic,
                 _ => Pattern::Lines,
             },
         };
@@ -2423,7 +2426,7 @@ fn free(now: &Drawing, round: &[Loop], body: &[Vec<Point>], skin: &[Vec<Point>])
     let mut fill: Vec<(&'static str, Vec<Loop>)> = now.fill.iter().map(|f| (f.0, all(&f.1))).collect();
     fill.push(("Support", all(body)));
     fill.push(("Support interface", all(skin)));
-    uncrossed(&Drawing { outer: all(&now.outer).into_iter().chain(all(round)).collect(), inner: all(&now.inner), fill, gaps: now.gaps.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), thin: now.thin.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), grid: now.grid })
+    uncrossed(&Drawing { outer: all(&now.outer).into_iter().chain(all(round)).collect(), inner: all(&now.inner), fill, gaps: now.gaps.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), thin: now.thin.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), sets: now.sets })
 }
 
 /// The box round some points.
@@ -2500,7 +2503,7 @@ fn divide(now: &Drawing, parts: &[Part]) -> Vec<(usize, Drawing)> {
         let within = (0..parts.len()).find(|&i| beside(p, frames[i]) == 0.0 && contours::holds(&parts[i], p));
         within.unwrap_or_else(|| (0..parts.len()).min_by(|&i, &j| beside(p, frames[i]).total_cmp(&beside(p, frames[j]))).unwrap_or(0))
     };
-    let mut out: Vec<Drawing> = parts.iter().map(|_| Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), grid: now.grid }).collect();
+    let mut out: Vec<Drawing> = parts.iter().map(|_| Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: now.sets }).collect();
     for l in now.outer.iter().filter(|l| !l.is_empty()) {
         out[of(l[0])].outer.push(l.clone());
     }
@@ -2720,7 +2723,7 @@ fn apart(brim: &[Loop], skirt: &[Loop]) -> Result<(), String> {
     let all = |loops: &[Loop], low: i64| -> Vec<Loop> { loops.iter().map(|l| l.iter().map(|p| (p.0 - low, p.1 - low)).collect()).collect() };
     // They may go below 0, where the check cannot follow.
     let low = brim.iter().chain(skirt.iter()).flatten().map(|p| p.0.min(p.1)).min().unwrap_or(0);
-    if uncrossed(&Drawing { outer: all(brim, low), inner: all(skirt, low), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), grid: false }) {
+    if uncrossed(&Drawing { outer: all(brim, low), inner: all(skirt, low), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: 1 }) {
         Ok(())
     } else {
         Err("the lines of the skirt or the brim cross".to_string())

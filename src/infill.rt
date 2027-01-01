@@ -290,22 +290,54 @@ pub fn grid(parts: &[Part], step: f64, edge: f64, shortest: f64, joined: bool) -
     let mut out = Vec::new();
     for part in parts {
         for left in &contours::inset(part, edge)? {
-            crossed(left, step, shortest, joined, &mut out)?;
+            crossed(left, step, 0.0, &[diagonal(false), diagonal(true)], shortest, joined, &mut out)?;
         }
     }
     Some(out)
 }
 
-/// Whether a line of a grid goes up from left to right, or down. None if it is no such line.
-pub fn rises(a: Point, b: Point) -> Option<bool> {
-    let (x, y) = (b.0 - a.0, b.1 - a.1);
-    // Each end is rounded down.
-    if (x - y).abs() <= 2 { Some(true) } else if (x + y).abs() <= 2 { Some(false) } else { None }
+/// The directions across the three sets of lines of `triple`, in degrees. Those of a cube on its tip, seen from above.
+const THREE: [f64; 3] = [45.0, 165.0, 285.0];
+
+/// The angle of a bridge over the lines of `triple`. It goes across one set of them.
+pub const OVER: f64 = THREE[0];
+
+/// How far the faces of a cube on its tip move to the side for each step up.
+pub const LEAN: f64 = std::f64::consts::FRAC_1_SQRT_2;
+
+fn three() -> Vec<Normal> {
+    // `normal` is for the angle of the lines, a quarter turn back.
+    THREE.iter().map(|a| normal((a - 90.0).to_radians())).collect()
 }
 
-fn crossed(part: &Part, step: f64, shortest: f64, joined: bool, out: &mut Vec<Path>) -> Option<()> {
-    let mut hits = cut(part, step, diagonal(false))?;
-    hits.extend(cut(part, step, diagonal(true))?);
+/// Three sets of lines that cross, each `step` apart and moved by `shift` across. With no shift three lines meet in each
+/// point, with half a step there are hexagons between the triangles, and with a shift that grows with the height by
+/// `LEAN` the lines of all layers are the faces of cubes.
+pub fn triple(parts: &[Part], step: f64, shift: f64, edge: f64, shortest: f64, joined: bool) -> Option<Vec<Path>> {
+    let mut out = Vec::new();
+    for part in parts {
+        for left in &contours::inset(part, edge)? {
+            crossed(left, step, shift.rem_euclid(step), &three(), shortest, joined, &mut out)?;
+        }
+    }
+    Some(out)
+}
+
+/// Which of the `sets` of lines that cross, two or three, a line belongs to. None if it is no such line.
+pub fn set_of(a: Point, b: Point, sets: usize) -> Option<usize> {
+    let (x, y) = (b.0 - a.0, b.1 - a.1);
+    if sets == 2 {
+        // Each end is rounded down.
+        return if (x - y).abs() <= 2 { Some(0) } else if (x + y).abs() <= 2 { Some(1) } else { None };
+    }
+    three().iter().position(|n| (x as f64 * n.0 + y as f64 * n.1).abs() <= 3.0 * std::f64::consts::SQRT_2)
+}
+
+fn crossed(part: &Part, step: f64, shift: f64, across: &[Normal], shortest: f64, joined: bool, out: &mut Vec<Path>) -> Option<()> {
+    let mut hits = Vec::new();
+    for &a in across {
+        hits.append(&mut cut(part, step, shift, a)?);
+    }
     let n = hits.len();
     let mut link: Vec<usize> = vec![NONE; n];
     let mut ahead = vec![false; n];
@@ -689,9 +721,10 @@ fn clear(corners: &[i64], u: i64, tries: i64) -> i64 {
     u
 }
 
-/// The ends of the lines, those of each line next to each other.
-fn cut(part: &Part, step: f64, across: Normal) -> Option<Vec<Hit>> {
+/// The ends of the lines, those of each line next to each other. All lines are moved by `shift` across.
+fn cut(part: &Part, step: f64, shift: f64, across: Normal) -> Option<Vec<Hit>> {
     let apart = step * std::f64::consts::SQRT_2;
+    let shift = shift * std::f64::consts::SQRT_2;
     // Along a line `u` stays the same, and `v` grows.
     let (nx, ny) = across;
     let turn = |p: Point| {
@@ -705,11 +738,11 @@ fn cut(part: &Part, step: f64, across: Normal) -> Option<Vec<Hit>> {
     }
     // A line that passes within a micrometre of a corner could end up on the wrong side of it, so it moves
     // a little. `at[k - low]` is the `u` of line `k`.
-    let low = (corners[0] as f64 / apart).floor() as i64;
-    let high = (corners[corners.len() - 1] as f64 / apart).ceil() as i64;
+    let low = ((corners[0] as f64 - shift) / apart).floor() as i64;
+    let high = ((corners[corners.len() - 1] as f64 - shift) / apart).ceil() as i64;
     let mut at: Vec<i64> = Vec::new();
     for line in low..high + 1 {
-        let u = (line as f64 * apart).round() as i64;
+        let u = (line as f64 * apart + shift).round() as i64;
         at.push(clear(&corners, u, ((apart / 2.0) as i64).min(60)));
     }
     let mut hits: Vec<Hit> = Vec::new();
@@ -768,7 +801,7 @@ fn neighbours(hits: &[Hit]) -> (Vec<usize>, Vec<usize>) {
 }
 
 fn lines(part: &Part, step: f64, shortest: f64, across: Normal, joined: bool, out: &mut Vec<Path>) -> Option<()> {
-    let hits = cut(part, step, across)?;
+    let hits = cut(part, step, 0.0, across)?;
     let apart = step * std::f64::consts::SQRT_2;
     let turn = |p: Point| p.0 as f64 * across.0 + p.1 as f64 * across.1;
     // Hits 2i and 2i + 1 are the ends of a line.
