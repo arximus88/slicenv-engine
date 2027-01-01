@@ -8,6 +8,7 @@ from Prim.Native.Nat use max, min, suc, zero
 from RattleGenerated.Prelude use Bool, List, None, Some, [], false, length, true, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌, ◌∷◌, ◌&&◌, take
 from Rattle.core.specs.Lemmas.Auto use auto
 from Rattle.slicing.crate.needs use
+    each_once-returns-clause-once-goal,
     crossing-overflow_add-b1-2-goal, crossing-overflow_add-d1-2-goal, extrusions-returns-clause-bound-goal,
     uncrossed-loop-i-init-goal, uncrossed-loop-i-preserved-goal, uncrossed-returns-clause-sound-goal,
     uncrossed-returns-then-low-last-clause-complete-goal
@@ -193,3 +194,9 @@ pub uncrossed-returns-clause-sound {𝓁} : uncrossed-returns-clause-sound-goal 
 uncrossed-returns-clause-sound known = λ _ i j order s t fs ft.
     let inv = known.loop-i.invariant in
     inv.3 i j (let h = within _ j t ft in omega) order s t fs ft
+
+-- Both places of a number are the one that `place` has for it.
+pub each_once-returns-clause-once {𝓁} : each_once-returns-clause-once-goal {𝓁}
+each_once-returns-clause-once known = λ _ k l i fk fl.
+    let inv = known.loop-k.invariant in
+    sym (inv.4 k i (let h = within _ k i fk in omega) fk) ∙ inv.4 l i (let h = within _ l i fl in omega) fl

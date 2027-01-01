@@ -1642,6 +1642,7 @@ impl<'a> Pen<'a> {
             p.len() > 1 && (g < gaps || least_gap == 0.0 || (1..p.len()).map(|k| far(p[k - 1], p[k])).sum::<f64>() >= least_gap)
         });
         let mut at = self.at;
+        let all = left.clone();
         let mut order: Vec<(usize, usize)> = Vec::with_capacity(left.len());
         while !left.is_empty() {
             let (mut best, mut end, mut least) = (0, path(left[0])[0], f64::MAX);
@@ -1669,6 +1670,7 @@ impl<'a> Pen<'a> {
             order.push(left.remove(best));
             at = Some(end);
         }
+        whole(&all, &order)?;
         let mut i = 0;
         while i < order.len() {
             let g = order[i].0;
@@ -1819,6 +1821,8 @@ impl<'a> Pen<'a> {
         let paths = if back { own.as_slice() } else { paths };
         let order = if !closed && self.p.set.single(feature) { sweep(paths) } else { Vec::new() };
         let mut done = vec![false; paths.len()];
+        let all = left.clone();
+        let mut drawn: Vec<usize> = Vec::with_capacity(left.len());
         while !left.is_empty() {
             let (mut best, mut start, mut least) = (0, 0, f64::MAX);
             if let Some(at) = self.at {
@@ -1852,6 +1856,7 @@ impl<'a> Pen<'a> {
             // The order of the others stays, because neighbours are next to each other in it.
             let line = left.remove(best);
             done[line] = true;
+            drawn.push(line);
             let mut p = &paths[line];
             let mut cut;
             if closed && feature == "Inner wall" && self.p.seam != Seam::Nearest && (least > NEXT || self.back || self.goal.is_some() && !self.beside_inner) {
@@ -1920,8 +1925,28 @@ impl<'a> Pen<'a> {
         if bridge {
             self.steps.push(Step::Fan(false));
         }
-        Ok(())
+        whole(&all, &drawn)
     }
+}
+
+/// A proved check that `order` has each of `all`, which are sorted, and has it once: no line is lost or printed twice.
+fn whole<T: Ord>(all: &[T], order: &[T]) -> Result<(), String> {
+    let wrong = || Err("a line would be lost or printed twice".to_string());
+    if all.len() != order.len() {
+        return wrong();
+    }
+    let mut numbers = Vec::with_capacity(all.len());
+    let mut place = vec![0; all.len()];
+    for (k, one) in order.iter().enumerate() {
+        match all.binary_search(one) {
+            Ok(i) => {
+                numbers.push(i);
+                place[i] = k;
+            }
+            Err(_) => return wrong(),
+        }
+    }
+    if slicing::each_once(&numbers, &place) { Ok(()) } else { wrong() }
 }
 
 /// The square of a millimetre with the point.

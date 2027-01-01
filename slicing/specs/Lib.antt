@@ -119,3 +119,11 @@ abbrev pub Ready : List Segment → Type 0
 Ready segs = ((i : ℕ) (s : Segment) → get_elem? segs i ≡ Some s → in_range s ≡ true)
     × ((i j : ℕ) → i < j → (s t : Segment) → get_elem? segs i ≡ Some s → get_elem? segs j ≡ Some t
         → min s.0 s.2 ≤ min t.0 t.2)
+
+-- Every number below the length of `order` is in it, number `i` at `place[i]`.
+abbrev pub All : List ℕ → List ℕ → Type 0
+All order place = (i : ℕ) → i < length order → get_elem? order (get_or place i 0) ≡ Some i
+
+-- No number is in the list twice.
+abbrev pub Once : List ℕ → Type 0
+Once order = (k l i : ℕ) → get_elem? order k ≡ Some i → get_elem? order l ≡ Some i → k ≡ l
