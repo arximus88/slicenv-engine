@@ -3,4 +3,6 @@
 export const NOT_YET = [
   // It reads the preview, where lines of Blood have more plastic.
   "slice draws what the preview draws",
+  // Where a place is now and then just over 1.5 lines wide, it goes from one line to two and back.
+  "slice does not part a line for a moment",
 ];

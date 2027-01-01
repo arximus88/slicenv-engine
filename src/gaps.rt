@@ -467,6 +467,10 @@ const STEP: f64 = 100.0;
 /// press the filament further out than its tip reaches.
 const SINGLE: f64 = 1.5;
 
+/// How many lines wide a part of a place has to get somewhere for that. Where it hardly gets wider than `SINGLE`, a line
+/// that parts and joins again is worse than a little less filament.
+const DOUBLE: f64 = 1.75;
+
 /// The lines `strips` without what shakes the nozzle: hooks at the ends, jumps of the width, and points a little to the
 /// left and to the right of the middle. Where the place is over `SINGLE` times `line` wide there are two lines.
 pub fn calm(strips: &[Strip], line: f64) -> Vec<Strip> {
@@ -570,7 +574,13 @@ fn two(points: &[(f64, f64)], widths: &[f64], line: f64, ring: bool, out: &mut V
                 to += 1;
             }
             let inner = from > 0 && to <= n;
-            if wide[from] == what && to - from < least && (what || inner && widths[from..to].iter().all(|&w| w > 1.2 * line)) {
+            let some = &widths[from..to];
+            let brief = if what {
+                to - from < least || some.len() <= n && some.iter().all(|&w| w < DOUBLE * line)
+            } else {
+                to - from < least && inner && some.iter().all(|&w| w > 1.2 * line)
+            };
+            if wide[from] == what && brief {
                 for w in &mut wide[from..to] {
                     *w = !what;
                 }

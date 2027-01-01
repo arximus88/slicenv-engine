@@ -567,6 +567,13 @@ test("slice wide gaps get two lines", () => {
   }
 });
 
+test("slice does not part a line for a moment", () => {
+  // Where the place is now and then just wide enough for two, it stays one line from end to end.
+  const top = range(121).map((i): Point => [130 - i / 4, 102.31 + 0.07 * Math.cos((i / 20) * Math.PI)]);
+  const waves = new Print(gcode(stl(prism([[100, 100], [130, 100], ...top], 2)), { enable_arc_fitting: "0" })).lines.filter(l => l.layer === 5 && l.feature === "Gap infill");
+  check(waves.length > 0 && waves.slice(1).every((l, i) => dist(l.a, waves[i]!.b) < 0.01) && Math.abs(sum(waves.map(l => dist(l.a, l.b))) / 30 - 1) < 0.12, waves.length);
+});
+
 test("slice fills gaps", () => {
   const p = new Print(gcode(stl(box(100, 100, 0, 130, 101.1, 2)), { gap_infill_speed: "77", slow_down_for_layer_cooling: "0" }));
   const gap = p.lines.filter(l => l.feature === "Gap infill" && l.layer);
