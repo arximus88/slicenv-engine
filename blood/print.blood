@@ -398,6 +398,54 @@ priv fn ground_of(points: [XY], away: i64, plate: [i64; 4]) -> [i64; 4] fails { 
     [std.num.max(b[0] - away, plate[0]), std.num.max(b[1] - away, plate[1]), std.num.min(b[2] + away, plate[2]), std.num.min(b[3] + away, plate[3])]
 }
 
+priv fn leaves_nothing(d: Drawing) -> bool {
+    for g in d.groups { if !g.ends.is_empty() { return false } }
+    d.gaps.lines.ends.is_empty() && d.single.lines.ends.is_empty()
+}
+
+priv fn stands_nowhere(p: Place) -> bool { p.body.rings.is_empty() && p.skin.rings.is_empty() && p.floor.rings.is_empty() }
+
+// A part that starts in the air: a corner of it, and its area in mm².
+@derive(Copy)
+priv struct Floater { layer: u64, at: Point, size: f64 }
+
+// The parts with nothing of the model or its support below, the biggest
+// first. What is smaller than a dot is hardly printed at all.
+priv fn find_floating(stack: Stack, job: Known) -> Vec<Floater> needs { std.tasks.Tasks } fails { Invalid } {
+    let p = job.printer
+    let changes: Vec<u64> = []
+    for k in 1..stack.of.len() { if stack.of[k] != stack.of[k - 1] { changes.push(k) } }
+    let line = p.paces[OUTER].width.to_f64() / 1000.0
+    let above = if p.support is .Some(need) { need.above } else { 0u64 }
+    let found = std.tasks.par_map_dynamic(changes, 1, { k => try {
+        let out: Vec<Floater> = []
+        let c = layer_shape(stack, k)
+        let w = Bench {}
+        for i in 0..c.rings.len() {
+            if c.rings[i].hole { continue }
+            let size = island_area(c, i)
+            if size < line * line || stands_on(c, i, layer_shape(stack, k - 1), mut w)? { continue }
+            let held = false
+            for j in (if k > above + 1 { k - above - 1 } else { 0 })..k {
+                if held || j >= job.support.of.len() || job.support.of[j] == NONE { continue }
+                let s = job.support.places[job.support.of[j]]
+                held = stands_on(c, i, s.body, mut w)? || stands_on(c, i, s.skin, mut w)?
+            }
+            if !held { out.push(Floater { layer: k, at: c.points[c.rings[i].begin], size }) }
+        }
+        out
+    } })
+    let all: Vec<Floater> = []
+    for some in move found { for f in some? { all.push(f) } }
+    all.sort_unstable_by { a, b => b.size.cmp(a.size).then(a.layer.cmp(b.layer)) }
+    all
+}
+
+priv fn stands_on(c: Contours, i: u64, ground: Contours, mut w: Bench) -> bool fails { Invalid } {
+    for j in 0..ground.rings.len() { if !ground.rings[j].hole && shares(c, i, ground, j, mut w)? { return true } }
+    false
+}
+
 priv struct Sketch { number: u64, drawing: Result<Drawing, Invalid> }
 
 // Draws the layers in `which` and keeps their order.
@@ -536,6 +584,9 @@ priv fn slice(input: str, output: str, settings: str, tells: bool) -> str
         }
     }
     let drawings = draw_all(stack, which, job.printer)?
+    // All the rest would be printed in the air.
+    if leaves_nothing(drawings[0]) && (job.support.of.is_empty() || job.support.of[0] == NONE || stands_nowhere(job.support.places[job.support.of[0]])) { fail Invalid { reason: "the first layer is empty" } }
+    let air = find_floating(stack, job)?
     tell_done(tells, 35)
     let start = expand("the start G-code", job.printer.start, job, Moment { layer: 0, z: job.printer.shell.first, high: tall })?
     let end = expand("the end G-code", job.printer.end, job, Moment { layer: count - 1, z: tall, high: tall })?
@@ -617,6 +668,21 @@ priv fn slice(input: str, output: str, settings: str, tells: bool) -> str
         // It is put on the plate anyway.
         report.push_str(",\"moved_z_mm\":")
         place(mut report, -mesh.low)
+    }
+    if !air.is_empty() {
+        report.push_str(",\"floating\":${air.len()},\"floating_at\":[")
+        for i in 0..std.num.min(air.len(), 20) {
+            report.push_str(if i == 0 { "{\"x\":" } else { ",{\"x\":" })
+            place(mut report, whole(air[i].at.x * 1000.0))
+            report.push_str(",\"y\":")
+            place(mut report, whole(air[i].at.y * 1000.0))
+            report.push_str(",\"z\":")
+            millimetres(mut report, job.printer.shell.first + (air[i].layer - 1) * job.printer.shell.step)
+            report.push_str(",\"mm2\":")
+            decimals(mut report, air[i].size, 2, false)
+            report.push_byte('}')
+        }
+        report.push_byte(']')
     }
     report.push_str(",\"ignored\":[")
     for i in 0..job.printer.ignored.len() {
