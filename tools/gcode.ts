@@ -127,6 +127,9 @@ export type Line = { layer: number; feature: string; a: Point; b: Point; feed: n
 /// A way without pulling the filament back: the line of G-code, and how many lines are printed before it.
 export type Way = { layer: number; a: Point; b: Point; line: string; before: number };
 
+/// How far the middle of an arc may be from the corners it goes through, in mm.
+const BULGE = 0.05;
+
 /// What a printer would do with a file. Fails on a command that could harm it or the part.
 export class Print {
   arcs = 0;
@@ -232,11 +235,20 @@ export class Print {
         if (!seen.has(l.layer)) seen.set(l.layer, []);
         seen.get(l.layer)!.push({ a: l.a, b: l.b, when: l.feature === "Outer wall" ? -1 : i });
       });
-    for (const { layer: k, a, b, line, before } of this.low)
-      for (const { a: c, b: d, when } of seen.get(k) ?? []) {
-        const near = [0, 1].every(i => Math.min(c[i]!, d[i]!) < Math.max(a[i]!, b[i]!) && Math.max(c[i]!, d[i]!) > Math.min(a[i]!, b[i]!));
-        if (when < before && near) check(!crosses(a, b, c, d), k, line, "crosses what is seen", c, d);
-      }
+    for (const { layer: k, a, b, line, before } of this.low) {
+      // A wall printed as an arc is up to BULGE off its corners, so a way beside it may seem to cross it. One that really
+      // does still crosses when it is moved to either side by that much.
+      const met = [0, 1, -1].map(side => {
+        const far = dist(a, b) || 1;
+        const [x, y] = [((b[1] - a[1]) * side * BULGE) / far, ((a[0] - b[0]) * side * BULGE) / far];
+        const [p, q]: Point[] = [[a[0] + x, a[1] + y], [b[0] + x, b[1] + y]];
+        return (seen.get(k) ?? []).find(({ a: c, b: d, when }) => {
+          const near = [0, 1].every(i => Math.min(c[i]!, d[i]!) < Math.max(p![i]!, q![i]!) && Math.max(c[i]!, d[i]!) > Math.min(p![i]!, q![i]!));
+          return when < before && near && crosses(p!, q!, c, d);
+        });
+      });
+      check(!met.every(m => m), k, line, "crosses what is seen", met[0]);
+    }
     check(back > 0, "the filament is left in the nozzle");
     check(this.heat.M104 === 0 && this.heat.M140 === 0, "the heaters stay on");
   }
