@@ -91,7 +91,7 @@ On x86-64 Linux with [Bazel](https://bazel.build), or Bazelisk. `toolchain.sh` d
 ./toolchain.sh && export RATTLE=$PWD/.rattle/rattle
 ./build.sh              # checks the proofs and builds for Linux
 ./build-windows.sh      # cross-compiles for Windows
-python3 tools/test.py   # tests
+bun test --parallel ./tools/tests   # tests, with Bun
 tools/rivals.ts         # slices the same models with other slicers, see docs/RIVALS.md
 uv run --script tools/fuzz.py   # compares the walls with Shapely on random scenes
 ./pack.sh               # dist/ for a release
@@ -111,7 +111,7 @@ Its `preview` is there for speed: on 56 real models it takes 6 ms (median) where
 
 By default it draws the outer wall only. `--walls`, `--inner-width`, `--infill`, `--top` and `--bottom` mean the same as for the engine, but `--top` and `--bottom` also work without `--infill`. The lines of the infill are not joined along the walls, and there are no bridges and no gap infill.
 
-Its `slice` takes the same settings file, gives the same report and follows the same settings. On 46 real models without supports it is 5 times as fast as the engine (median), and no slower on any. With tree supports, on 26 of them, it was 9 times as fast. No printer has tried it yet. `blood/tools/slice.py` runs the engine's own tests on it.
+Its `slice` takes the same settings file, gives the same report and follows the same settings. On 46 real models without supports it is 5 times as fast as the engine (median), and no slower on any. With tree supports, on 26 of them, it was 9 times as fast. No printer has tried it yet. With `BLOOD=1` the engine's own tests of `slice` run on it.
 
 ```sh
 ./blood/build.sh           # downloads Blood 0.0.30, tests and builds build/slicenv-engine-blood
@@ -119,7 +119,7 @@ Its `slice` takes the same settings file, gives the same report and follows the 
 python3 blood/tools/preview.py "$PWD/build/slicenv-engine-blood"
 python3 blood/tools/accuracy.py build/slicenv-engine-blood
 python3 blood/tools/regression.py build/slicenv-engine-blood
-bun test ./blood/tools/scarf.test.ts
+ENGINE=build/slicenv-engine-blood BLOOD=1 bun test --parallel ./tools/tests ./blood/tools
 python3 blood/tools/bench.py bazel-bin/slicenv_engine build/slicenv-engine-blood
 ```
 

@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 : "${RATTLE:?set RATTLE to the rattle folder of an Open Rattle checkout}"
-python3 -I tools/test.py
+bun test --parallel ./tools/tests
 version=$(bazel-bin/slicenv_engine --version | cut -d' ' -f2)
 rm -rf dist
 
