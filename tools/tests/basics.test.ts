@@ -254,6 +254,38 @@ test("slice other fans", () => {
   );
 });
 
+test("slice makes parts and holes as big as asked", () => {
+  // A plate with a hole, and a post in the hole.
+  const model = stl([...box(100, 100, 0, 140, 140, 2), ...box(110, 110, 0, 130, 130, 2, true), ...box(117, 117, 0, 123, 123, 2)]);
+  const sizes = (contour: number, hole: number) => {
+    const [r, text] = sliced(model, { xy_contour_compensation: String(contour), xy_hole_compensation: String(hole) });
+    check(r.code === 0 && text && same(JSON.parse(r.out).ignored, []), r);
+    // Where the lines are, half a line inside the part.
+    const wall = new Print(text).lines.filter(l => l.layer === 5 && l.feature === "Outer wall").map(l => l.a[0]);
+    return [max(wall) + 0.21, min(wall.filter(x => x > 125)) - 0.21, max(wall.filter(x => x < 125 && x > 118)) + 0.21];
+  };
+  for (const [contour, hole] of [[0, 0], [0.1, 0], [0, 0.1], [-0.1, 0], [0, -0.1], [0.3, 0.2], [-0.15, -0.25], [2, -2], [-2, 2]] as Point[]) {
+    const got = sizes(contour, hole);
+    const want = [140 + contour, 130 + hole, 123 + contour];
+    check(got.every((x, i) => Math.abs(x - want[i]!) < 0.003), contour, hole, got, want);
+  }
+  // A part that has become bigger than the plate is refused, and so is a value that nobody can mean.
+  check(sliced(stl(box(0.5, 100, 0, 20, 120, 2)), { xy_contour_compensation: "0.6" })[0].code === 1);
+  check(sliced(stl(box(0.5, 100, 0, 20, 120, 2)), { xy_contour_compensation: "0.4" })[0].code === 0);
+  // A sharp corner goes further than the sides: this one almost three times as far.
+  const tip = stl(prism([[1, 128], [40, 113], [40, 143]], 2));
+  check(sliced(tip, { xy_contour_compensation: "0.3" })[0].code === 0);
+  check(sliced(tip, { xy_contour_compensation: "0.5" })[0].code === 1);
+  check(sliced(stl(prism([[10, 128], [40, 113], [40, 143]], 2)), { xy_contour_compensation: "2" })[0].code === 0);
+  check(sliced(model, { xy_hole_compensation: "2.1" })[0].code === 1);
+  // Two blocks that grow together are one, and a wall thinner than what is taken away is gone.
+  const two = (gap: number, change: string) => {
+    const text = gcode(stl([...box(100, 100, 0, 110, 110, 2), ...box(110 + gap, 100, 0, 120, 110, 2)]), { xy_contour_compensation: change });
+    return new Print(text).lines.filter(l => l.layer === 5 && l.feature === "Outer wall" && l.a[0] > 109 && l.a[0] < 111 && l.a[1] > 104 && l.a[1] < 106).length;
+  };
+  check(two(0.3, "0.2") === 0);
+});
+
 test("slice skirt", () => {
   const cube = stl(box(100, 100, 0, 120, 120, 2));
   const line = 0.5 - 0.2 * (1 - Math.PI / 4);
