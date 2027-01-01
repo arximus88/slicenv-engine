@@ -1216,6 +1216,8 @@ struct Pen<'a> {
     drawn: f64,
     /// Whether that was an inner wall.
     beside_inner: bool,
+    /// Whether that was a line of a support.
+    on_support: bool,
     /// Where the visible wall will start that comes after the inner ones.
     goal: Option<Point>,
     /// The parts of the support on this layer: inside one of them nobody sees a drop.
@@ -1791,6 +1793,7 @@ impl<'a> Pen<'a> {
             self.way = points;
         }
         self.beside_inner = false;
+        self.on_support = false;
         Ok(())
     }
 
@@ -1869,7 +1872,11 @@ impl<'a> Pen<'a> {
         } else if !closed && order.is_empty() && (support || matches!(feature, "Sparse infill" | "Internal solid infill")) {
             let part = |p: Point| if support { self.room.iter().position(|q| contours::holds(q, p)).unwrap_or(usize::MAX) } else { 0 };
             let some: Vec<Line> = left.iter().map(|&i| Line { points: &paths[i], ring: ring(&paths[i]), part: part(paths[i][0]) }).collect();
-            plan(&some, self.at, &self.cost(self.p.lazy)).into_iter().map(|(n, start)| (left[n], start)).collect()
+            let mut cost = self.cost(self.p.lazy);
+            if support && self.p.lazy {
+                cost.other = cost.other.max(HAIR);
+            }
+            plan(&some, self.at, &cost).into_iter().map(|(n, start)| (left[n], start)).collect()
         } else {
             Vec::new()
         };
@@ -1955,7 +1962,7 @@ impl<'a> Pen<'a> {
                 }
             }
             let inside = match self.at {
-                Some(at) if self.p.lazy && !self.back && feature.starts_with("Support") => within(at, points[0], &self.room),
+                Some(at) if self.p.lazy && !self.back && feature.starts_with("Support") => within(at, points[0], &self.room) || self.on_support && between(at, points[0], now),
                 // An inner wall is hidden as well, and so is what comes out on the way to it from the last line inside.
                 Some(_) if (lazy || self.p.lazy && feature == "Inner wall") && !self.back => self.unseen(points[0], now),
                 // From an inner wall to the visible one beside it there is no time for a drop.
@@ -1972,6 +1979,7 @@ impl<'a> Pen<'a> {
             };
             self.travel(points[0], inside);
             self.beside_inner = feature == "Inner wall";
+            self.on_support = support;
             let long = if closed { far(points[points.len() - 1], points[0]) } else { 0.0 } + (1..points.len()).map(|i| far(points[i - 1], points[i])).sum::<f64>();
             let usual = self.p.speed(feature, self.first, long);
             let (points, paces) = self.cut(points, usual, width, below);
@@ -2106,6 +2114,12 @@ const BEHIND: f64 = 150.0;
 
 /// How much room it needs there on both sides.
 const ROOM: f64 = 50.0;
+
+/// On shorter ways than this from one branch to another the filament stays where it is: a hair there goes with the support.
+const HAIR: f64 = 5000.0;
+
+/// How far from the middle of a visible wall a way between two branches has to be.
+const APART: f64 = 400.0;
 
 /// How many seconds longer that may take than pulling back: each time that is not done is a hair less.
 const DETOUR: f64 = 0.05;
@@ -2329,6 +2343,16 @@ fn roomy(a: Point, b: Point, now: &Drawing) -> bool {
     let d = far(a, b).max(1.0);
     let (x, y) = (((b.1 - a.1) as f64 * ROOM / d).round() as i64, ((a.0 - b.0) as f64 * ROOM / d).round() as i64);
     covered(a, b, now) && [1, -1].iter().all(|s| covered((a.0 + s * x, a.1 + s * y), (b.0 + s * x, b.1 + s * y), now))
+}
+
+/// Whether a way between two branches of a support is so short and so far from the part that a hair there does no harm.
+fn between(a: Point, b: Point, now: &Drawing) -> bool {
+    let d = far(a, b).max(1.0);
+    let (x, y) = (((b.1 - a.1) as f64 * APART / d).round() as i64, ((a.0 - b.0) as f64 * APART / d).round() as i64);
+    d < HAIR && [0, 1, -1].iter().all(|s| {
+        let (a, b) = ((a.0 + s * x, a.1 + s * y), (b.0 + s * x, b.1 + s * y));
+        now.outer.iter().all(|p| misses(a, b, p, true)) && now.thin.iter().all(|t| misses(a, b, &t.0, false))
+    })
 }
 
 /// Whether the way from `a` to `b` stays in one of the parts.
@@ -2991,7 +3015,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     };
     p.done(35);
     let mut painter = Painter::new(&layers, set);
-    let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, jerk: 0.0, curled: HashSet::new(), way: Vec::new(), drawn: 0.0, beside_inner: false, goal: None, room: Vec::new(), steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1, given: Vec::new(), edges: None };
+    let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, jerk: 0.0, curled: HashSet::new(), way: Vec::new(), drawn: 0.0, beside_inner: false, on_support: false, goal: None, room: Vec::new(), steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1, given: Vec::new(), edges: None };
     let mut fan = 0;
     let mut beside = 0;
     let mut ahead = Vec::new().into_iter();
