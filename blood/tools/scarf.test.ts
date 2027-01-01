@@ -2,9 +2,9 @@
 // The scarf seam: `ENGINE=build/slicenv-engine-blood bun test ./blood/tools/scarf.test.ts`.
 // Without the "./" bun looks for tests in the whole folder first, build included.
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { inFolder } from "../../tools/tests/scene";
 
 const ENGINE = resolve(process.env.ENGINE ?? "build/slicenv-engine-blood");
 const HEIGHT = 0.2;
@@ -44,15 +44,16 @@ const PLAIN = {
 const SCARF = { seam_slope_type: "external", seam_slope_start_height: "10%", seam_slope_min_length: 10, seam_slope_steps: 10 };
 
 function slice(model: Triangle[], more: Record<string, string | number> = {}, threads = "4") {
-  const at = mkdtempSync(join(tmpdir(), "scarf-"));
-  const raw = Buffer.alloc(84 + 50 * model.length);
-  raw.writeUInt32LE(model.length, 80);
-  model.forEach((t, i) => t.flat().forEach((v, k) => raw.writeFloatLE(v, 84 + 50 * i + 12 + 4 * k)));
-  writeFileSync(join(at, "m.stl"), raw);
-  writeFileSync(join(at, "s.txt"), Object.entries({ ...PLAIN, ...more }).map(([k, v]) => `${k} = ${v}\n`).join(""));
-  const run = Bun.spawnSync([ENGINE, "slice", join(at, "m.stl"), join(at, "o.gcode"), "--settings", join(at, "s.txt")], { env: { ...process.env, BLOOD_THREADS: threads } });
-  expect(run.stderr.toString()).toBe("");
-  return { text: readFileSync(join(at, "o.gcode"), "utf8"), report: JSON.parse(run.stdout.toString()) };
+  return inFolder(at => {
+    const raw = Buffer.alloc(84 + 50 * model.length);
+    raw.writeUInt32LE(model.length, 80);
+    model.forEach((t, i) => t.flat().forEach((v, k) => raw.writeFloatLE(v, 84 + 50 * i + 12 + 4 * k)));
+    writeFileSync(join(at, "m.stl"), raw);
+    writeFileSync(join(at, "s.txt"), Object.entries({ ...PLAIN, ...more }).map(([k, v]) => `${k} = ${v}\n`).join(""));
+    const run = Bun.spawnSync([ENGINE, "slice", join(at, "m.stl"), join(at, "o.gcode"), "--settings", join(at, "s.txt")], { env: { ...process.env, BLOOD_THREADS: threads } });
+    expect(run.stderr.toString()).toBe("");
+    return { text: readFileSync(join(at, "o.gcode"), "utf8"), report: JSON.parse(run.stdout.toString()) };
+  });
 }
 
 interface Line { from: [number, number, number]; to: [number, number, number]; e: number }
