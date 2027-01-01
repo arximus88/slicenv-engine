@@ -5,6 +5,25 @@ import { SUPPORT, block, box, gcode, prism, report, sliced, test, type Settings 
 
 const sortedKeys = (m: Map<number, unknown>) => [...m.keys()].sort((a, b) => a - b);
 
+test("slice does not pull back between branches", () => {
+  // Under a wide roof the branches stand close to each other, and near its legs there are walls that must stay clean.
+  const roof = stl([...box(100, 100, 0, 104, 130, 8), ...box(136, 100, 0, 140, 130, 8), ...box(100, 100, 8, 140, 130, 9)]);
+  const branches = { ...SUPPORT, support_type: "tree(auto)", brim_type: "outer_only", brim_width: "3" };
+  const ways = (v: string) => {
+    const p = new Print(gcode(roof, { ...branches, reduce_infill_retraction: v }), { lazy: true });
+    // Not from a brim or a wall to a support.
+    check(p.low.every(w => w.layer > 0 || p.lines[w.before]?.feature !== "Support" || p.lines[w.before - 1]?.feature === "Support"));
+    return p.low.filter(w => w.layer > 1 && p.lines[w.before]?.feature === "Support");
+  };
+  const all = ways("1");
+  check(ways("0").length === 0 && all.length > 100, all.length);
+  // Most are from one branch to the next one. Ways inside a branch may be longer, but no branch is as wide as 7 mm.
+  const high = all.filter(w => w.layer === 32).map(w => dist(w.a, w.b));
+  check(high.length > 30 && max(all.map(w => dist(w.a, w.b))) < 7.5, high.length);
+  // All keep away from the legs: nothing gets on their walls.
+  check(all.every(w => [w.a, w.b].every(q => q[0] > 103.79 + 0.39 && q[0] < 136.21 - 0.39)), all);
+});
+
 test("slice support", () => {
   const held = (tris: readonly Triangle[], c: Settings = {}): [Map<number, Line[]>, string[]] => {
     const [r, text] = sliced(stl(tris), { ...SUPPORT, ...c });
