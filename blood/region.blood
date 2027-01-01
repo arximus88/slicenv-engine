@@ -608,6 +608,10 @@ priv struct Places {
 
 // Sparse places smaller than this are filled solid, as in OrcaSlicer.
 priv const SMALL: f64 = 15.0
+// How many lines the top goes on under what stands on it.
+priv const UNDER_IT: f64 = 4.0
+// Up to how big such a thing is. Under a long wall, lines along it are faster.
+priv const LETTER: f64 = 250.0
 // How long a line in a solid place behind a wall has to be at least.
 priv const CRUMB: f64 = 8.0
 // How many lines a bridge reaches over what it lies on.
@@ -685,6 +689,7 @@ priv fn sort_places(stack: Stack, k: u64, s: Shell, inner: Contours, move covere
     let strips = without(left, wide, mut w)?
     if strips.rings.is_empty() {
         out.solid = move wide
+        go_under(mut out, line, mut w)?
         return out
     }
     if !out.bottom.rings.is_empty() {
@@ -698,5 +703,30 @@ priv fn sort_places(stack: Stack, k: u64, s: Shell, inner: Contours, move covere
     }
     taken = together(out.top, out.bottom, mut w)?
     out.solid = without(solid, taken, mut w)?
+    go_under(mut out, line, mut w)?
     out
+}
+
+// Lets the top go on under letters and other small things that stand on it.
+priv fn go_under(mut p: Places, line: f64, mut w: Bench) fails { Invalid } {
+    if p.top.rings.is_empty() { return }
+    let near = Contours {}
+    let small = Contours {}
+    let rest = Contours {}
+    for i in 0..p.solid.rings.len() {
+        if p.solid.rings[i].hole { continue }
+        let one = island(p.solid, i)
+        let on = false
+        if island_area(p.solid, i) < LETTER {
+            if near.rings.is_empty() { near = outset(p.top, UNDER_IT * line, mut w)? }
+            // Less than 0.02 mm is only rounding.
+            on = inset(without(one, near, mut w)?, 0.01, mut w).rings.is_empty()
+        }
+        if on { append_curves(mut small, one) } else { append_curves(mut rest, one) }
+    }
+    if small.rings.is_empty() { return }
+    relink(mut small)
+    relink(mut rest)
+    p.top = together(p.top, small, mut w)?
+    p.solid = move rest
 }
