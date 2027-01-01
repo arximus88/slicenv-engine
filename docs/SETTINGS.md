@@ -9,10 +9,10 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **473** | **398** | | |
-| ✅ працює | | | 228 | 227 |
+| ✅ працює | | | 228 | 228 |
 | ◐ працює частково | | | 15 | 15 |
 | 🔔 не працює, рушій про це каже | | | 115 | 115 |
-| ≈ рушій робить по-своєму | | | 1 | 2 |
+| ≈ рушій робить по-своєму | | | 1 | 1 |
 | 🔇 не працює, а рушій мовчить | | | 0 | 0 |
 | ↳ належить до функції, якої немає | | | 155 | 155 |
 | ⛔ рушій відмовляється різати | | | 3 | 3 |
@@ -402,7 +402,7 @@
 | `center_of_surface_pattern` | ✅ | — | 🔔 | 🔔 | є лише `each_surface` |
 | `conformal_infill` | — | ✅ | ↳ | ↳ | інші візерунки заповнення |
 | `detect_floating_vertical_shell` | — | ✅ | — | — |  |
-| `detect_narrow_internal_solid_infill` | ✅ | ✅ | ✅ | ≈ | у Blood вузькі місця завжди прямими лініями |
+| `detect_narrow_internal_solid_infill` | ✅ | ✅ | ✅ | ✅ |  |
 | `elefant_foot_layers_density` | ✅ | — | 🔔 | 🔔 | є лише `100%` |
 | `embedding_wall_into_infill` | — | ✅ | — | — |  |
 | `ensure_vertical_shell_thickness` | ✅ | ✅ | 🔔 | 🔔 | є лише `ensure_all`, `none`, `ensure_critical_only` |

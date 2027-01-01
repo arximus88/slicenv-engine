@@ -141,6 +141,8 @@ priv struct Printer {
     beads: Beads
     // Whether the inside is solid behind the walls of the layers nearby, too.
     behind: bool
+    // Whether narrow solid places get lines along them instead of across.
+    along: bool
     // The most plastic that melts in a second, in cubic millimetres.
     melt: f64
     flow: f64
@@ -609,6 +611,7 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
             "" | "1" | "ensure_all" | "ensure_moderate" => true,
             _ => false,
         }
+        along: first_value(c, "detect_narrow_internal_solid_infill") != "0"
         least_gap: within_or(c, "filter_out_gap_fill", 0.0, 1000000.0, 0.0)?
         bridge_angle: if angle > 0.0 { .Some(angle * std.f64.PI / 180.0) } else { .None }
         over_angle: if over_angle > 0.0 { .Some(over_angle * std.f64.PI / 180.0) } else { .None }

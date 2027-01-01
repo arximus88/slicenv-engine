@@ -600,6 +600,12 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
                 let (at, loss) = opening(paths, d.joints, i, .Some(n.at))
                 let s = 1000000.0 * loss * loss
                 if s < nearest { best = m; corner = at; nearest = s }
+            } else if goes_round(q) {
+                // A ring in the infill may start anywhere.
+                for j in 0..(q.len() - 1) {
+                    let s = way2(n.at, q[j])
+                    if s < nearest { best = m; corner = j; nearest = s }
+                }
             } else {
                 let s = way2(n.at, q[0])
                 if s < nearest { best = m; corner = 0; nearest = s }
@@ -661,6 +667,8 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
                 from = (if corner % 2 == 1 { from + q.len() - 1 } else { from + 1 }) % q.len()
                 n.points.push(q[from])
             }
+        } else if goes_round(q) {
+            for j in 0..q.len() { n.points.push(q[(corner + j) % (q.len() - 1)]) }
         } else {
             for j in 0..q.len() { n.points.push(q[if corner > 0 { q.len() - 1 - j } else { j }]) }
         }
@@ -698,6 +706,9 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
     }
     if blows { n.steps.push(Act { kind: .Blow, a: 0 }) }
 }
+
+@inline
+priv fn goes_round(q: [XY]) -> bool { q.len() > 3 && q[0] == q[q.len() - 1] }
 
 @inline
 priv fn wall_goes_back(p: Printer, f: u64) -> bool { p.clockwise && (f == OUTER || f == INNER) }

@@ -608,6 +608,8 @@ priv struct Places {
 
 // Sparse places smaller than this are filled solid, as in OrcaSlicer.
 priv const SMALL: f64 = 15.0
+// How long a line in a solid place behind a wall has to be at least.
+priv const CRUMB: f64 = 8.0
 // How many lines a bridge reaches over what it lies on.
 priv const ANCHOR: f64 = 3.0
 
@@ -616,8 +618,8 @@ priv const ANCHOR: f64 = 3.0
 // and `below` are the next ones, both `trimmed`, and `core` is that of
 // `inner`. `line` is the width of a line: what is thinner does not count. A
 // place with nothing below reaches a little over what is there, so that its
-// lines have something to lie on.
-priv fn sort_places(inner: Contours, move covered: Cover, above: Contours, below: Contours, mut core: Core, line: f64, small: f64, mut w: Bench)
+// lines have something to lie on. It is layer `k` of `stack`.
+priv fn sort_places(stack: Stack, k: u64, s: Shell, inner: Contours, move covered: Cover, above: Contours, below: Contours, mut core: Core, line: f64, small: f64, mut w: Bench)
     -> Places fails { Invalid } {
     let half = 0.5 * line
     let out = Places {}
@@ -630,7 +632,7 @@ priv fn sort_places(inner: Contours, move covered: Cover, above: Contours, below
         .Part { place } => {
             // Thin places with something missing are not worth a solid line.
             let open = without(inner, place, mut w)?
-            let wide = opened(open, half, mut w)?
+            let wide = seen_ones(stack, k, s, opened(open, half, mut w)?, CRUMB * line, mut w)?
             let less = if wide.rings.is_empty() { opened(inner, half, mut w)? } else {
                 let rest = without(inner, wide, mut w)?
                 opened(rest, half, mut w)?
