@@ -864,9 +864,73 @@ priv fn draw_walls_of(mut n: Pen, d: Drawing, starts: [Start], inwards: bool, mu
     draw_strips(mut n, d, true, d.order.shares[LONE].lists[n.isle], mut below, p)
 }
 
+// A line that cannot be seen: its feature and its number in it.
+@derive(Copy)
+priv struct Bit { f: u64, i: u32 }
+
+// The order of what cannot be seen in the part `n.isle`: the nearest line is
+// next, whatever its kind, so the nozzle goes round the part once and not once
+// for each kind.
+priv fn inside_tour(n: Pen, d: Drawing, p: Printer) -> Vec<Bit> {
+    let left: Vec<Bit> = []
+    for f in [SOLID, SPARSE, GAP] {
+        for i in d.order.shares[f].lists[n.isle] {
+            if f == GAP && p.least_gap > 0.0 && length_of(whole_of(d.gaps.lines, i)) < p.least_gap { continue }
+            left.push(Bit { f, i })
+        }
+    }
+    let out = Vec.with_capacity<Bit>(left.len())
+    let at = n.at
+    let known = n.known
+    while !left.is_empty() {
+        let best: u64 = 0
+        let end = at
+        let nearest = std.f64.INFINITY
+        for m in 0..std.num.min(left.len(), if known { 2000 } else { 1u64 }) {
+            let Bit { f, i } = left[m]
+            if f != GAP && way2_to(at, d.order.boxes[f][i.to_u64()]) >= nearest { continue }
+            let paths = if f == GAP { d.gaps.lines } else { d.groups[f] }
+            let q = whole_of(paths, i)
+            if f == SPARSE && !d.joints.ends.is_empty() {
+                let (corner, loss) = opening(paths, d.joints, i.to_u64(), .Some(at))
+                let s = 1000000.0 * loss * loss
+                let open = d.joints.all[corner / 2]
+                if s < nearest { best = m; nearest = s; end = paths.points[if corner % 2 == 1 { open.b } else { open.a }] }
+            } else if f != GAP && goes_round(q) {
+                for r in q {
+                    let s = way2(at, r)
+                    if s < nearest { best = m; nearest = s; end = r }
+                }
+            } else {
+                let a = q[0]
+                let b = q[q.len() - 1]
+                if way2(at, a) < nearest { best = m; nearest = way2(at, a); end = b }
+                if way2(at, b) < nearest { best = m; nearest = way2(at, b); end = a }
+            }
+        }
+        out.push(left[best])
+        left.copy_within(best, best + 1, left.len() - best - 1)
+        left.truncate(left.len() - 1)
+        at = end
+        known = true
+    }
+    out
+}
+
+@inline
+priv fn whole_of(p: Paths, i: u32) -> [XY] { p.points.view_of()[path_start(p, i.to_u64())..p.ends[i.to_u64()]] }
+
 priv fn draw_inside_of(mut n: Pen, d: Drawing, starts: [Start], mut below: Outline, p: Printer) {
-    for f in OVER..=SPARSE { draw_mine(mut n, d, f, d.order.shares[f].lists[n.isle], starts, mut below, p) }
-    draw_strips(mut n, d, false, d.order.shares[GAP].lists[n.isle], mut below, p)
+    for f in OVER..=SPARSE { if f != SOLID && f != SPARSE { draw_mine(mut n, d, f, d.order.shares[f].lists[n.isle], starts, mut below, p) } }
+    let all = inside_tour(n, d, p)
+    let run: Vec<u32> = []
+    for k in 0..all.len() {
+        let f = all[k].f
+        run.push(all[k].i)
+        if k + 1 < all.len() && all[k + 1].f == f { continue }
+        if f == GAP { draw_strips(mut n, d, false, run, mut below, p) } else { draw_mine(mut n, d, f, run, starts, mut below, p) }
+        run.clear()
+    }
 }
 
 priv fn draw_place(mut n: Pen, d: Drawing, place: Place, need: Need, starts: [Start], mut below: Outline, p: Printer) {
