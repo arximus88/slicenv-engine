@@ -707,6 +707,28 @@ pub fn outset(parts: &[Part], d: f64) -> Option<Vec<Part>> {
     Some(grow(parts, d)?.parts)
 }
 
+/// The parts with each outline moved `wider` outwards, and that of each hole `holes`. Less than 0 is inwards. As in
+/// OrcaSlicer, whatever gets bigger does so first.
+pub fn sized(parts: Vec<Part>, wider: f64, holes: f64) -> Option<Vec<Part>> {
+    let mut parts = parts;
+    for (wider, holes) in [(wider.max(0.0), holes.max(0.0)), (wider.min(0.0), holes.min(0.0))] {
+        if wider == 0.0 && holes == 0.0 {
+            continue;
+        }
+        let moved = |ring: Loop, d: f64| if d < 0.0 { inset(&vec![ring], -d) } else if d > 0.0 { outset(&[vec![ring]], d) } else { Some(vec![vec![ring]]) };
+        let mut all = Vec::new();
+        for part in &parts {
+            let mut empty = Vec::new();
+            for hole in &part[1..] {
+                empty.append(&mut moved(hole.iter().rev().copied().collect(), holes)?);
+            }
+            all.append(&mut without(&moved(part[0].clone(), wider)?, &joined(&empty)?)?);
+        }
+        parts = joined(&all)?;
+    }
+    Some(parts)
+}
+
 /// How long the outline of a part is.
 pub fn round(part: &Part) -> f64 {
     let mut long = 0.0;

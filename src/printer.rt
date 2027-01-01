@@ -571,7 +571,7 @@ impl Printer {
         let mut ignored = Vec::new();
         for (name, plain) in [
             ("draft_shield", "disabled"), ("ironing_type", "no ironing"), ("fuzzy_skin", "none"),
-            ("xy_contour_compensation", "0"), ("xy_hole_compensation", "0"), ("seam_slope_type", "none"),
+            ("seam_slope_type", "none"),
             ("slow_down_layers", "0"),
             ("use_firmware_retraction", "0"), ("thick_bridges", "0"),
         ] {
@@ -687,6 +687,8 @@ impl Printer {
                 top: width("top_surface_line_width")?,
             },
             foot: um(c.or("elefant_foot_compensation", 0.0, 1.0, 0.0)?),
+            wider: (c.or("xy_contour_compensation", -2.0, 2.0, 0.0)? * 1000.0).round(),
+            wider_holes: (c.or("xy_hole_compensation", -2.0, 2.0, 0.0)? * 1000.0).round(),
             infill: Some(c.within("sparse_infill_density", 0.0, 100.0)?.round() as u64),
             top: shells("top_shell_layers", "top_shell_thickness")?,
             bottom: shells("bottom_shell_layers", "bottom_shell_thickness")?,
@@ -2822,11 +2824,20 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let (left, front) = (model.low[0], model.low[1]);
     let (right, back) = (left + model.size[0] as i64, front + model.size[1] as i64);
     let height = heights(count as u64 - 1, set).1;
-    if left < p.plate[0] || front < p.plate[1] || right > p.plate[2] || back > p.plate[3] || height > p.tall {
+    let mut room = [left, front, right, back];
+    if set.wider != 0.0 || set.wider_holes != 0.0 {
+        // A sharp corner goes further out than the sides do.
+        room = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+        for &(x, y) in layers.shapes.iter().flatten().flatten().flatten() {
+            let (x, y) = (x + left, y + front);
+            room = [room[0].min(x), room[1].min(y), room[2].max(x), room[3].max(y)];
+        }
+    }
+    if room[0] < p.plate[0] || room[1] < p.plate[1] || room[2] > p.plate[2] || room[3] > p.plate[3] || height > p.tall {
         return Err("the model does not fit on the plate".to_string());
     }
     if let Some(e) = p.exclude {
-        if left < e[2] && right > e[0] && front < e[3] && back > e[1] {
+        if room[0] < e[2] && room[2] > e[0] && room[1] < e[3] && room[3] > e[1] {
             return Err("the model is where the printer cannot print".to_string());
         }
     }
