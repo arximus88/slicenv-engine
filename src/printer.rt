@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 /// Settings that the engine does not follow, and the values that say what it does anyway.
 const UNKNOWN: &[(&str, &str)] = &[
-    ("sparse_infill_pattern", "grid|gyroid|crosshatch|triangles|tri-hexagon|cubic|concentric|line|zig-zag|rectilinear|alignedrectilinear"),
+    ("sparse_infill_pattern", "grid|gyroid|crosshatch|triangles|tri-hexagon|cubic|concentric|honeycomb|line|zig-zag|rectilinear|alignedrectilinear"),
     ("top_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
     ("bottom_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
     ("internal_solid_infill_pattern", "monotonic|zig-zag|rectilinear"),
@@ -713,6 +713,7 @@ impl Printer {
                 "tri-hexagon" => Pattern::Hexagons,
                 "cubic" => Pattern::Cubic,
                 "concentric" => Pattern::Concentric,
+                "honeycomb" => Pattern::Honeycomb,
                 _ => Pattern::Lines,
             },
         };

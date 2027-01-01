@@ -146,7 +146,7 @@ export class Print {
     const [left, front, right, back_] = plate as [number, number, number, number];
     let x: number | undefined;
     let y: number | undefined;
-    let [z, back, speed, layer, fan, depth, top] = [0, 0, 0, -1, 0, 0, NaN];
+    let [z, back, speed, layer, fan, depth, top, done] = [0, 0, 0, -1, 0, 0, NaN, 0];
     let [feature, last] = ["", ""];
     let push: number | undefined;
     let relative = false;
@@ -209,6 +209,7 @@ export class Print {
           check((this.heat.M109 ?? 0) >= 150, "cold extrusion");
           check(back === 0 && Math.abs(z - top) < 1e-9, line);
           last = feature;
+          done = Math.max(done, z);
           for (const [a, b] of pairs(way)) this.lines.push({ layer, feature, a, b, feed: feed / (way.length - 1), speed: speed / 60, push, fan });
         } else if (feed > 0) {
           check(round(back - feed, 5) <= 0, line);
@@ -217,8 +218,8 @@ export class Print {
         else if (word.X !== undefined && x !== undefined && far >= least) {
           const unseen = (feature === "Outer wall" && last === "Inner wall" && far < 3) || (lazy && (HIDDEN.includes(feature) || feature === "Inner wall"));
           if (back === 0 && z === to[2] && unseen) this.low.push({ layer, a: from, b: end, line, before: this.lines.length });
-          // A long way over the part is made high and with the filament pulled back.
-          else check(back > 0 && (z >= Math.min(top + hop, top + 100) - 1e-9 || (to[2] > z && z >= top - 0.6)), line);
+          // A long way over the part is made with the filament pulled back, and high or on the way up from above everything that is printed.
+          else check(back > 0 && (z >= Math.min(top + hop, top + 100) - 1e-9 || (to[2] > z && z >= done - 1e-9)), line);
         }
         [x, y, z] = to;
       }

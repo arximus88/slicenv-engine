@@ -447,7 +447,7 @@
 | `solid_infill_rotate_template` | ✅ | — | 🔔 | 🔔 | є лише порожнє |
 | `sparse_infill_density` | ✅ | ✅ | ✅ | ✅ |  |
 | `sparse_infill_line_width` | ✅ | ✅ | ✅ | ✅ |  |
-| `sparse_infill_pattern` | ✅ | ✅ | ◐ | ◐ | лінії, сітка, gyroid, crosshatch, triangles, tri-hexagon, cubic, concentric; Blood: `grid`, `gyroid`, `crosshatch`, `line`, `zig-zag`, `rectilinear`, `alignedrectilinear` |
+| `sparse_infill_pattern` | ✅ | ✅ | ◐ | ◐ | лінії, сітка, gyroid, crosshatch, triangles, tri-hexagon, cubic, concentric, honeycomb; Blood: `grid`, `gyroid`, `crosshatch`, `line`, `zig-zag`, `rectilinear`, `alignedrectilinear` |
 | `sparse_infill_rotate_template` | ✅ | — | 🔔 | 🔔 | є лише порожнє |
 | `sparse_infill_smooth_factor` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
 | `sub_top_surface_pattern` | — | ✅ | ↳ | ↳ | інші візерунки заповнення |

@@ -8,4 +8,5 @@ export const NOT_YET = [
   // `triangles`, `tri-hexagon` and `cubic`.
   "slice three directions",
   "slice concentric",
+  "slice honeycomb",
 ];

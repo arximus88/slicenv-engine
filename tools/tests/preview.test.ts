@@ -147,6 +147,42 @@ test("slice concentric", () => {
   }
 });
 
+test("slice honeycomb", () => {
+  for (const density of [10, 25]) {
+    const [r, text] = sliced(stl(box(100, 100, 0, 140, 130, 6)), { sparse_infill_pattern: "honeycomb", sparse_infill_density: `${density}%` });
+    check(r.code === 0 && text && same(JSON.parse(r.out).ignored, []), r);
+    const lines = new Print(text).lines.filter(l => l.feature === "Sparse infill");
+    const layers = [...new Set(lines.map(l => l.layer))];
+    const side = ((0.407 * 100) / density) * (4 / (1.5 * Math.sqrt(3)));
+    const total = sum(lines.map(l => dist(l.a, l.b)));
+    const want = (((38.4 * 28.4) * density) / 100 / 0.407) * layers.length;
+    check(0.9 < total / want && total / want < 1.2, [density, total / want]);
+    // The middle of the first cell is the corner of the box. So there is a middle every side * √3, in six directions.
+    for (const i of range(-3, 8))
+      for (const j of range(0, 8)) {
+        const wide = side * Math.sqrt(3);
+        const [x, y] = [100 + wide * (i + j / 2), 100 + (wide * j * Math.sqrt(3)) / 2];
+        if (x < 101 + side || x > 139 - side || y < 101 + side || y > 129 - side) continue;
+        for (const k of layers) {
+          // Nothing is inside a cell, and all its sides are there.
+          const near = lines.filter(l => l.layer === k).map((l): [number, Point] => {
+            const [u, v] = [l.b[0] - l.a[0], l.b[1] - l.a[1]];
+            const t = Math.max(0, Math.min(1, ((x - l.a[0]) * u + (y - l.a[1]) * v) / (u * u + v * v || 1)));
+            return [Math.hypot(l.a[0] + u * t - x, l.a[1] + v * t - y), [l.a[0] + u * t - x, l.a[1] + v * t - y]];
+          }).filter(n => n[0] < wide / 2 + 0.15);
+          check(near.every(n => n[0] > wide / 2 - 0.3), [density, k, near]);
+          const ways = new Set(near.map(n => mod(Math.round((Math.atan2(n[1][1], n[1][0]) * 180) / Math.PI / 60), 6)));
+          check(ways.size === 6, [density, k, [...ways]]);
+        }
+      }
+  }
+});
+
+test("slice goes on after empty layers", () => {
+  // The way to the second box starts far under its first layer, but above everything that is there.
+  new Print(gcode(stl([...box(100, 100, 0, 120, 120, 2), ...box(125, 100, 4, 145, 120, 6)]), { time_lapse_gcode: "", z_hop_types: "Auto Lift" }));
+});
+
 test("slice crosshatch", () => {
   for (const [density, high] of [[10, 20], [25, 9], [60, 4]] as Point[]) {
     const ell = [...box(100, 100, 0, 130, 115, high), ...box(100, 100, 0, 115, 130, high)];
