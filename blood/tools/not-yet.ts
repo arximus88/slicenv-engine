@@ -9,4 +9,6 @@ export const NOT_YET = [
   "slice three directions",
   "slice concentric",
   "slice honeycomb",
+  "slice lightning",
+  "slice names the angles of branches",
 ];

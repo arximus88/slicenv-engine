@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 /// Settings that the engine does not follow, and the values that say what it does anyway.
 const UNKNOWN: &[(&str, &str)] = &[
-    ("sparse_infill_pattern", "grid|gyroid|crosshatch|triangles|tri-hexagon|cubic|concentric|honeycomb|line|zig-zag|rectilinear|alignedrectilinear"),
+    ("sparse_infill_pattern", "grid|gyroid|crosshatch|triangles|tri-hexagon|cubic|concentric|honeycomb|lightning|line|zig-zag|rectilinear|alignedrectilinear"),
     ("top_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
     ("bottom_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
     ("internal_solid_infill_pattern", "monotonic|zig-zag|rectilinear"),
@@ -53,6 +53,10 @@ const UNKNOWN_SUPPORT: &[(&str, &str)] = &[
     ("support_angle", "0"), ("support_interface_loop_pattern", "0"), ("support_ironing", "0"),
     ("support_object_first_layer_gap", "0.2"), ("tree_support_angle_slow", "25"), ("tree_support_auto_brim", "1"), ("tree_support_brim_width", "3"), ("tree_support_with_infill", "0"),
     ("enforce_support_layers", "0"), ("tree_support_wall_count", "0|1"), ("support_material_interface_fan_speed", "-1"),
+];
+/// The same for the branches of lightning infill.
+const UNKNOWN_BRANCHES: &[(&str, &str)] = &[
+    ("lightning_prune_angle", "45"), ("lightning_straightening_angle", "45"),
 ];
 /// The same for walls of variable width.
 const UNKNOWN_BEADS: &[(&str, &str)] = &[
@@ -594,6 +598,13 @@ impl Printer {
                 }
             }
         }
+        if c.first("sparse_infill_pattern") == "lightning" {
+            for (name, same) in UNKNOWN_BRANCHES {
+                if c.asks(name, same) {
+                    ignored.push(*name);
+                }
+            }
+        }
         if c.on("enable_support") {
             for (name, same) in UNKNOWN_SUPPORT {
                 if c.asks(name, same) {
@@ -705,6 +716,7 @@ impl Printer {
             behind: matches!(c.first("ensure_vertical_shell_thickness"), "" | "1" | "ensure_all" | "ensure_moderate"),
             along: c.first("detect_narrow_internal_solid_infill") != "0",
             small: c.or("minimum_sparse_infill_area", 0.0, 1.0e5, infill::SMALL / 1.0e6)? * 1.0e6,
+            lean: c.or("lightning_overhang_angle", 5.0, 80.0, 45.0)?.to_radians().tan(),
             sparse: match c.first("sparse_infill_pattern") {
                 "grid" => Pattern::Grid,
                 "gyroid" => Pattern::Gyroid,
@@ -714,6 +726,7 @@ impl Printer {
                 "cubic" => Pattern::Cubic,
                 "concentric" => Pattern::Concentric,
                 "honeycomb" => Pattern::Honeycomb,
+                "lightning" => Pattern::Lightning,
                 _ => Pattern::Lines,
             },
         };
@@ -3031,7 +3044,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         _ => Vec::new(),
     };
     p.done(35);
-    let mut painter = Painter::new(&layers, set);
+    let mut painter = Painter::new(&layers, set)?;
     let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, jerk: 0.0, curled: HashSet::new(), way: Vec::new(), drawn: 0.0, beside_inner: false, on_support: false, goal: None, room: Vec::new(), steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1, given: Vec::new(), edges: None };
     let mut fan = 0;
     let mut beside = 0;

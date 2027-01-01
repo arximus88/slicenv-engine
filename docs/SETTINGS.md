@@ -9,12 +9,12 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **473** | **398** | | |
-| ✅ працює | | | 230 | 241 |
+| ✅ працює | | | 231 | 241 |
 | ◐ працює частково | | | 15 | 15 |
-| 🔔 не працює, рушій про це каже | | | 113 | 112 |
+| 🔔 не працює, рушій про це каже | | | 115 | 112 |
 | ≈ рушій робить по-своєму | | | 1 | 1 |
 | 🔇 не працює, а рушій мовчить | | | 0 | 0 |
-| ↳ належить до функції, якої немає | | | 155 | 145 |
+| ↳ належить до функції, якої немає | | | 152 | 145 |
 | ⛔ рушій відмовляється різати | | | 3 | 3 |
 | — немає; у профілях Orca такого параметра теж немає | | | 44 | 44 |
 
@@ -193,7 +193,7 @@
 | `internal_bridge_density` | ✅ | — | 🔔 | 🔔 | є лише `100%` |
 | `internal_bridge_flow` | ✅ | — | ✅ | ✅ |  |
 | `internal_bridge_speed` | ✅ | — | ✅ | ✅ |  |
-| `lightning_overhang_angle` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
+| `lightning_overhang_angle` | ✅ | — | ✅ | ↳ | інші візерунки заповнення |
 | `make_overhang_printable` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `make_overhang_printable_angle` | ✅ | — | ↳ | ↳ | звиси без підтримок |
 | `make_overhang_printable_hole_size` | ✅ | — | ↳ | ↳ | звиси без підтримок |
@@ -430,8 +430,8 @@
 | `is_infill_first` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `lateral_lattice_angle_1` | ✅ | ✅ | ↳ | ↳ | інші візерунки заповнення; у Bambu `sparse_infill_lattice_angle_1` |
 | `lateral_lattice_angle_2` | ✅ | ✅ | ↳ | ↳ | інші візерунки заповнення; у Bambu `sparse_infill_lattice_angle_2` |
-| `lightning_prune_angle` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
-| `lightning_straightening_angle` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
+| `lightning_prune_angle` | ✅ | — | 🔔 | ↳ | є лише `45` |
+| `lightning_straightening_angle` | ✅ | — | 🔔 | ↳ | є лише `45` |
 | `locked_skeleton_infill_pattern` | — | ✅ | ↳ | ↳ | інші візерунки заповнення |
 | `locked_skin_infill_pattern` | — | ✅ | ↳ | ↳ | інші візерунки заповнення |
 | `min_width_top_surface` | ✅ | — | 🔔 | 🔔 | є лише `300%` |
@@ -447,7 +447,7 @@
 | `solid_infill_rotate_template` | ✅ | — | 🔔 | 🔔 | є лише порожнє |
 | `sparse_infill_density` | ✅ | ✅ | ✅ | ✅ |  |
 | `sparse_infill_line_width` | ✅ | ✅ | ✅ | ✅ |  |
-| `sparse_infill_pattern` | ✅ | ✅ | ◐ | ◐ | лінії, сітка, gyroid, crosshatch, triangles, tri-hexagon, cubic, concentric, honeycomb; Blood: `grid`, `gyroid`, `crosshatch`, `line`, `zig-zag`, `rectilinear`, `alignedrectilinear` |
+| `sparse_infill_pattern` | ✅ | ✅ | ◐ | ◐ | лінії, сітка, gyroid, crosshatch, triangles, tri-hexagon, cubic, concentric, honeycomb, lightning; Blood: `grid`, `gyroid`, `crosshatch`, `line`, `zig-zag`, `rectilinear`, `alignedrectilinear` |
 | `sparse_infill_rotate_template` | ✅ | — | 🔔 | 🔔 | є лише порожнє |
 | `sparse_infill_smooth_factor` | ✅ | — | ↳ | ↳ | інші візерунки заповнення |
 | `sub_top_surface_pattern` | — | ✅ | ↳ | ↳ | інші візерунки заповнення |

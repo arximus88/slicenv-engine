@@ -20,6 +20,7 @@ mod contours;
 mod edge;
 mod gaps;
 mod infill;
+mod lightning;
 mod order;
 mod printer;
 mod route;
@@ -41,7 +42,7 @@ const EDGE: i64 = 7000;
 const LIMIT: u64 = 1 << 30;
 
 /// The number after the version is the protocol: what the options and the output mean.
-const VERSION: &str = "slicenv-engine 0.5.12 protocol 1";
+const VERSION: &str = "slicenv-engine 0.5.13 protocol 1";
 
 /// The widths of the lines, in micrometres.
 #[derive(Clone, Copy)]
@@ -104,6 +105,8 @@ struct Settings {
     /// Whether narrow solid places get lines along them instead of across.
     along: bool,
     sparse: Pattern,
+    /// How far its branches may stand out over the last layer, if that is 1 high.
+    lean: f64,
     /// Smaller places for sparse infill are solid, in square micrometres.
     small: f64,
 }
@@ -151,6 +154,8 @@ enum Pattern {
     Concentric,
     /// Six-sided cells.
     Honeycomb,
+    /// Branches, only under what lies on them.
+    Lightning,
 }
 
 impl Settings {
@@ -863,7 +868,7 @@ fn rings(parts: &[Part], line: f64) -> Option<(Vec<Path>, Vec<Strip>)> {
 
 /// The infill of layer `k`, `height` high, in its `places`. `under` are the parts of the layer below, and `sparse` its
 /// places with sparse infill.
-fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sparse: &[Part], set: &Settings, joined: bool) -> Option<Fill> {
+fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sparse: &[Part], set: &Settings, joined: bool, trees: [&[Path]; 2]) -> Option<Fill> {
     let w = set.widths(k);
     let turned = k % 2 == 1;
     let mut out = Vec::new();
@@ -873,19 +878,30 @@ fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sp
     let wide;
     if let Some(b) = set.inner_bridge {
         if density < 100 && !solid.is_empty() && !sparse.is_empty() {
-            let step = if density > 0 { spacing(w.sparse, height) * 100.0 / density as f64 } else { 0.0 };
+            // Branches are only under a part of what lies on them.
+            let regular = density > 0 && !set.has(Pattern::Lightning);
+            let step = if regular { spacing(w.sparse, height) * 100.0 / density as f64 } else { 0.0 };
             let (over, others) = hollow(solid, sparse, step, spacing(w.solid, height))?;
             // Across the lines below. Those of a layer go across those of the last one anyway.
             let angle = match (b.angle, set.has(Pattern::Gyroid)) {
                 (None, _) if set.has(Pattern::Hatched) && density > 0 => Some(infill::across(heights(k as u64 - 1, set).1 as f64, step)),
                 (None, _) if set.sets() == 3 => Some(infill::OVER),
                 (None, true) => Some(if infill::flat(heights(k as u64 - 1, set).1 as f64, step) { 90.0 } else { 0.0 }),
-                (None, false) if density > 0 => Some(if turned { 45.0 } else { 135.0 }),
+                (None, false) if regular => Some(if turned { 45.0 } else { 135.0 }),
                 (angle, _) => angle,
             };
             // With nothing inside, only what is solid below holds them.
             let ground = if angle.is_none() { contours::without(under, sparse)? } else { Vec::new() };
-            out.push(("Internal Bridge", infill::bridges(&over, &ground, b.step, angle, turned, joined)?));
+            let mut lines = Vec::new();
+            if angle.is_none() && density > 0 && set.has(Pattern::Lightning) {
+                for part in over {
+                    let angle = lightning::steady(&part, sparse, trees[0], b.step);
+                    lines.append(&mut infill::bridges(&[part], &ground, b.step, Some(angle), turned, joined)?);
+                }
+            } else {
+                lines = infill::bridges(&over, &ground, b.step, angle, turned, joined)?;
+            }
+            out.push(("Internal Bridge", lines));
             rest = others;
             solid = &rest;
         }
@@ -921,6 +937,8 @@ fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sp
             infill::gyroid(&places.sparse, heights(k as u64, set).1 as f64, step, line, line, joined)?
         } else if set.has(Pattern::Hatched) {
             infill::hatched(&places.sparse, heights(k as u64, set).1 as f64, step, line, line, joined)?
+        } else if set.has(Pattern::Lightning) {
+            trees[1].to_vec()
         } else if set.has(Pattern::Honeycomb) {
             infill::honeycomb(&places.sparse, k, step, line, line, joined)?
         } else if set.has(Pattern::Concentric) {
@@ -1228,6 +1246,12 @@ struct Fill {
 /// How many layers are drawn at once.
 const AHEAD: usize = 128;
 
+/// How close a branch has to be to each place of a roof, when straight lines as dense as the infill would be 1 apart.
+const NEAR: f64 = 0.6;
+
+/// How many points of walls and places may stay in memory until their layers are drawn, 16 bytes each.
+const KEPT: usize = 20_000_000;
+
 /// How many layers before them stay, to see what is the same.
 const BACK: usize = 3;
 
@@ -1237,6 +1261,10 @@ struct Painter<'a> {
     layers: &'a Layers,
     /// What is inside the walls of each shape, if that counts.
     deep: Vec<Vec<Part>>,
+    /// The sparse lines of each layer, if they depend on the layers above.
+    trees: Vec<Vec<Path>>,
+    /// The walls and the places of the first layers, if they had to be there before.
+    kept: Vec<((usize, Arc<Walls>), (usize, Arc<Places>))>,
     set: &'a Settings,
     /// Of the layers from `start`, and of `BACK` before them. The numbers tell which are the same.
     start: usize,
@@ -1247,7 +1275,7 @@ struct Painter<'a> {
 }
 
 impl<'a> Painter<'a> {
-    fn new(layers: &'a Layers, set: &'a Settings) -> Painter<'a> {
+    fn new(layers: &'a Layers, set: &'a Settings) -> Result<Painter<'a>, String> {
         let mut deep = Vec::new();
         if set.behind && set.infill.map(|d| d < 100).unwrap_or(false) {
             deep = threads::all(layers.shapes.len(), |i| {
@@ -1256,7 +1284,53 @@ impl<'a> Painter<'a> {
                 within(parts, &vec![set.walls; parts.len()], set.widths, set.layer, set.beads.as_ref()).unwrap_or_else(|| parts.clone())
             });
         }
-        Painter { deep, layers, set, start: 0, walls: Vec::new(), places: Vec::new(), fills: Vec::new(), ready: Vec::new() }
+        let mut painter = Painter { deep, trees: Vec::new(), kept: Vec::new(), layers, set, start: 0, walls: Vec::new(), places: Vec::new(), fills: Vec::new(), ready: Vec::new() };
+        if set.has(Pattern::Lightning) {
+            painter.trees = painter.grow()?;
+        }
+        Ok(painter)
+    }
+
+    /// The branches of every layer. For them the places of all layers have to be there first.
+    fn grow(&mut self) -> Result<Vec<Vec<Path>>, String> {
+        let count = self.layers.of.len();
+        let mut sparse: Vec<(usize, Arc<Vec<Part>>)> = Vec::with_capacity(count);
+        let (mut from, mut kept, mut points) = (0, Vec::new(), 0);
+        while from < count {
+            let low = from.saturating_sub(BACK);
+            self.places_from(from)?;
+            // As much as there is room for is not drawn again.
+            if kept.len() == from && points < KEPT {
+                for k in from..(from + AHEAD).min(count) {
+                    let (w, p) = (&self.walls[k - low], &self.places[k - low]);
+                    if w.0 == k {
+                        points += w.1.lines.outer.iter().chain(w.1.lines.inner.iter()).map(|l| l.len()).sum::<usize>();
+                    }
+                    if p.0 == k {
+                        points += [&p.1.top, &p.1.bottom, &p.1.solid, &p.1.sparse].iter().flat_map(|a| a.iter()).flatten().map(|l| l.len()).sum::<usize>();
+                    }
+                    kept.push((w.clone(), p.clone()));
+                }
+            }
+            for k in from..(from + AHEAD).min(count) {
+                let (i, p) = &self.places[k - low];
+                let one = match sparse.last() {
+                    Some(last) if last.0 == *i => last.clone(),
+                    _ => (*i, Arc::new(p.sparse.clone())),
+                };
+                sparse.push(one);
+            }
+            self.start = from;
+            from += AHEAD;
+        }
+        self.walls.clear();
+        self.places.clear();
+        self.kept = kept;
+        self.start = 0;
+        let density = self.set.infill.unwrap_or(100).max(1);
+        let line = spacing(self.set.widths.sparse, self.set.layer);
+        let lean: Vec<f64> = (0..count).map(|k| heights(k as u64, self.set).0 as f64 * self.set.lean).collect();
+        lightning::grow(&sparse, line, NEAR * line * 100.0 / density as f64, &lean).ok_or_else(|| "the lightning infill could not be drawn".to_string())
     }
 
     /// Whether some parts of layer `k` may have only one wall.
@@ -1354,8 +1428,13 @@ impl<'a> Painter<'a> {
     /// are those of the layers from `low` on.
     fn same_fill(&self, k: usize, places: &[(usize, Arc<Places>)], low: usize) -> bool {
         let same = |a: usize, b: usize| places[a - low].0 == places[b - low].0;
-        let changes = |a: usize| (self.set.has(Pattern::Gyroid) || self.set.has(Pattern::Hatched) || self.set.has(Pattern::Cubic) || self.set.has(Pattern::Honeycomb)) && !places[a - low].1.sparse.is_empty();
+        let changes = |a: usize| (self.set.has(Pattern::Gyroid) || self.set.has(Pattern::Hatched) || self.set.has(Pattern::Cubic) || self.set.has(Pattern::Honeycomb) || self.set.has(Pattern::Lightning)) && !places[a - low].1.sparse.is_empty();
         k > 2 && same(k, k - 2) && !changes(k) && (self.set.inner_bridge.is_none() || same(k - 1, k - 3) && !changes(k - 1))
+    }
+
+    /// The sparse lines of layer `k`, if they depend on the layers above.
+    fn branches(&self, k: usize) -> &[Path] {
+        if self.trees.is_empty() { &[] } else { &self.trees[k] }
     }
 
     fn fill(&self, k: usize, places: &Places, below: Option<&Places>, joined: bool) -> Result<Fill, String> {
@@ -1364,7 +1443,7 @@ impl<'a> Painter<'a> {
             None => return Ok(Fill { lines: Vec::new(), strips: Vec::new() }),
         };
         let under: &[Part] = if k > 0 { &self.layers.shapes[self.layers.like[k - 1]] } else { &[] };
-        fill(k, heights(k as u64, self.set).0, density, places, under, below.map(|p| p.sparse.as_slice()).unwrap_or(&[]), self.set, joined).ok_or_else(|| format!("the infill of layer {} could not be drawn", k + 1))
+        fill(k, heights(k as u64, self.set).0, density, places, under, below.map(|p| p.sparse.as_slice()).unwrap_or(&[]), self.set, joined, [if k > 0 { self.branches(k - 1) } else { &[] }, self.branches(k)]).ok_or_else(|| format!("the infill of layer {} could not be drawn", k + 1))
     }
 
     /// The lines of layer `k`, after a proved check that they do not cross.
@@ -1410,15 +1489,20 @@ impl<'a> Painter<'a> {
         Ok(self.ready[k - self.start].clone())
     }
 
-    /// Draws the layers from `from` on.
-    fn more(&mut self, from: usize) -> Result<(), String> {
+    /// The walls and the places of the layers from `from` on.
+    fn places_from(&mut self, from: usize) -> Result<(), String> {
         let to = (from + AHEAD).min(self.layers.of.len());
         let low = from.saturating_sub(BACK);
         let old = self.start.saturating_sub(BACK);
         self.walls.drain(..low - old);
         self.places.drain(..low - old);
-        self.fills.drain(..low - old);
-        let before = self.ready.split_off((low.max(self.start) - self.start).min(self.ready.len()));
+        if to <= self.kept.len() {
+            for (w, p) in &self.kept[from..to] {
+                self.walls.push(w.clone());
+                self.places.push(p.clone());
+            }
+            return Ok(());
+        }
 
         let new: Vec<usize> = (from..to).filter(|&k| k == 0 || self.wall_key(k) != self.wall_key(k - 1)).collect();
         let mut done = threads::all(new.len(), |i| self.walls(new[i])).into_iter();
@@ -1451,6 +1535,17 @@ impl<'a> Painter<'a> {
             };
             self.places.push(one);
         }
+        Ok(())
+    }
+
+    /// Draws the layers from `from` on.
+    fn more(&mut self, from: usize) -> Result<(), String> {
+        let to = (from + AHEAD).min(self.layers.of.len());
+        let low = from.saturating_sub(BACK);
+        let old = self.start.saturating_sub(BACK);
+        self.places_from(from)?;
+        self.fills.drain(..low - old);
+        let before = self.ready.split_off((low.max(self.start) - self.start).min(self.ready.len()));
 
         let new: Vec<usize> = (from..to).filter(|&k| !self.same_fill(k, &self.places, low)).collect();
         let mut done = threads::all(new.len(), |i| self.fill(new[i], &self.places[new[i] - low].1, self.below(new[i], low), true)).into_iter();
@@ -1541,7 +1636,7 @@ fn preview(model: &Model, set: &Settings, out_path: &str) -> Result<(), String> 
     out.push_str("; HEADER_BLOCK_START\n; Slicenv fast preview, not for printing\n");
     out.push_str(&format!("; total layer number: {}\n; HEADER_BLOCK_END\nG90\nM82\n", count));
     let mut total_loops = 0;
-    let mut painter = Painter::new(&layers, set);
+    let mut painter = Painter::new(&layers, set)?;
     let mut from = 0;
     while from < count {
         let mut now: Vec<Arc<Drawing>> = Vec::new();
@@ -1591,7 +1686,7 @@ fn main() -> ExitCode {
         return usage();
     }
     let widths = Widths::all(420);
-    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, wider: 0.0, wider_holes: 0.0, infill: None, top: 4, bottom: 3, bridge: None, inner_bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false, beads: None, behind: false, along: false, sparse: Pattern::Lines, small: infill::SMALL };
+    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, wider: 0.0, wider_holes: 0.0, infill: None, top: 4, bottom: 3, bridge: None, inner_bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false, beads: None, behind: false, along: false, sparse: Pattern::Lines, lean: 1.0, small: infill::SMALL };
     let (mut width, mut inner_width) = (420, None);
     let mut i = 4;
     while i < args.len() {

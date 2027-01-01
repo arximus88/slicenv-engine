@@ -349,7 +349,7 @@ test("slice names what it leaves out", () => {
     ),
   );
   const items: [string, string][] = [
-    ["sparse_infill_pattern", "lightning"], ["infill_direction", "30"], ["infill_wall_overlap", "15"], ["top_surface_pattern", "concentric"],
+    ["sparse_infill_pattern", "quartercubic"], ["infill_direction", "30"], ["infill_wall_overlap", "15"], ["top_surface_pattern", "concentric"],
     ["print_sequence", "by object"], ["reduce_crossing_wall", "1"], ["filament_shrink", "99%"], ["post_process", "x.py"],
   ];
   for (const [name, value] of items) check(same(left({ [name]: value }), [name]), name);
