@@ -22,6 +22,8 @@ priv fn one_line(parts: Contours, line: f64, limit: f64, thinnest: f64, narrow: 
     let half = 0.5 * limit * line
     let rest = Contours {}
     let found = false
+    // Lines that are seen stay exactly where they are, the others may be two.
+    let calm = narrow == GAP_WIDTH
     for i in 0..parts.rings.len() {
         if parts.rings[i].hole { continue }
         let core = match offset_island(parts, i, half, mut w) {
@@ -56,7 +58,11 @@ priv fn one_line(parts: Contours, line: f64, limit: f64, thinnest: f64, narrow: 
             // A dot stays with the walls, and so do the tips of corners. A
             // line ends half its width before the place does.
             if plastic_of(lines) < 0.6 * island_area(places, j) { continue }
-            append_strips(lines, near, line, height, mut out)
+            if calm {
+                let some = Strips {}
+                append_strips(lines, near, line, height, mut some)
+                append_calm(some, line, height, mut out)
+            } else { append_strips(lines, near, line, height, mut out) }
             append_curves(mut taken, island(places, j))
         }
         if taken.rings.is_empty() { append_curves(mut rest, part); continue }

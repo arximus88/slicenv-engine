@@ -250,7 +250,9 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
     }
     if parts > 0 { own_walls(mut out, parts - 1) }
     relink(mut narrow)
-    for i in 0..narrow.rings.len() { if !narrow.rings[i].hole { add_middle(narrow, i, GAP_LENGTH, GAP_WIDTH, h, mut out.gaps) } }
+    let slim = Strips {}
+    for i in 0..narrow.rings.len() { if !narrow.rings[i].hole { add_middle(narrow, i, GAP_LENGTH, GAP_WIDTH, h, mut slim) } }
+    append_calm(slim, line, h, mut out.gaps)
     if room.rings.is_empty() { return out }
     relink(mut room)
     if !full.rings.is_empty() {
