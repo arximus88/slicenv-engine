@@ -166,7 +166,7 @@ class Print:
                     back = 0.0
                 elif feed < 0:
                     back = round(back - feed, 5)
-                elif "X" in word and x is not None and far >= least and back == 0 and z == to[2] and (feature == "Outer wall" and last == "Inner wall" and far < 3 or lazy and feature in HIDDEN):
+                elif "X" in word and x is not None and far >= least and back == 0 and z == to[2] and (feature == "Outer wall" and last == "Inner wall" and far < 3 or lazy and (feature in HIDDEN or feature == "Inner wall")):
                     self.low.append((layer, (x, y), to[:2], line, len(self.lines)))
                 elif "X" in word and x is not None and far >= least:
                     # A long way over the part is made high and with the filament pulled back.

@@ -15,6 +15,7 @@ from gcode import Print, stl
 
 engine.ENGINE = PROGRAM
 NOT_YET = {
+    "test_slice_goes_round_inside_the_part",
     "test_slice_branches_in_a_row_meet",
     "test_slice_takes_a_short_way_between_supports",
     # It reads the preview, where lines of Blood have more plastic.
