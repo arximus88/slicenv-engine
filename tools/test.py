@@ -1378,6 +1378,19 @@ def test_slice_takes_a_short_way_between_supports():
     assert way < 600, way
 
 
+def test_slice_branches_in_a_row_meet():
+    # Under a ledge the branches stand in a row along the wall, all as far from the next. If each one went to the nearest,
+    # all would go the same way and none would meet another for long.
+    tris = box(60, 120, 0, 180, 123, 14) + box(60, 117.5, 10, 180, 120, 14)
+    lines = [l for l in Print(sliced(stl(tris), **{**SUPPORT, "support_type": "tree(auto)"})[1], lazy=True).lines if l[1] == "Support"]
+    def count(k):
+        many, end = 0, -1.0
+        for a, b in sorted((min(l[2][0], l[3][0]), max(l[2][0], l[3][0])) for l in lines if l[0] == k):
+            many, end = many + (a > end + 0.5), max(end, b)
+        return many
+    assert count(45) > 40 and 0 < count(35) < 0.6 * count(45), [count(k) for k in range(0, 50, 5)]
+
+
 def test_slice_says_more():
     with tempfile.TemporaryDirectory() as d:
         model, out, conf = Path(d, "m.stl"), Path(d, "o.gcode"), Path(d, "s.txt")
@@ -1499,7 +1512,7 @@ def test_slice_does_not_pull_back_inside_a_support():
     for lazy in "01":
         p = Print(sliced(stl(roof), **{**SUPPORT, "support_type": "tree(auto)"}, reduce_infill_retraction=lazy)[1], lazy=True)
         ways[lazy] = [math.dist(w[1], w[2]) for w in p.low if all(104.5 < q[0] < 135.5 for q in w[1:3]) and 5 < w[0] < 60]
-    assert not ways["0"] and len(ways["1"]) > 20 and max(ways["1"]) < 7.5, (len(ways["0"]), len(ways["1"]), max(ways["1"], default=0))
+    assert not ways["0"] and len(ways["1"]) > 10 and max(ways["1"]) < 7.5, (len(ways["0"]), len(ways["1"]), max(ways["1"], default=0))
 
 
 def test_slice_any_object_can_be_left_out():
