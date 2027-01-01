@@ -3,7 +3,7 @@
 // printer, though no printer has tried it yet. Protocol 1.
 namespace slicenv
 
-priv const VERSION: str = "slicenv-engine 0.5.6 protocol 1"
+priv const VERSION: str = "slicenv-engine 0.5.7 protocol 1"
 priv const USAGE: str = "usage: slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N] [--inner-width UM] [--infill PERCENT] [--top N] [--bottom N]\n       slicenv-engine slice MODEL.stl OUT.gcode --settings FILE [--progress]\n       slicenv-engine capabilities\n       slicenv-engine --version"
 
 @derive(Copy, std.Json)
