@@ -392,8 +392,8 @@ def test_slice_hanging_wall_only_where_it_hangs():
     slow = [l for l in p.lines if l[0] == 10 and l[1].endswith("wall") and l[5] < 100]
     assert slow and all(max(l[2][1], l[3][1]) < 100.2 and l[5] < 51 and l[7] == 255 for l in slow) and sum(math.dist(l[2], l[3]) for l in slow if round(l[5]) == 50) > 20
     assert not [l for l in p.lines if l[0] == 12 and l[1].endswith("wall") and l[5] < 100]
-    # A thin wall is drawn on its outline, but it does not hang.
-    thin = stl(box(100, 100, 0, 120, 100.3, 2) + box(110, 90, 1, 118, 95, 2))
+    # A thin wall is drawn on its outline, but it does not hang. On the plate it is too thin for a line, so it has a foot.
+    thin = stl(box(100, 99, 0, 120, 102, 0.4) + box(100, 100, 0.4, 120, 100.3, 2) + box(110, 90, 1, 118, 95, 2))
     p = Print(sliced(thin, **HANG)[1])
     assert all(l[5] == 200 for l in p.lines if l[0] == 5 and l[1] == "Outer wall" and l[2][1] > 99)
 
@@ -1403,6 +1403,25 @@ def test_slice_goes_round_inside_the_part():
         pulls[lazy] = text.count("; WIPE_START")
         bent = sum(a[2] == b[1] for a, b in zip(ways, ways[1:]))
     assert pulls["1"] < 0.5 * pulls["0"] and bent > 50, (pulls, bent)
+
+
+def test_slice_warns_about_what_hangs_in_the_air():
+    leg, part = box(100, 100, 0, 110, 110, 10), box(120, 100, 4, 126, 105, 10)
+    report = lambda tris, **c: json.loads(sliced(stl(tris), **c)[0].stdout)
+    r = report(leg + part)
+    at = r["floating_at"][0]
+    assert r["floating"] == len(r["floating_at"]) == 1 and abs(at["z"] - 4) < 0.21 and abs(at["mm2"] - 30) < 0.5, r
+    assert 119.9 < at["x"] < 126.1 and 99.9 < at["y"] < 105.1, r
+    # A support holds it, and so does a bridge or a wall that leans out.
+    for kind in ("normal(auto)", "tree(auto)"):
+        assert "floating" not in report(leg + part, **{**SUPPORT, "support_type": kind}), kind
+    assert "floating" not in json.loads(sliced(table())[0].stdout)
+    # A point that stands on the plate gives no line there, and all the rest would be in the air.
+    tip = [(120, 120, 0), (110, 110, 10), (130, 110, 10), (130, 130, 10), (110, 130, 10)]
+    cone = [(tip[0], tip[b], tip[a]) for a, b in ((1, 2), (2, 3), (3, 4), (4, 1))] + [(tip[1], tip[2], tip[3]), (tip[1], tip[3], tip[4])]
+    for skirt in "02":
+        r, text = sliced(stl(cone), skirt_loops=skirt)
+        assert r.returncode == 1 and "first layer is empty" in r.stderr and text is None, (skirt, r)
 
 
 def test_slice_says_more():

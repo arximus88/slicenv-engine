@@ -15,6 +15,7 @@ from gcode import Print, stl
 
 engine.ENGINE = PROGRAM
 NOT_YET = {
+    "test_slice_warns_about_what_hangs_in_the_air",
     "test_slice_goes_round_inside_the_part",
     "test_slice_branches_in_a_row_meet",
     "test_slice_takes_a_short_way_between_supports",
