@@ -178,6 +178,61 @@ test("slice honeycomb", () => {
   }
 });
 
+test("slice lightning", () => {
+  const cone = (r0: number, r1: number, z: number): Triangle[] => {
+    const ring = (r: number, h: number) => range(60).map((i): Corner => [120 + r * Math.cos((i * Math.PI) / 30), 120 + r * Math.sin((i * Math.PI) / 30), h]);
+    const [a, b] = [ring(r0, 0), ring(r1, z)];
+    return range(60).flatMap((i): Triangle[] => {
+      const j = (i + 1) % 60;
+      return [[a[i]!, a[j]!, b[j]!], [a[i]!, b[j]!, b[i]!], [[120, 120, 0], a[j]!, a[i]!], [[120, 120, z], b[i]!, b[j]!]];
+    });
+  };
+  const hole: Point[] = [[112, 112], [112, 118], [118, 118], [118, 112]];
+  // A box, one with a hole, two heights, and walls that lean inwards and outwards.
+  for (const [name, data] of Object.entries({
+    box: box(100, 100, 0, 130, 130, 12),
+    hole: [...box(100, 100, 0, 135, 130, 12), ...prism(hole, 12)],
+    steps: [...box(100, 100, 0, 120, 130, 6), ...box(120, 100, 0, 140, 130, 12)],
+    narrow: cone(18, 9, 12),
+    wide: cone(9, 18, 12),
+  })) {
+    for (const density of [10, 25]) {
+      const [r, text] = sliced(stl(data), { sparse_infill_pattern: "lightning", sparse_infill_density: `${density}%` });
+      check(r.code === 0 && text && same(JSON.parse(r.out).ignored, []), name, r);
+      const layers = new Map<number, { a: Point; b: Point; feature: string }[]>();
+      for (const l of new Print(text).lines) layers.set(l.layer, [...(layers.get(l.layer) ?? []), l]);
+      const away = (p: Point, k: number, some = (_: string) => true) => min((layers.get(k) ?? []).filter(l => some(l.feature)).map(l => {
+        const [u, v] = [l.b[0] - l.a[0], l.b[1] - l.a[1]];
+        const t = Math.max(0, Math.min(1, ((p[0] - l.a[0]) * u + (p[1] - l.a[1]) * v) / (u * u + v * v || 1)));
+        return Math.hypot(l.a[0] + u * t - p[0], l.a[1] + v * t - p[1]);
+      }));
+      const reach = (0.407 * 100) / density;
+      let sparse = 0;
+      for (const [k, lines] of layers)
+        for (const l of lines) {
+          const long = dist(l.a, l.b);
+          for (const i of range(Math.ceil(long / 0.5) + 1)) {
+            const t = Math.min(1, (i * 0.5) / (long || 1));
+            const p: Point = [l.a[0] + (l.b[0] - l.a[0]) * t, l.a[1] + (l.b[1] - l.a[1]) * t];
+            // A branch lies on the last layer, and stands out by no more than that is high. At the wall it starts half a line long, and a corner is further away.
+            if (l.feature === "Sparse infill") check(away(p, k - 1) < 0.5 || [k - 1, k].some(i => away(p, i, f => f !== "Sparse infill") < 1), [name, density, k, p, away(p, k - 1)]);
+            // No place under a bridge is far from a line.
+            if (l.feature === "Internal Bridge") check(away(p, k - 1) < reach + 0.5 + 0.7 * reach * Math.SQRT1_2, [name, density, k, p, away(p, k - 1), reach]);
+          }
+          if (l.feature === "Sparse infill") sparse += long;
+        }
+      const grid = new Print(gcode(stl(data), { sparse_infill_density: `${density}%` })).lines.filter(l => l.feature === "Sparse infill").map(l => dist(l.a, l.b));
+      check(sparse > 0 && sparse < 0.5 * sum(grid), [name, density, sparse, sum(grid)]);
+    }
+  }
+});
+
+test("slice names the angles of branches", () => {
+  const left = (c: Settings) => JSON.parse(sliced(stl(box(100, 100, 0, 120, 120, 2)), c)[0].out).ignored;
+  check(same(left({ lightning_prune_angle: "40" }), []));
+  check(same(left({ sparse_infill_pattern: "lightning", lightning_prune_angle: "40", lightning_overhang_angle: "40", lightning_straightening_angle: "45" }), ["lightning_prune_angle"]));
+});
+
 test("slice goes on after empty layers", () => {
   // The way to the second box starts far under its first layer, but above everything that is there.
   new Print(gcode(stl([...box(100, 100, 0, 120, 120, 2), ...box(125, 100, 4, 145, 120, 6)]), { time_lapse_gcode: "", z_hop_types: "Auto Lift" }));

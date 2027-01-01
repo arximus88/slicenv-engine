@@ -1,0 +1,688 @@
+// Copyright 2026 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! Sparse infill only under what lies on it: lines that grow out of the walls like branches, layer by layer, until they
+//! are close enough below each place of a roof.
+//!
+//! From the top down, each place that nothing holds is joined to the closest line or wall. Nothing can be in the way of
+//! that, or it would be closer. One layer further down all the ends are a little shorter, so that the lines above
+//! stand out no more than a wall may lean.
+
+use crate::contours::{self, Part, Point};
+use crate::gaps::far;
+use crate::infill::Path;
+use crate::threads;
+use std::sync::Arc;
+
+/// How close to the wall a line counts as held by it, in micrometres.
+const HELD: f64 = 5.0;
+
+/// What the lines need to know about a layer.
+struct Room {
+    /// Where the middles of lines may go.
+    parts: Vec<Part>,
+    /// The places that have to be held for the layer above.
+    roof: Vec<Point>,
+}
+
+/// Pieces of lines by where they are, in square fields.
+struct Fields {
+    low: Point,
+    size: i64,
+    wide: i64,
+    high: i64,
+    all: Vec<Vec<u32>>,
+}
+
+impl Fields {
+    fn new(frame: [i64; 4], size: i64) -> Fields {
+        // No more than a million of them.
+        let big = (frame[2] - frame[0]).max(frame[3] - frame[1]).max(1);
+        let size = size.max(big / 1000 + 1);
+        let (wide, high) = ((frame[2] - frame[0]) / size + 1, (frame[3] - frame[1]) / size + 1);
+        Fields { low: (frame[0], frame[1]), size, wide, high, all: vec![Vec::new(); (wide * high) as usize] }
+    }
+
+    /// The fields that a box touches.
+    fn span(&self, a: Point, b: Point, more: i64) -> (i64, i64, i64, i64) {
+        let x = |v: i64| (v - self.low.0).div_euclid(self.size).max(0).min(self.wide - 1);
+        let y = |v: i64| (v - self.low.1).div_euclid(self.size).max(0).min(self.high - 1);
+        (x(a.0.min(b.0) - more), y(a.1.min(b.1) - more), x(a.0.max(b.0) + more), y(a.1.max(b.1) + more))
+    }
+
+    fn add(&mut self, a: Point, b: Point, what: usize) {
+        let (x0, y0, x1, y1) = self.span(a, b, 0);
+        for y in y0..y1 + 1 {
+            for x in x0..x1 + 1 {
+                self.all[(y * self.wide + x) as usize].push(what as u32);
+            }
+        }
+    }
+
+    /// Calls `look` with everything in the fields that the box from `a` to `b` and `more` round it touches. Some come more than once.
+    fn each<F: FnMut(usize)>(&self, a: Point, b: Point, more: i64, mut look: F) {
+        let (x0, y0, x1, y1) = self.span(a, b, more);
+        for y in y0..y1 + 1 {
+            for x in x0..x1 + 1 {
+                for &i in &self.all[(y * self.wide + x) as usize] {
+                    look(i as usize);
+                }
+            }
+        }
+    }
+
+    /// Whether a box that far round `p` has everything in it.
+    fn whole(&self, p: Point, more: i64) -> bool {
+        p.0 - more <= self.low.0 && p.1 - more <= self.low.1 && p.0 + more >= self.low.0 + self.wide * self.size && p.1 + more >= self.low.1 + self.high * self.size
+    }
+}
+
+/// The point of the piece from `a` to `b` that is closest to `p`.
+fn closest(p: Point, a: Point, b: Point) -> Point {
+    let (x, y) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+    let t = ((p.0 - a.0) as f64 * x + (p.1 - a.1) as f64 * y) / (x * x + y * y).max(1.0);
+    if t <= 0.0 { a } else if t >= 1.0 { b } else { on(a, b, t) }
+}
+
+fn on(a: Point, b: Point, t: f64) -> Point {
+    (a.0 + ((b.0 - a.0) as f64 * t).round() as i64, a.1 + ((b.1 - a.1) as f64 * t).round() as i64)
+}
+
+fn turn(a: Point, b: Point, c: Point) -> f64 {
+    ((b.0 - a.0) as i128 * (c.1 - a.1) as i128 - (b.1 - a.1) as i128 * (c.0 - a.0) as i128) as f64
+}
+
+/// How far along the piece from `a` to `b` another one crosses or touches it.
+fn meets(a: Point, b: Point, c: Point, d: Point) -> Option<f64> {
+    let (u, v) = (turn(c, d, a), turn(c, d, b));
+    let (s, t) = (turn(a, b, c), turn(a, b, d));
+    if u == v || u > 0.0 && v > 0.0 || u < 0.0 && v < 0.0 || s > 0.0 && t > 0.0 || s < 0.0 && t < 0.0 { None } else { Some(u / (u - v)) }
+}
+
+/// The outline of the parts of a layer.
+struct Edge {
+    lines: Vec<(Point, Point)>,
+    fields: Fields,
+}
+
+impl Edge {
+    fn new(parts: &[Part], step: f64) -> Edge {
+        let mut lines = Vec::new();
+        let mut frame = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+        for ring in parts.iter().flatten() {
+            for i in 0..ring.len() {
+                let p = ring[i];
+                frame = [frame[0].min(p.0), frame[1].min(p.1), frame[2].max(p.0), frame[3].max(p.1)];
+                lines.push((p, ring[if i + 1 == ring.len() { 0 } else { i + 1 }]));
+            }
+        }
+        let mut fields = Fields::new(if lines.is_empty() { [0; 4] } else { frame }, step as i64);
+        for (i, l) in lines.iter().enumerate() {
+            fields.add(l.0, l.1, i);
+        }
+        Edge { lines, fields }
+    }
+
+    /// Whether `p` is inside.
+    fn holds(&self, p: Point) -> bool {
+        let f = &self.fields;
+        let end = (f.low.0 + f.wide * f.size, p.1);
+        if p.1 < f.low.1 || p.1 > f.low.1 + f.high * f.size || p.0 > end.0 || p.0 < f.low.0 {
+            return false;
+        }
+        let mut hit: Vec<usize> = Vec::new();
+        f.each(p, end, 0, |i| {
+            let (a, b) = self.lines[i];
+            if (a.1 > p.1) != (b.1 > p.1) && (turn(a, b, p) > 0.0) == (b.1 > a.1) {
+                hit.push(i);
+            }
+        });
+        hit.sort_unstable();
+        hit.dedup();
+        hit.len() % 2 == 1
+    }
+
+    /// The closest point of the outline that is less than `most` away.
+    fn closest(&self, p: Point, most: f64) -> Option<(f64, Point)> {
+        near(&self.fields, &self.lines, p, most, |_| true).map(|n| (n.0, n.1))
+    }
+}
+
+/// The closest point to `p` on some of the lines, how far it is, and the number of the line.
+fn near<F: Fn(usize) -> bool>(fields: &Fields, lines: &[(Point, Point)], p: Point, most: f64, good: F) -> Option<(f64, Point, usize)> {
+    let mut best: Option<(f64, Point, usize)> = None;
+    let mut more = fields.size / 2;
+    loop {
+        fields.each(p, p, more, |i| {
+            if good(i) {
+                let q = closest(p, lines[i].0, lines[i].1);
+                let d = far(p, q);
+                if d < most && best.map(|b| (d, i) < (b.0, b.2)).unwrap_or(true) {
+                    best = Some((d, q, i));
+                }
+            }
+        });
+        if best.map(|b| b.0 <= more as f64).unwrap_or(false) || more as f64 >= most || fields.whole(p, more) {
+            return best;
+        }
+        more *= 2;
+    }
+}
+
+/// The lines of a layer as corners and the pieces between them.
+#[derive(Clone, Default)]
+struct Trees {
+    at: Vec<Point>,
+    /// Whether the wall holds a corner.
+    held: Vec<bool>,
+    lines: Vec<(u32, u32)>,
+}
+
+impl Trees {
+    fn piece(&self, i: usize) -> (Point, Point) {
+        (self.at[self.lines[i].0 as usize], self.at[self.lines[i].1 as usize])
+    }
+
+    fn corner(&mut self, p: Point, held: bool) -> u32 {
+        self.at.push(p);
+        self.held.push(held);
+        self.at.len() as u32 - 1
+    }
+
+    /// The pieces at each corner.
+    fn around(&self) -> Vec<Vec<u32>> {
+        let mut out = vec![Vec::new(); self.at.len()];
+        for (i, l) in self.lines.iter().enumerate() {
+            out[l.0 as usize].push(i as u32);
+            out[l.1 as usize].push(i as u32);
+        }
+        out
+    }
+
+    /// Without corners that no line needs.
+    fn tidy(&mut self) {
+        let mut new = vec![u32::MAX; self.at.len()];
+        let old = std::mem::take(self);
+        for l in &old.lines {
+            let mut ends = [l.0, l.1];
+            for e in ends.iter_mut() {
+                let i = *e as usize;
+                if new[i] == u32::MAX {
+                    new[i] = self.corner(old.at[i], old.held[i]);
+                }
+                *e = new[i];
+            }
+            self.lines.push((ends[0], ends[1]));
+        }
+    }
+
+    /// Which tree each corner belongs to, and whether a wall holds each tree.
+    fn whole(&self) -> (Vec<u32>, Vec<bool>) {
+        let around = self.around();
+        let mut of = vec![u32::MAX; self.at.len()];
+        let mut held = Vec::new();
+        for first in 0..self.at.len() {
+            if of[first] != u32::MAX {
+                continue;
+            }
+            let tree = held.len() as u32;
+            held.push(false);
+            of[first] = tree;
+            let mut queue = vec![first];
+            while let Some(c) = queue.pop() {
+                if self.held[c] {
+                    held[tree as usize] = true;
+                }
+                for &l in &around[c] {
+                    let l = self.lines[l as usize];
+                    let to = if l.0 as usize == c { l.1 } else { l.0 } as usize;
+                    if of[to] == u32::MAX {
+                        of[to] = tree;
+                        queue.push(to);
+                    }
+                }
+            }
+        }
+        (of, held)
+    }
+
+    /// One wall is enough for each tree. The other ends get shorter like all others.
+    fn let_go(&mut self) {
+        let (of, held) = self.whole();
+        let mut has = vec![false; held.len()];
+        for (i, &tree) in of.iter().enumerate() {
+            if self.held[i] {
+                self.held[i] = !has[tree as usize];
+                has[tree as usize] = true;
+            }
+        }
+    }
+
+    /// Makes every end that no wall holds shorter by `by`.
+    fn shorten(&mut self, by: f64) {
+        let mut around = self.around();
+        let mut gone = vec![false; self.lines.len()];
+        // How much is still to go at each end, the ends with the most first, so that two branches are both taken into account where they meet.
+        let mut left = vec![0.0f64; self.at.len()];
+        let mut ends: Vec<usize> = (0..self.at.len()).filter(|&i| around[i].len() == 1 && !self.held[i]).collect();
+        for &e in &ends {
+            left[e] = by;
+        }
+        while let Some(e) = ends.pop() {
+            if around[e].len() != 1 {
+                continue;
+            }
+            let l = around[e][0] as usize;
+            let to = if self.lines[l].0 as usize == e { self.lines[l].1 } else { self.lines[l].0 } as usize;
+            let long = far(self.at[e], self.at[to]);
+            if long > left[e] {
+                if left[e] > 0.0 {
+                    self.at[e] = on(self.at[e], self.at[to], left[e] / long);
+                }
+                left[e] = 0.0;
+                continue;
+            }
+            gone[l] = true;
+            around[e].clear();
+            around[to].retain(|&i| i as usize != l);
+            // Of two branches that end here, the longer one counts.
+            let rest = (left[e] - long).max(0.0);
+            left[to] = if left[to] > 0.0 { left[to].min(rest) } else { rest };
+            if around[to].len() == 1 && !self.held[to] {
+                ends.push(to);
+            }
+        }
+        let mut i = 0;
+        self.lines.retain(|_| {
+            i += 1;
+            !gone[i - 1]
+        });
+        self.tidy();
+    }
+
+    /// Only what is inside `edge`. New ends are held by the wall there.
+    fn clip(&mut self, edge: &Edge) {
+        let lines = std::mem::take(&mut self.lines);
+        for l in lines {
+            let (a, b) = (self.at[l.0 as usize], self.at[l.1 as usize]);
+            let mut cuts: Vec<f64> = Vec::new();
+            edge.fields.each(a, b, 1, |i| {
+                if let Some(t) = meets(a, b, edge.lines[i].0, edge.lines[i].1) {
+                    cuts.push(t);
+                }
+            });
+            cuts.sort_unstable_by(|a, b| a.total_cmp(b));
+            cuts.dedup();
+            let long = far(a, b).max(1.0);
+            // An end at the wall stays where it is.
+            cuts.retain(|t| t * long > HELD && (1.0 - t) * long > HELD);
+            let (mut from, mut last) = (0.0, l.0);
+            for &t in cuts.iter().chain([1.0].iter()) {
+                let end = if t == 1.0 { l.1 } else { self.corner(on(a, b, t), true) };
+                if edge.holds(on(a, b, (from + t) / 2.0)) {
+                    self.lines.push((last, end));
+                }
+                (from, last) = (t, end);
+            }
+        }
+        for i in 0..self.at.len() {
+            self.held[i] = self.held[i] && edge.closest(self.at[i], HELD).is_some();
+        }
+        self.tidy();
+    }
+}
+
+/// Trees that get more lines, which are easy to find.
+struct Grown<'a> {
+    trees: Trees,
+    pieces: Vec<(Point, Point)>,
+    fields: Fields,
+    edge: &'a Edge,
+}
+
+impl<'a> Grown<'a> {
+    fn new(trees: Trees, edge: &'a Edge) -> Grown<'a> {
+        let mut g = Grown { trees: Trees::default(), pieces: Vec::new(), fields: Fields { low: edge.fields.low, size: edge.fields.size, wide: edge.fields.wide, high: edge.fields.high, all: vec![Vec::new(); edge.fields.all.len()] }, edge };
+        let lines = trees.lines.clone();
+        g.trees = Trees { lines: Vec::new(), ..trees };
+        for l in lines {
+            g.add(l.0, l.1);
+        }
+        g
+    }
+
+    fn add(&mut self, a: u32, b: u32) {
+        let (p, q) = (self.trees.at[a as usize], self.trees.at[b as usize]);
+        self.fields.add(p, q, self.pieces.len());
+        self.pieces.push((p, q));
+        self.trees.lines.push((a, b));
+    }
+
+    /// The corner at `p` on piece `i`, which is split there.
+    fn split(&mut self, i: usize, p: Point) -> u32 {
+        let l = self.trees.lines[i];
+        if p == self.pieces[i].0 {
+            return l.0;
+        }
+        if p == self.pieces[i].1 {
+            return l.1;
+        }
+        let c = self.trees.corner(p, false);
+        // The first half stays in all the fields where it was.
+        self.trees.lines[i].1 = c;
+        self.pieces[i].1 = p;
+        self.add(c, l.1);
+        c
+    }
+
+    /// Joins `p` to the closest line or wall, if that is further than `reach`.
+    fn hold(&mut self, p: Point, reach: f64) {
+        let wall = self.edge.closest(p, f64::MAX);
+        let most = wall.map(|w| w.0).unwrap_or(f64::MAX);
+        if most <= reach {
+            return;
+        }
+        match near(&self.fields, &self.pieces, p, most, |_| true) {
+            Some((d, q, i)) => {
+                if d > reach {
+                    let (to, from) = (self.split(i, q), self.trees.corner(p, false));
+                    self.add(to, from);
+                }
+            }
+            None => {
+                if let Some((_, q)) = wall {
+                    let (to, from) = (self.trees.corner(q, true), self.trees.corner(p, false));
+                    self.add(to, from);
+                }
+            }
+        }
+    }
+
+    /// Joins each tree that no wall holds to one, or to another tree.
+    fn root(&mut self) {
+        let (of, held) = self.trees.whole();
+        let mut best: Vec<Option<(f64, Point, usize)>> = vec![None; held.len()];
+        for (i, &tree) in of.iter().enumerate() {
+            let t = tree as usize;
+            if !held[t] {
+                if let Some((d, q)) = self.edge.closest(self.trees.at[i], best[t].map(|b| b.0).unwrap_or(f64::MAX)) {
+                    best[t] = Some((d, q, i));
+                }
+            }
+        }
+        for found in best {
+            let (_, q, i) = match found {
+                Some(f) => f,
+                None => continue,
+            };
+            // The corner closest to the wall goes straight there. What is in the way belongs to another tree, or to a line
+            // of this one that comes closer to the wall than its corners.
+            let p = self.trees.at[i];
+            let long = far(p, q).max(1.0);
+            let mut first: Option<(f64, usize)> = None;
+            let mut last: Option<(f64, usize)> = None;
+            let (now, _) = self.trees.whole();
+            let tree = now[i];
+            let mut hits: Vec<(f64, usize)> = Vec::new();
+            self.fields.each(p, q, 1, |k| {
+                if let Some(t) = meets(p, q, self.pieces[k].0, self.pieces[k].1) {
+                    if t * long > 1.5 {
+                        hits.push((t, k));
+                    }
+                }
+            });
+            hits.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            for h in hits {
+                if now[self.trees.lines[h.1].0 as usize] == tree {
+                    last = Some(h);
+                } else {
+                    first = Some(h);
+                    break;
+                }
+            }
+            let from = match last {
+                Some((t, k)) => self.split(k, on(p, q, t)),
+                None => i as u32,
+            };
+            let to = match first {
+                Some((t, k)) => self.split(k, on(p, q, t)),
+                None => self.trees.corner(q, true),
+            };
+            if from != to {
+                self.add(from, to);
+            }
+        }
+    }
+}
+
+/// The lines of every layer. `sparse` are their places for infill, the same number where they are the same as one layer
+/// below. Lines keep `line / 2` from the outline, and no place of a roof is further than `reach` from one. `lean` is how far
+/// the lines may stand out over those of the last layer, for each of them.
+pub fn grow(sparse: &[(usize, Arc<Vec<Part>>)], line: f64, reach: f64, lean: &[f64]) -> Option<Vec<Vec<Path>>> {
+    let count = sparse.len();
+    let same = |k: usize| k > 0 && sparse[k].0 == sparse[k - 1].0;
+    let rooms: Vec<Option<Room>> = threads::all(count, |k| {
+        let now = sparse[k].1.as_slice();
+        let mut parts = Vec::new();
+        if !same(k) {
+            for p in now {
+                parts.append(&mut contours::inset(p, line / 2.0)?);
+            }
+        }
+        let roof = if k + 1 < count && same(k + 1) || now.is_empty() { Vec::new() } else {
+            let above: &[Part] = if k + 1 < count { sparse[k + 1].1.as_slice() } else { &[] };
+            spots(&contours::opened(&contours::without(now, above)?, line / 2.0)?, 0.7 * reach)
+        };
+        Some(Room { parts, roof })
+    });
+    let mut rooms: Vec<Room> = rooms.into_iter().collect::<Option<Vec<Room>>>()?;
+    let mut out: Vec<Trees> = Vec::with_capacity(count);
+    let mut trees = Trees::default();
+    let mut edge: Option<Edge> = None;
+    for k in (0..count).rev() {
+        trees.shorten(lean[k]);
+        if edge.is_none() {
+            // The parts are with the lowest of the layers that are the same.
+            let mut i = k;
+            while same(i) {
+                i -= 1;
+            }
+            let e = Edge::new(&rooms[i].parts, reach);
+            if e.lines.is_empty() {
+                trees = Trees::default();
+            } else {
+                trees.clip(&e);
+            }
+            edge = Some(e);
+        }
+        if let Some(e) = &edge {
+            if !e.lines.is_empty() && (!trees.lines.is_empty() || !rooms[k].roof.is_empty()) {
+                let mut g = Grown::new(std::mem::take(&mut trees), e);
+                g.root();
+                // From the walls to the middle, so that the branches go on from those before.
+                let mut roof: Vec<(i64, Point)> = std::mem::take(&mut rooms[k].roof).into_iter().filter(|&p| e.holds(p)).filter_map(|p| e.closest(p, f64::MAX).map(|c| (c.0 as i64, p))).collect();
+                roof.sort_unstable();
+                for (_, p) in roof {
+                    g.hold(p, reach);
+                }
+                trees = g.trees;
+                trees.tidy();
+                trees.let_go();
+            }
+        }
+        if !same(k) {
+            edge = None;
+        }
+        out.push(trees.clone());
+    }
+    out.reverse();
+    Some(threads::all(count, |k| paths(&out[k], line / 2.0)))
+}
+
+/// The angle in degrees at which lines over `part` go the least way over nothing. What is below is hollow in the places
+/// `sparse`, but for the lines `trees`. Long ways count much more than short ones.
+pub fn steady(part: &Part, sparse: &[Part], trees: &[Path], line: f64) -> f64 {
+    let mut best = (f64::MAX, 45.0);
+    for turned in [3, 9, 0, 6, 1, 2, 4, 5, 7, 8, 10, 11] {
+        let angle = turned as f64 * 15.0;
+        let (s, c) = angle.to_radians().sin_cos();
+        // Along the lines, and across them.
+        let to = |p: Point| (p.0 as f64 * c + p.1 as f64 * s, p.1 as f64 * c - p.0 as f64 * s);
+        let (mut low, mut high) = (f64::MAX, f64::MIN);
+        for &p in part.iter().flatten() {
+            let v = to(p).1;
+            low = low.min(v);
+            high = high.max(v);
+        }
+        let step = line.max((high - low) / 2000.0);
+        let count = ((high - low) / step) as usize;
+        // Where each line meets the outline of the part, that of the hollow places, and the branches.
+        let mut cuts: Vec<Vec<(f64, u8)>> = vec![Vec::new(); count];
+        let mut cut = |a: Point, b: Point, what: u8| {
+            let (a, b) = (to(a), to(b));
+            let (a, b) = if a.1 <= b.1 { (a, b) } else { (b, a) };
+            let mut k = ((a.1 - low) / step - 0.5).ceil().max(0.0) as usize;
+            while k < count {
+                let v = low + (k as f64 + 0.5) * step;
+                if v >= b.1 {
+                    break;
+                }
+                if v >= a.1 {
+                    cuts[k].push((a.0 + (b.0 - a.0) * (v - a.1) / (b.1 - a.1), what));
+                }
+                k += 1;
+            }
+        };
+        for (what, parts) in [(0, std::slice::from_ref(part)), (1, sparse)] {
+            for ring in parts.iter().flatten() {
+                for i in 0..ring.len() {
+                    cut(ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }], what);
+                }
+            }
+        }
+        for path in trees {
+            for i in 1..path.len() {
+                cut(path[i - 1], path[i], 2);
+            }
+        }
+        let mut cost = 0.0;
+        for c in cuts.iter_mut() {
+            c.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let (mut inside, mut hollow, mut from) = (false, false, 0.0);
+            for &(u, what) in c.iter() {
+                if inside && hollow {
+                    let long = (u - from) / 1000.0;
+                    cost += long * long * long;
+                }
+                from = u;
+                if what == 0 {
+                    inside = !inside;
+                } else if what == 1 {
+                    hollow = !hollow;
+                }
+            }
+        }
+        cost *= step;
+        if cost < 0.95 * best.0 {
+            best = (cost, angle);
+        }
+    }
+    best.1
+}
+
+/// Points all over some parts, `step` apart, and along their outlines.
+fn spots(parts: &[Part], step: f64) -> Vec<Point> {
+    let mut out = Vec::new();
+    let step = step.max(50.0) as i64;
+    for part in parts {
+        let f = contours::frame(part);
+        for j in f[1].div_euclid(step)..f[3].div_euclid(step) + 1 {
+            // Where a row meets the outline.
+            let y = j * step;
+            let mut cuts: Vec<i64> = Vec::new();
+            for ring in part {
+                for i in 0..ring.len() {
+                    let (a, b) = (ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }]);
+                    if (a.1 > y) != (b.1 > y) {
+                        cuts.push(a.0 + ((b.0 - a.0) as f64 * (y - a.1) as f64 / (b.1 - a.1) as f64).round() as i64);
+                    }
+                }
+            }
+            cuts.sort_unstable();
+            for c in cuts.chunks(2) {
+                if c.len() == 2 {
+                    for i in c[0].div_euclid(step) + 1..c[1].div_euclid(step) + 1 {
+                        out.push((i * step, y));
+                    }
+                }
+            }
+        }
+        for ring in part {
+            let mut left = 0.0;
+            for i in 0..ring.len() {
+                let (a, b) = (ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }]);
+                let long = far(a, b);
+                while left < long {
+                    out.push(on(a, b, left / long));
+                    left += step as f64;
+                }
+                left -= long;
+            }
+        }
+    }
+    out
+}
+
+/// All lines of some trees, each once. From every end a path goes on as straight as it can. Those under `least` are left out.
+fn paths(trees: &Trees, least: f64) -> Vec<Path> {
+    let around = trees.around();
+    let mut used = vec![false; trees.lines.len()];
+    let mut out = Vec::new();
+    let mut order: Vec<usize> = (0..trees.at.len()).filter(|&i| around[i].len() % 2 == 1).collect();
+    order.sort_by_key(|&i| (around[i].len() > 1, !trees.held[i]));
+    order.extend(0..trees.at.len());
+    for first in order {
+        loop {
+            let mut at = first;
+            let mut path: Path = vec![trees.at[at]];
+            let mut long = 0.0;
+            loop {
+                let p = trees.at[at];
+                let mut best: Option<(f64, usize, usize)> = None;
+                for &l in &around[at] {
+                    if used[l as usize] {
+                        continue;
+                    }
+                    let (a, b) = trees.lines[l as usize];
+                    let to = if a as usize == at { b } else { a } as usize;
+                    let q = trees.at[to];
+                    let on = if path.len() > 1 {
+                        let o = path[path.len() - 2];
+                        ((p.0 - o.0) as f64 * (q.0 - p.0) as f64 + (p.1 - o.1) as f64 * (q.1 - p.1) as f64) / far(p, o).max(1.0) / far(p, q).max(1.0)
+                    } else {
+                        0.0
+                    };
+                    if best.map(|b| on > b.0).unwrap_or(true) {
+                        best = Some((on, l as usize, to));
+                    }
+                }
+                let (_, l, to) = match best {
+                    Some(b) => b,
+                    None => break,
+                };
+                used[l] = true;
+                long += far(p, trees.at[to]);
+                path.push(trees.at[to]);
+                at = to;
+            }
+            if path.len() < 2 {
+                break;
+            }
+            path.dedup();
+            if path.len() > 1 && long >= least {
+                out.push(path);
+            }
+        }
+    }
+    out
+}
