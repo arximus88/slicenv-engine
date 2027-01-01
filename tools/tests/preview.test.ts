@@ -2,7 +2,7 @@
 // Settings table, grid/gyroid/internal-bridge/seam/flow/gap slicing, and preview contours and infill.
 import { join } from "path";
 import { Print, area, check, dist, max, min, mod, pairs, range, round, same, stl, sum, type Corner, type Layer, type Point, type Triangle } from "../gcode";
-import { ROOT, SUPPORT, areas, ask, box, gcode, prism, run, sliced, test, type Settings } from "./scene";
+import { ROOT, SUPPORT, areas, ask, box, gcode, prism, run, sliced, test, turned, type Settings } from "./scene";
 
 /// After a change of what the engine reads, tools/settings.py writes docs/SETTINGS.md again.
 test("table of settings", () => {
@@ -132,6 +132,18 @@ test("slice crosshatch", () => {
     const p = new Print(gcode(stl(box(100, 100, 0, 130, 130, high + 1)), { sparse_infill_pattern: "crosshatch", sparse_infill_density: "25%" }));
     const over = p.lines.filter(l => l.feature === "Internal Bridge" && dist(l.a, l.b) > 3);
     check(over.length > 20 && over.every(l => mod(round((Math.atan2(l.b[1] - l.a[1], l.b[0] - l.a[0]) * 180) / Math.PI), 180) === angle), [high, angle, over.length, over[0]]);
+  }
+});
+
+test("grid goes from side to side of a strip", () => {
+  // Whatever its length, its lines are one path, and not a bracket round every two of them.
+  for (const long of [36, 38, 40, 42, 44]) {
+    // The block only moves the lines, so that none goes along the strip.
+    const strip = stl([...box(100, 100, 0, 104, 104, 2), ...turned(box(-20, 0, 0, long - 20, 4, 2), 45)]);
+    const p = new Print(gcode(strip, { sparse_infill_pattern: "grid", sparse_infill_density: "15%", top_shell_layers: "0", bottom_shell_layers: "0" }));
+    const sparse = p.lines.filter(l => l.layer === 5 && l.feature === "Sparse infill" && l.a[0] > 106);
+    const starts = sparse.filter((l, i) => !i || dist(sparse[i - 1]!.b, l.a) > 0.01).length;
+    check(sparse.length > 8 && starts === 1, [long, sparse.length, starts]);
   }
 });
 
@@ -535,6 +547,24 @@ test("gaps are filled", () => {
   check(max(got[1]!.lines["Gap infill"]!.flatMap(p => p.map(([x]) => x))) < 27.5);
   // No gaps, no lines. Nor without infill, where only walls were asked for.
   check(![...fill(stl(box(0, 0, 0, 20, 20, 1))), ...run(stl(box(0, 0, 0, 30, 1.1, 1)), "--walls", "2")[1]!].some(g => "Gap infill" in g.lines));
+});
+
+test("wide gaps get two lines", () => {
+  const round = (r: number, way: number) => range(90).map((i): Point => [128 + r * Math.cos((way * i * Math.PI) / 45), 128 + r * Math.sin((way * i * Math.PI) / 45)]);
+  for (const [wide, count] of [[2.2, 1], [2.3, 1], [2.4, 2], [2.5, 2]] as Point[]) {
+    // A straight wall, and a round one.
+    for (const [data, long] of [[box(100, 100, 0, 130, 100 + wide, 2), 30], [[...prism(round(12, 1), 2), ...prism(round(12 - wide, -1), 2)], 2 * Math.PI * (12 - wide / 2)]] as const) {
+      const text = gcode(stl(data), { enable_arc_fitting: "0" });
+      const layer = new Print(text).lines.filter(l => l.layer === 5);
+      const gap = sum(layer.filter(l => l.feature === "Gap infill").map(l => dist(l.a, l.b)));
+      check(Math.abs(gap / long / count - 1) < 0.12, [wide, long, gap]);
+      // No line is wider than the tip of the nozzle can press down, and the place is as full as before.
+      const full = (sum(layer.map(l => l.feed)) * Math.PI * 0.875 ** 2) / (long * wide * 0.2);
+      check(0.89 < full && full < 1.01, [wide, long, full]);
+      const widths = text.split("; FEATURE: ").filter(t => t.startsWith("Gap infill")).flatMap(t => [...t.matchAll(/; LINE_WIDTH: (\S+)/g)].map(m => Number(m[1])));
+      check(widths.length > 0 && max(widths) < 0.68, [wide, widths]);
+    }
+  }
 });
 
 test("slice fills gaps", () => {

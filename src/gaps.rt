@@ -386,7 +386,7 @@ fn trace(net: &Net, inside: &[bool], ways: &mut Vec<[usize; 3]>, least: f64, nar
                     ways[from][i] = NONE;
                 }
                 let (points, widths) = even(&points, &widths);
-                let mut strip = smooth(&points, &widths);
+                let mut strip = smooth(&points, &widths, 40.0);
                 for w in strip.1.iter_mut() {
                     *w = w.max(narrow);
                 }
@@ -429,8 +429,8 @@ fn even(points: &[Point], widths: &[f64]) -> (Path, Vec<f64>) {
     (out, wide)
 }
 
-/// Joins pieces that go on almost straight and are almost as wide.
-fn smooth(points: &[Point], widths: &[f64]) -> Strip {
+/// Joins pieces that go on almost straight and are as wide but for `step`.
+fn smooth(points: &[Point], widths: &[f64], step: f64) -> Strip {
     let mut out: Path = vec![points[0]];
     let mut wide: Vec<f64> = Vec::new();
     let mut from = 0;
@@ -439,7 +439,7 @@ fn smooth(points: &[Point], widths: &[f64]) -> Strip {
         let (mut least, mut most) = (widths[from], widths[from]);
         while to + 1 < points.len() && to - from < 200 {
             let (l, m) = (least.min(widths[to]), most.max(widths[to]));
-            if m - l > 40.0 || (from + 1..to + 1).any(|i| !contours::beside(points[i], points[from], points[to + 1], 12.0)) {
+            if m - l > step || (from + 1..to + 1).any(|i| !contours::beside(points[i], points[from], points[to + 1], 12.0)) {
                 break;
             }
             (least, most) = (l, m);
@@ -458,4 +458,193 @@ fn smooth(points: &[Point], widths: &[f64]) -> Strip {
         from = to;
     }
     (out, wide)
+}
+
+/// How far apart the points are while a line is made even, in micrometres.
+const STEP: f64 = 100.0;
+
+/// Up to how many lines wide a place gets one line. Wider ones get two side by side, or the nozzle would have to
+/// press the filament further out than its tip reaches.
+const SINGLE: f64 = 1.5;
+
+/// The lines `strips` without what shakes the nozzle: hooks at the ends, jumps of the width, and points a little to the
+/// left and to the right of the middle. Where the place is over `SINGLE` times `line` wide there are two lines.
+pub fn calm(strips: &[Strip], line: f64) -> Vec<Strip> {
+    let mut out = Vec::new();
+    for s in strips {
+        let mut s = s.clone();
+        let ring = s.0[0] == s.0[s.0.len() - 1];
+        if !ring {
+            for _ in 0..2 {
+                unhook(&mut s);
+                s.0.reverse();
+                s.1.reverse();
+            }
+        }
+        match dense(&s, ring) {
+            Some((points, widths)) => two(&points, &widths, line, ring, &mut out),
+            None => out.push(s),
+        }
+    }
+    out
+}
+
+/// Takes away a short last piece that goes off to the side.
+fn unhook(s: &mut Strip) {
+    for _ in 0..3 {
+        let n = s.1.len();
+        if n < 3 {
+            return;
+        }
+        let (a, b, c) = (s.0[n - 2], s.0[n - 1], s.0[n]);
+        let (ux, uy, vx, vy) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64, (c.0 - b.0) as f64, (c.1 - b.1) as f64);
+        let (long, short) = (ux.hypot(uy), vx.hypot(vy));
+        if short > s.1[n - 1] / 2.0 || ux * vx + uy * vy > 0.87 * long * short {
+            return;
+        }
+        s.0.pop();
+        s.1.pop();
+    }
+}
+
+/// Points about `STEP` apart along a line, each in the middle of those around it, and how wide the place is there.
+/// None if the line is too short for that.
+fn dense(s: &Strip, ring: bool) -> Option<(Vec<(f64, f64)>, Vec<f64>)> {
+    let total: f64 = (0..s.1.len()).map(|i| far(s.0[i], s.0[i + 1])).sum();
+    let n = (total / STEP).round() as usize;
+    if n < 6 {
+        return None;
+    }
+    let (mut points, mut widths) = (Vec::with_capacity(n + 1), Vec::with_capacity(n + 1));
+    let (mut i, mut before) = (0, 0.0);
+    for k in 0..n + 1 {
+        let at = total * k as f64 / n as f64;
+        let mut long = far(s.0[i], s.0[i + 1]);
+        while i + 1 < s.1.len() && before + long < at {
+            before += long;
+            i += 1;
+            long = far(s.0[i], s.0[i + 1]);
+        }
+        let t = if long > 0.0 { ((at - before) / long).min(1.0) } else { 0.0 };
+        let (a, b) = (s.0[i], s.0[i + 1]);
+        points.push((a.0 as f64 + (b.0 - a.0) as f64 * t, a.1 as f64 + (b.1 - a.1) as f64 * t));
+        widths.push(s.1[i]);
+    }
+    let around = |k: usize, reach: usize| -> Vec<usize> {
+        if ring {
+            (0..2 * reach + 1).map(|j| (k + n + j - reach) % n).collect()
+        } else {
+            // The same number on both sides, so the ends stay where they are.
+            let reach = reach.min(k).min(n - k);
+            (k - reach..k + reach + 1).collect()
+        }
+    };
+    let even: Vec<(f64, f64)> = (0..n + 1).map(|k| {
+        let (some, p) = (around(k, 3), points[k]);
+        let count = some.len() as f64;
+        let (x, y) = (some.iter().map(|&j| points[j].0).sum::<f64>() / count - p.0, some.iter().map(|&j| points[j].1).sum::<f64>() / count - p.1);
+        // A real corner stays one.
+        let part = (60.0 / x.hypot(y).max(1e-9)).min(1.0);
+        (p.0 + x * part, p.1 + y * part)
+    }).collect();
+    let wide: Vec<f64> = (0..n + 1).map(|k| {
+        // At the ends the place has a width as well.
+        let some = if ring { around(k, 4) } else { (k.saturating_sub(4)..(k + 4).min(n) + 1).collect() };
+        some.iter().map(|&j| widths[j]).sum::<f64>() / some.len() as f64
+    }).collect();
+    Some((even, wide))
+}
+
+/// Adds the line through `points`, or two where the place is wide for a while. One of them goes on from the single
+/// line. At an end of the place it turns round and is the other one as well.
+fn two(points: &[(f64, f64)], widths: &[f64], line: f64, ring: bool, out: &mut Vec<Strip>) {
+    let n = points.len() - 1;
+    let most = SINGLE * line;
+    let mut wide: Vec<bool> = widths.iter().map(|&w| w > most).collect();
+    // Neither one nor two lines for only a moment.
+    for (what, least) in [(false, 12), (true, 15)] {
+        let mut from = 0;
+        while from <= n {
+            let mut to = from;
+            while to <= n && wide[to] == wide[from] {
+                to += 1;
+            }
+            let inner = from > 0 && to <= n;
+            if wide[from] == what && to - from < least && (what || inner && widths[from..to].iter().all(|&w| w > 1.2 * line)) {
+                for w in &mut wide[from..to] {
+                    *w = !what;
+                }
+            }
+            from = to;
+        }
+    }
+    let round = |p: (f64, f64)| (p.0.round() as i64, p.1.round() as i64);
+    let normal = |i: usize| {
+        let a = if i > 0 { i - 1 } else if ring { n - 1 } else { 0 };
+        let b = if i < n { i + 1 } else if ring { 1 } else { n };
+        let (x, y) = (points[b].0 - points[a].0, points[b].1 - points[a].1);
+        let long = x.hypot(y).max(1e-9);
+        (-y / long, x / long)
+    };
+    let beside = |i: usize, part: f64| {
+        let (x, y) = normal(i);
+        (points[i].0 + x * widths[i] * part, points[i].1 + y * widths[i] * part)
+    };
+    let mut add = |line: Vec<((f64, f64), f64)>| {
+        if line.len() < 2 {
+            return;
+        }
+        let path: Path = line.iter().map(|p| round(p.0)).collect();
+        let wide: Vec<f64> = (1..line.len()).map(|i| (line[i - 1].1 + line[i].1) / 2.0).collect();
+        let s = smooth(&path, &wide, 30.0);
+        if s.0.len() > 1 {
+            out.push(s);
+        }
+    };
+    if ring && wide.iter().all(|&w| w) {
+        for part in [0.25, -0.25] {
+            let mut all: Vec<((f64, f64), f64)> = (0..n).map(|i| (beside(i, part), widths[i] / 2.0)).collect();
+            all.push(all[0]);
+            add(all);
+        }
+        return;
+    }
+    let mut main: Vec<((f64, f64), f64)> = Vec::new();
+    let mut from = 0;
+    while from <= n {
+        let mut to = from;
+        while to <= n && wide[to] == wide[from] {
+            to += 1;
+        }
+        if !wide[from] {
+            main.extend((from..to).map(|i| (points[i], widths[i].min(most))));
+            from = to;
+            continue;
+        }
+        // Where the line turns round it stays as far from the end as from the sides.
+        let first = if from == 0 && !ring { (widths[0] / 4.0 / STEP).round() as usize } else { from };
+        let last = if to > n && !ring { n - (widths[n] / 4.0 / STEP).round() as usize } else { to - 1 };
+        let other: Vec<((f64, f64), f64)> = (first + if from > 0 || ring { 3 } else { 0 }..last + 1 - if to <= n || ring { 3 } else { 0 }).map(|i| (beside(i, -0.25), widths[i] / 2.0)).collect();
+        let one = (first..last + 1).map(|i| {
+            // From the middle to the side, and back.
+            let near = if from > 0 || ring { i - first + 1 } else { 4 }.min(if to <= n || ring { last + 1 - i } else { 4 }).min(4) as f64 / 4.0;
+            (beside(i, 0.25 * near), widths[i].min(most) * (1.0 - near) + widths[i] / 2.0 * near)
+        });
+        if from == 0 && !ring {
+            main.extend(other.iter().rev().copied());
+            main.extend(one);
+        } else {
+            main.extend(one);
+            if to > n && !ring {
+                main.extend(other.iter().rev().copied());
+            } else {
+                add(other.clone());
+            }
+        }
+        if from == 0 && to > n && !ring {
+            main.push(main[0]);
+        }
+        from = to;
+    }
+    add(main);
 }
