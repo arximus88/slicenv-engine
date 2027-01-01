@@ -93,6 +93,38 @@ test("slice gyroid", () => {
   }
 });
 
+test("slice three directions", () => {
+  const ell = stl([...box(100, 100, 0, 130, 115, 9), ...box(100, 100, 0, 115, 130, 9)]);
+  for (const [pattern, density] of [["triangles", 15], ["tri-hexagon", 15], ["cubic", 15], ["cubic", 40]] as [string, number][]) {
+    const [r, text] = sliced(ell, { sparse_infill_pattern: pattern, sparse_infill_density: `${density}%` });
+    check(r.code === 0 && text && same(JSON.parse(r.out).ignored, []), r);
+    const p = new Print(text);
+    const lines = p.lines.filter(l => l.feature === "Sparse infill");
+    const apart = (3 * 0.407 * 100) / density;
+    const long = [0, 0, 0];
+    for (const l of lines) {
+      const a = mod((Math.atan2(l.b[1] - l.a[1], l.b[0] - l.a[0]) * 180) / Math.PI, 180);
+      const way = [45, 165, 285].findIndex(n => Math.abs(mod(a - n, 180) - 90) < 0.1);
+      if (way < 0 || dist(l.a, l.b) < 3) continue;
+      // Where the line is, across its direction, and where the height puts it.
+      const n = ((45 + 120 * way) * Math.PI) / 180;
+      const z = 0.2 * (l.layer + 1);
+      const shift = pattern === "cubic" ? z / Math.sqrt(2) : pattern === "triangles" ? 0 : apart / 2;
+      const off = mod((l.a[0] - 100) * Math.cos(n) + (l.a[1] - 100) * Math.sin(n) - shift + apart / 2, apart) - apart / 2;
+      check(Math.abs(off) < 0.07, [pattern, l.layer, way, off]);
+      long[way] += dist(l.a, l.b);
+    }
+    const layers = new Set(lines.map(l => l.layer)).size;
+    const want = (((28.4 * 13.4 + 13.4 * 15) * density) / 100 / 0.407) * layers;
+    check(long.every(w => Math.abs(w / (want / 3) - 1) < 0.15), [pattern, density, want / 3, long]);
+    const total = sum(lines.map(l => dist(l.a, l.b)));
+    check(total / want < 1.35, [pattern, density, total / want]);
+    // A bridge goes across one of the directions.
+    const over = p.lines.filter(l => l.feature === "Internal Bridge" && dist(l.a, l.b) > 3);
+    check(over.length > 10 && over.every(l => Math.abs(mod((Math.atan2(l.b[1] - l.a[1], l.b[0] - l.a[0]) * 180) / Math.PI, 180) - 45) < 0.1), [pattern, over.length]);
+  }
+});
+
 test("slice crosshatch", () => {
   for (const [density, high] of [[10, 20], [25, 9], [60, 4]] as Point[]) {
     const ell = [...box(100, 100, 0, 130, 115, high), ...box(100, 100, 0, 115, 130, high)];

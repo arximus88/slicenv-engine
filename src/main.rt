@@ -141,12 +141,29 @@ enum Pattern {
     Gyroid,
     /// In one direction for some layers, then bending into the other one.
     Hatched,
+    /// In three directions on each layer, which makes triangles.
+    Triangles,
+    /// The same, with hexagons between them.
+    Hexagons,
+    /// The same, moved with the height so that there are cubes on their tips.
+    Cubic,
 }
 
 impl Settings {
     /// Whether there is any sparse infill with this pattern.
     fn has(&self, pattern: Pattern) -> bool {
         self.sparse == pattern && self.infill.map(|d| d > 0 && d < 100).unwrap_or(false)
+    }
+
+    /// How many sets of sparse lines cross each other on a layer.
+    fn sets(&self) -> usize {
+        if self.has(Pattern::Grid) {
+            2
+        } else if self.has(Pattern::Triangles) || self.has(Pattern::Hexagons) || self.has(Pattern::Cubic) {
+            3
+        } else {
+            1
+        }
     }
 
     fn single(&self, feature: &str) -> bool {
@@ -460,8 +477,8 @@ struct Drawing {
     gaps: Vec<Strip>,
     /// Places with room for one line only, as seen from outside, with the width of each piece.
     thin: Vec<Strip>,
-    /// Whether the sparse infill is a grid, the only lines that may cross.
-    grid: bool,
+    /// How many sets of sparse lines cross each other, the only ones that may.
+    sets: usize,
 }
 
 /// Leaves out the gaps that cross a line of `d`, which has none itself. Halves that pass need no closer look.
@@ -595,7 +612,7 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
     }
     if details.len() > 1 {
         // Details of two parts that touch may overlap by a micrometre or two, because each part is rounded on its own.
-        let mut lines = Drawing { outer: details.iter().flatten().cloned().collect(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), grid: false };
+        let mut lines = Drawing { outer: details.iter().flatten().cloned().collect(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: 1 };
         if !uncrossed(&lines) {
             outer.retain(|l| !lines.outer.contains(l));
             lines.outer = contours::joined(&details)?.into_iter().flatten().collect();
@@ -603,7 +620,7 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
         }
     }
     gaps.extend(narrow.iter().flat_map(|p| gaps::calm(&gaps::middle(p, GAP_LENGTH, GAP_WIDTH), spacing(w.inner, height))));
-    Some((Drawing { outer, inner, fill: Vec::new(), gaps, thin: single, grid: false }, full_places))
+    Some((Drawing { outer, inner, fill: Vec::new(), gaps, thin: single, sets: 1 }, full_places))
 }
 
 /// Splits `parts` into places for walls `line` wide on both sides, and lines through the middle of the places that are
@@ -857,6 +874,7 @@ fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sp
             // Across the lines below. Those of a layer go across those of the last one anyway.
             let angle = match (b.angle, set.has(Pattern::Gyroid)) {
                 (None, _) if set.has(Pattern::Hatched) && density > 0 => Some(infill::across(heights(k as u64 - 1, set).1 as f64, step)),
+                (None, _) if set.sets() == 3 => Some(infill::OVER),
                 (None, true) => Some(if infill::flat(heights(k as u64 - 1, set).1 as f64, step) { 90.0 } else { 0.0 }),
                 (None, false) if density > 0 => Some(if turned { 45.0 } else { 135.0 }),
                 (angle, _) => angle,
@@ -899,6 +917,9 @@ fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sp
             infill::gyroid(&places.sparse, heights(k as u64, set).1 as f64, step, line, line, joined)?
         } else if set.has(Pattern::Hatched) {
             infill::hatched(&places.sparse, heights(k as u64, set).1 as f64, step, line, line, joined)?
+        } else if set.sets() == 3 {
+            let shift = if set.has(Pattern::Cubic) { heights(k as u64, set).1 as f64 * infill::LEAN } else if set.has(Pattern::Hexagons) { 1.5 * step } else { 0.0 };
+            infill::triple(&places.sparse, 3.0 * step, shift, line / 2.0, line, joined)?
         } else {
             infill::hatch(&places.sparse, step, line / 2.0, line, turned, joined)?
         }));
@@ -908,18 +929,18 @@ fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sp
 }
 
 /// A proved check that no lines of a layer cross. Those of a grid do, so there the lines of each direction are
-/// checked with everything but those of the other one.
+/// checked with everything but those of the other ones.
 fn uncrossed(d: &Drawing) -> bool {
-    if d.grid {
-        slicing::uncrossed(&edges(d, Some(false))) && slicing::uncrossed(&edges(d, Some(true)))
+    if d.sets > 1 {
+        (0..d.sets).all(|i| slicing::uncrossed(&edges(d, Some(i))))
     } else {
         slicing::uncrossed(&edges(d, None))
     }
 }
 
-/// The moves of a layer, sorted by their smallest x for the proved check that none cross. `without` are the lines
-/// of a grid that are left out: those that go up, or down.
-fn edges(d: &Drawing, without: Option<bool>) -> Vec<Seg> {
+/// The moves of a layer, sorted by their smallest x for the proved check that none cross. Of the sets of sparse lines
+/// that cross each other only `one` is there.
+fn edges(d: &Drawing, one: Option<usize>) -> Vec<Seg> {
     // Rounding may put a point a micrometre before the first corner of the model, but the check needs numbers from 0.
     let up = |v: i64| (v + EDGE) as u64;
     let mut out: Vec<Seg> = Vec::new();
@@ -933,7 +954,7 @@ fn edges(d: &Drawing, without: Option<bool>) -> Vec<Seg> {
         for p in paths {
             for i in 1..p.len() {
                 let (a, b) = (p[i - 1], p[i]);
-                if without.is_none() || *feature != "Sparse infill" || infill::rises(a, b) != without {
+                if one.is_none() || *feature != "Sparse infill" || infill::set_of(a, b, d.sets).map(|s| Some(s) == one).unwrap_or(true) {
                     out.push((up(a.0), up(a.1), up(b.0), up(b.1)));
                 }
             }
@@ -1296,7 +1317,7 @@ impl<'a> Painter<'a> {
         }
         let gaps = std::mem::take(&mut lines.gaps);
         lines.gaps = free_gaps(&mut lines, gaps);
-        lines.grid = set.has(Pattern::Grid);
+        lines.sets = set.sets();
         Ok(Walls { lines, counts: round_counts, pulled, filled })
     }
 
@@ -1325,7 +1346,7 @@ impl<'a> Painter<'a> {
     /// are those of the layers from `low` on.
     fn same_fill(&self, k: usize, places: &[(usize, Arc<Places>)], low: usize) -> bool {
         let same = |a: usize, b: usize| places[a - low].0 == places[b - low].0;
-        let changes = |a: usize| (self.set.has(Pattern::Gyroid) || self.set.has(Pattern::Hatched)) && !places[a - low].1.sparse.is_empty();
+        let changes = |a: usize| (self.set.has(Pattern::Gyroid) || self.set.has(Pattern::Hatched) || self.set.has(Pattern::Cubic)) && !places[a - low].1.sparse.is_empty();
         k > 2 && same(k, k - 2) && !changes(k) && (self.set.inner_bridge.is_none() || same(k - 1, k - 3) && !changes(k - 1))
     }
 
@@ -1341,7 +1362,7 @@ impl<'a> Painter<'a> {
     /// The lines of layer `k`, after a proved check that they do not cross.
     fn together(&self, k: usize, walls: &Walls, places: &Places, below: Option<&Places>, fill: &Fill) -> Result<Drawing, String> {
         let w = &walls.lines;
-        let mut now = Drawing { outer: w.outer.clone(), inner: w.inner.clone(), fill: fill.lines.clone(), gaps: w.gaps.iter().chain(places.strips.iter()).chain(fill.strips.iter()).cloned().collect(), thin: w.thin.clone(), grid: w.grid };
+        let mut now = Drawing { outer: w.outer.clone(), inner: w.inner.clone(), fill: fill.lines.clone(), gaps: w.gaps.iter().chain(places.strips.iter()).chain(fill.strips.iter()).cloned().collect(), thin: w.thin.clone(), sets: w.sets };
         // Lines on their own are the way out if rounding makes the ends that join them cross something.
         // Before that, the gaps that are in the way stay empty, and then all of them. In the end lines are left out.
         for tries in 0..5 {
@@ -1350,7 +1371,7 @@ impl<'a> Painter<'a> {
             }
             if tries == 1 {
                 let fill = now.fill.clone();
-                let mut both = Drawing { outer: Vec::new(), inner: Vec::new(), fill, gaps: Vec::new(), thin: Vec::new(), grid: now.grid };
+                let mut both = Drawing { outer: Vec::new(), inner: Vec::new(), fill, gaps: Vec::new(), thin: Vec::new(), sets: now.sets };
                 now.gaps = free_gaps(&mut both, std::mem::take(&mut now.gaps));
             } else if tries > 1 {
                 now.gaps.clear();

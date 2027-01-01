@@ -30,7 +30,7 @@ The kernel in [`slicing`](slicing) works on whole micrometres and is proved, for
 - each triangle that crosses a layer gives exactly one segment, inside the triangle's bounding box;
 - a contour is drawn only after a proved check that it is closed;
 - the lines of each kind, and those inside a part together, are printed in an order that has passed a proved check: each line is in it, and only once;
-- a layer is written only after a proved check that no two lines of its walls and infill cross (they may touch); the two directions of a grid, which have to cross, are each checked with everything else;
+- a layer is written only after a proved check that no two lines of its walls and infill cross (they may touch); the two or three directions of a grid, triangles or cubes, which have to cross, are each checked with everything else;
 - each E value is the exact volume of the path so far, rounded down.
 
 The command line around it is proved memory safe and nothing more. Reading the STL, joining segments into contours, simplifying them, merging parts that overlap, moving the walls inwards and choosing the infill are only tested.
@@ -47,7 +47,7 @@ The first solid lines above sparse infill are bridges from one of its lines to t
 
 A bridge reaches 3 lines over what it lies on. Its lines go in the direction in which the most of them lie on something at both ends, and of such directions in the one with the shortest lines.
 
-With `grid` for `sparse_infill_pattern`, `slice` draws half of the sparse lines each way on every layer. Their ends are joined along the walls, no piece of them twice. With `gyroid` it follows that surface: curves that change from layer to layer, and most of a layer is one path. Every other pattern gives the lines above. With `crosshatch` the lines go one way, higher up they bend into a zigzag, and that turns into lines of the other direction; they never cross in a layer.
+With `grid` for `sparse_infill_pattern`, `slice` draws half of the sparse lines each way on every layer. Their ends are joined along the walls, no piece of them twice. With `gyroid` it follows that surface: curves that change from layer to layer, and most of a layer is one path. Every other pattern gives the lines above. With `crosshatch` the lines go one way, higher up they bend into a zigzag, and that turns into lines of the other direction; they never cross in a layer. `triangles`, `tri-hexagon` and `cubic` have a third of the lines in each of three directions: three of them meet in a point, or leave hexagons between the triangles, or move with the height, so that they are the faces of cubes standing on a corner.
 
 With `monotonicline` for `top_surface_pattern` or `bottom_surface_pattern`, `slice` draws single lines there, one after another in the same direction. With `only_one_wall_top`, a part of a layer with nothing at all above it has one wall; a step with more on top of it keeps them all.
 
