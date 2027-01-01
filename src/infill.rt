@@ -307,58 +307,66 @@ fn crossed(part: &Part, step: f64, shortest: f64, joined: bool, out: &mut Vec<Pa
     let mut hits = cut(part, step, diagonal(false))?;
     hits.extend(cut(part, step, diagonal(true))?);
     let n = hits.len();
-    // Every other piece of the outline between two ends joins them, on each loop those that are shorter together.
     let mut link: Vec<usize> = vec![NONE; n];
-    let mut long: Vec<f64> = vec![0.0; n];
     let mut ahead = vec![false; n];
     if joined {
         let (next, _) = neighbours(&hits);
-        let way = |i: usize| -> Path {
+        // The ends on each loop, one after the other.
+        let mut rings: Vec<Vec<usize>> = Vec::new();
+        let mut seen = vec![false; n];
+        for first in 0..n {
+            let mut ring: Vec<usize> = Vec::new();
+            let mut at = first;
+            while !seen[at] {
+                seen[at] = true;
+                ring.push(at);
+                at = next[at];
+            }
+            if !ring.is_empty() {
+                rings.push(ring);
+            }
+        }
+        let far: Vec<f64> = (0..n).map(|i| {
             let mut p = vec![hits[i].at];
             p.append(&mut along(part, &hits[i], &hits[next[i]]));
             p.push(hits[next[i]].at);
-            p
-        };
-        for first in 0..n {
-            if link[first] != NONE {
+            length(&p)
+        }).collect();
+        // Every other piece of a loop, those that are shorter together, and after them the others. Each group from
+        // short to long, where what differs by little goes on along the loop.
+        let mut order: Vec<(bool, i64, usize, usize)> = Vec::with_capacity(n);
+        for ring in &rings {
+            let sum = |odd: usize| ring.iter().skip(odd).step_by(2).map(|&i| far[i]).sum::<f64>();
+            let odd = if sum(1) < sum(0) { 1 } else { 0 };
+            for (k, &i) in ring.iter().enumerate() {
+                order.push((k % 2 != odd, (far[i] / 200.0) as i64, order.len(), i));
+            }
+        }
+        order.sort_unstable();
+        // A piece joins two ends of different paths. Along a strip the first group only joins every two lines, on one
+        // side of it. Then the second one goes on from those on the other side.
+        let mut path: Vec<usize> = (0..n / 2).collect();
+        for (_, _, _, a) in order {
+            let b = next[a];
+            if a == b || link[a] != NONE || link[b] != NONE {
                 continue;
             }
-            let mut ring: Vec<usize> = vec![first];
-            while next[ring[ring.len() - 1]] != first {
-                ring.push(next[ring[ring.len() - 1]]);
-            }
-            let ways: Vec<f64> = ring.iter().map(|&i| length(&way(i))).collect();
-            let sum = |odd: usize| ways.iter().skip(odd).step_by(2).sum::<f64>();
-            let odd = if sum(1) < sum(0) { 1 } else { 0 };
-            for k in 0..ring.len() / 2 {
-                let (a, b) = (ring[2 * k + odd], ring[(2 * k + odd + 1) % ring.len()]);
+            let (one, two) = (root(&mut path, a / 2), root(&mut path, b / 2));
+            if one != two {
+                path[one] = two;
                 link[a] = b;
                 link[b] = a;
                 ahead[a] = true;
-                long[a] = ways[2 * k + odd];
-                long[b] = long[a];
             }
         }
     }
     let mut used = vec![false; n];
-    for first in 0..n / 2 {
-        if used[2 * first] {
+    for first in 0..n {
+        // Each path starts at an end that nothing joins.
+        if used[first] || link[first] != NONE {
             continue;
         }
-        // The lines and what joins them go round. The longest piece of the outline is left out.
-        let mut from = 2 * first;
-        if joined {
-            let mut at = from;
-            loop {
-                if long[at] > long[from] {
-                    from = at;
-                }
-                at = link[at ^ 1];
-                if at == 2 * first {
-                    break;
-                }
-            }
-        }
+        let mut from = first;
         let mut path: Path = Vec::new();
         loop {
             let to = from ^ 1;
@@ -366,7 +374,7 @@ fn crossed(part: &Part, step: f64, shortest: f64, joined: bool, out: &mut Vec<Pa
             used[to] = true;
             path.push(hits[from].at);
             path.push(hits[to].at);
-            if !joined || used[link[to]] {
+            if link[to] == NONE {
                 break;
             }
             from = link[to];
@@ -382,6 +390,15 @@ fn crossed(part: &Part, step: f64, shortest: f64, joined: bool, out: &mut Vec<Pa
         }
     }
     Some(())
+}
+
+/// The path that a line belongs to, when each points to another line of it.
+fn root(path: &mut [usize], mut i: usize) -> usize {
+    while path[i] != i {
+        path[i] = path[path[i]];
+        i = path[i];
+    }
+    i
 }
 
 /// How long the lines of a gyroid with a period of 1 are on an area of 1, on average over its height.
