@@ -1348,6 +1348,17 @@ def test_slice_leaves_out_crumbs_behind_slopes():
     assert solid(15) == 0 and solid(29) > 40, (solid(15), solid(29))
 
 
+def test_slice_top_goes_on_under_letters():
+    # Nine small posts on a plate: the top under them is in one piece. Under a long wall there are lines along it.
+    def under(*posts, wide=30):
+        shape = box(100, 100, 0, 100 + wide, 130, 2) + [t for p in posts for t in box(p[0], p[1], 2, p[2], p[3], 4)]
+        return {l[1]: l[4] for l in reversed(Print(sliced(stl(shape))[1]).lines) if l[0] == 9 and "wall" not in l[1]}
+    small = under(*[(105 + 8 * i, 105 + 8 * j, 107 + 8 * i, 107 + 8 * j) for i in range(3) for j in range(3)])
+    assert set(small) == {"Top surface"}, small
+    long = under((101, 110, 229, 112.4), wide=130)
+    assert len(long) == 2, long
+
+
 def test_slice_says_more():
     with tempfile.TemporaryDirectory() as d:
         model, out, conf = Path(d, "m.stl"), Path(d, "o.gcode"), Path(d, "s.txt")

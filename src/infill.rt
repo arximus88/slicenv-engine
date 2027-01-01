@@ -27,6 +27,12 @@ pub struct Places {
     pub strips: Vec<Strip>,
 }
 
+/// How many lines the top goes on under what stands on it.
+const REACH: f64 = 4.0;
+
+/// Up to how big such a thing is, in square micrometres. Under a long wall, lines along it are faster.
+const LETTER: f64 = 250e6;
+
 /// How long a line in a solid place behind a wall has to be at least, in micrometres.
 const CRUMB: f64 = 8000.0;
 
@@ -78,13 +84,36 @@ pub fn places(inner: &[Part], near: &[&[Part]], hulls: &[&[Part]], above: &[Part
     // Strips between them that are thinner than a line go to a neighbour, or nothing would fill them.
     let strips = contours::without(&rest, &wide)?;
     if strips.is_empty() {
-        return Some(Places { top, bottom, solid: wide, sparse, strips: Vec::new() });
+        let (top, solid) = under(top, wide, line)?;
+        return Some(Places { top, bottom, solid, sparse, strips: Vec::new() });
     }
     let bottom = with(&bottom, &strips, half)?;
     let strips = contours::without(&strips, &bottom)?;
     let top = with(&top, &strips, half)?;
     let solid = contours::without(&contours::without(&solid, &top)?, &bottom)?;
+    let (top, solid) = under(top, solid, line)?;
     Some(Places { top, bottom, solid, sparse, strips: Vec::new() })
+}
+
+/// The places `top` and `solid`, where the top goes on under letters and other small things that stand on it.
+fn under(top: Vec<Part>, solid: Vec<Part>, line: f64) -> Option<(Vec<Part>, Vec<Part>)> {
+    if top.is_empty() || solid.is_empty() {
+        return Some((top, solid));
+    }
+    let near = contours::outset(&top, REACH * line)?;
+    let (mut all, mut rest) = (top, Vec::new());
+    let before = all.len();
+    for part in solid {
+        if contours::area(&part) < LETTER && contours::opened(&contours::without(std::slice::from_ref(&part), &near)?, 10.0)?.is_empty() {
+            all.push(part);
+        } else {
+            rest.push(part);
+        }
+    }
+    if all.len() > before {
+        all = contours::joined(&all)?;
+    }
+    Some((all, rest))
 }
 
 /// `parts` and those strips next to them that make them wider.
