@@ -1,8 +1,17 @@
 # slicenv-engine
 
-The slicing engine of [Slicenv](https://github.com/arximus88/slicenv), written in [Rattle](https://github.com/openrattleorg/rattle), a Rust-like language whose compiler checks proofs about the code.
+Two slicing engines of [Slicenv](https://github.com/arximus88/slicenv) with the same command line, settings and tests:
 
-**It is an experiment: so far a Bambu Lab A1 has printed a cube and a small table on tree supports with it, both in PLA.** `preview` draws the walls and the infill of every layer in milliseconds, for Slicenv to show while OrcaSlicer or Bambu Studio is still slicing. `slice` writes G-code for a printer. The goal is a full engine: see the [plan](docs/PLAN.md) and [what happens to each of OrcaSlicer's settings](docs/SETTINGS.md), both in Ukrainian.
+| | [Rattle](https://github.com/openrattleorg/rattle) | [Blood](https://github.com/anomalyco/blood) |
+|---|---|---|
+| Folders | [`src`](src), [`slicing`](slicing) | [`blood`](blood) |
+| What it is for | **Reliable.** A Rust-like language whose compiler checks proofs: no layer is written before a proved check of it | **New.** The faster one, and the place for what other slicers do not have |
+| In Slicenv | slices for the printer from version 0.3 on, if you choose it | draws the layers while you edit |
+| Printed with it | a cube and a small table on tree supports, both in PLA on a Bambu Lab A1 | nothing yet |
+
+They compete, on purpose. Who can do what, next to OrcaSlicer, Bambu Studio, PrusaSlicer and Cura, is in the [plan](docs/PLAN.md), and how all six do on the same models is in the [comparison](docs/RIVALS.md).
+
+**Both are an experiment.** What follows is about the Rattle engine, and nearly all of it goes for [Blood](#the-blood-engine) as well. `preview` draws the walls and the infill of every layer in milliseconds, for Slicenv to show while OrcaSlicer or Bambu Studio is still slicing. `slice` writes G-code for a printer. The goal is a full engine: see also [what happens to each of OrcaSlicer's settings](docs/SETTINGS.md). The documents in `docs` are in Ukrainian.
 
 ```sh
 slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]
@@ -81,6 +90,7 @@ On x86-64 Linux with [Bazel](https://bazel.build), or Bazelisk. `toolchain.sh` d
 ./build.sh              # checks the proofs and builds for Linux
 ./build-windows.sh      # cross-compiles for Windows
 python3 tools/test.py   # tests
+tools/rivals.ts         # slices the same models with other slicers, see docs/RIVALS.md
 uv run --script tools/fuzz.py   # compares the walls with Shapely on random scenes
 ./pack.sh               # dist/ for a release
 ```
@@ -89,9 +99,11 @@ The proofs are checked for Linux. Rattle has no model of Windows, so the Windows
 
 To use a compiler of your own, set `RATTLE` to the `rattle` folder of an Open Rattle checkout that has one in `build/rattle`.
 
-## The second engine
+## The Blood engine
 
-[`blood`](blood) is a second program with the same command line and `protocol 1`, written in [Blood](https://github.com/anomalyco/blood). It has no proofs, only tests. Its `preview` is there for speed: on 56 real models it takes 6 ms (median) where the engine takes 25 ms, and 12 ms instead of 100 ms with two walls and solid layers. A release has it next to the engine as `slicenv-preview`, and Slicenv draws the layers with it while you edit.
+[`blood`](blood) has no proofs, only tests. What both engines have, they do by the same rules. What is new in it gets a setting of its own and is off by default, because its `preview` has to show what the Rattle engine will print.
+
+Its `preview` is there for speed: on 56 real models it takes 6 ms (median) where the other one takes 25 ms, and 12 ms instead of 100 ms with two walls and solid layers. A release has it next to the engine as `slicenv-preview`.
 
 By default it draws the outer wall only. `--walls`, `--inner-width`, `--infill`, `--top` and `--bottom` mean the same as for the engine, but `--top` and `--bottom` also work without `--infill`. The lines of the infill are not joined along the walls, and there are no bridges and no gap infill.
 
