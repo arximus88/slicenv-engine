@@ -1,0 +1,197 @@
+// SPDX-License-Identifier: Apache-2.0
+// Lines through the middle of narrow places without what shakes the nozzle:
+// hooks at the ends, jumps of the width, and points a little to the left and
+// to the right of the middle. Where a place is too wide for one line there
+// are two side by side.
+namespace slicenv
+
+// How far apart the points are while a line is made even, in micrometres.
+priv const PACE: f64 = 100.0
+
+// Up to how many lines wide a place gets one line. In wider ones the nozzle
+// would have to press the filament further out than its tip reaches.
+priv const SINGLE: f64 = 1.5
+
+// A point of a line in micrometres, and how wide the place is there.
+@derive(Copy)
+priv struct Spot { x: f64, y: f64, wide: f64 }
+
+// Adds the lines `s` to `out`, for lines that are `line` wide. Widths are
+// those of a line `height` high.
+priv fn append_calm(s: Strips, line: f64, height: u64, mut out: Strips) {
+    let extra = height.to_f64() * 0.21460183660255172
+    for j in 0..s.lines.ends.len() {
+        let q = whole_of(s.lines, j.to_u32())
+        let begin = path_start(s.lines, j)
+        let from: u64 = 0
+        let to = q.len() - 1
+        let ring = q[0] == q[to]
+        if !ring {
+            // A short last piece that goes off to the side.
+            for _ in 0..3u64 { if to - from >= 3 && hooks(q[to - 2], q[to - 1], q[to], s.widths[begin + to - 1].to_f64() - extra) { to -= 1 } }
+            for _ in 0..3u64 { if to - from >= 3 && hooks(q[from + 2], q[from + 1], q[from], s.widths[begin + from].to_f64() - extra) { from += 1 } }
+        }
+        let spots = spread(q[from..to + 1], s.widths.view_of()[begin + from..begin + to + 1], extra, ring)
+        if !spots.is_empty() { split_wide(spots, line * 1000.0, ring, height, mut out); continue }
+        for i in from..=to {
+            out.lines.points.push(q[i])
+            out.widths.push(if i == to { 0 } else { s.widths[begin + i] })
+        }
+        out.lines.ends.push(out.lines.points.len())
+    }
+}
+
+priv fn hooks(a: XY, b: XY, c: XY, wide: f64) -> bool {
+    let u = way_between(a, b)
+    let v = way_between(b, c)
+    let long = dot(u, u).sqrt()
+    let short = dot(v, v).sqrt()
+    short <= 0.5 * wide && dot(u, v) <= 0.87 * long * short
+}
+
+// Points about `PACE` apart along a line, each in the middle of those round
+// it. None if the line is too short for that.
+priv fn spread(q: [XY], widths: [u64], extra: f64, ring: bool) -> Vec<Spot> {
+    let out: Vec<Spot> = []
+    let total = 1000.0 * length_of(q)
+    let n = whole(total / PACE)
+    if n < 6 { return out }
+    let raw = Vec.with_capacity<Spot>(n.to_u64() + 1)
+    let i: u64 = 0
+    let before = 0.0
+    for k in 0..=n {
+        let at = total * k.to_f64() / n.to_f64()
+        let long = 1000.0 * apart(q[i], q[i + 1])
+        while i + 2 < q.len() && before + long < at {
+            before += long
+            i += 1
+            long = 1000.0 * apart(q[i], q[i + 1])
+        }
+        let t = if long > 0.0 { least((at - before) / long, 1.0) } else { 0.0 }
+        let v = way_between(q[i], q[i + 1])
+        raw.push(Spot { x: q[i].x.to_f64() + v.x * t, y: q[i].y.to_f64() + v.y * t, wide: widths[i].to_f64() - extra })
+    }
+    for k in 0..=n {
+        let p = raw[k.to_u64()]
+        // The same number on both sides, so the ends stay where they are.
+        let reach = if ring { 3 } else { std.num.min(3, std.num.min(k, n - k)) }
+        let x = 0.0
+        let y = 0.0
+        for j in (k - reach)..=(k + reach) {
+            let r = raw[(if ring { (j + n) % n } else { j }).to_u64()]
+            x += r.x - p.x
+            y += r.y - p.y
+        }
+        let count = (2 * reach + 1).to_f64()
+        x /= count
+        y /= count
+        // A real corner stays one.
+        let part = least(60.0 / most((x * x + y * y).sqrt(), 1.0e-9), 1.0)
+        // At the ends the place has a width as well.
+        let low = if ring { k - 4 } else { std.num.max(k - 4, 0) }
+        let high = if ring { k + 4 } else { std.num.min(k + 4, n) }
+        let wide = 0.0
+        for j in low..=high { wide += raw[(if ring { (j + n) % n } else { j }).to_u64()].wide }
+        out.push(Spot { x: p.x + x * part, y: p.y + y * part, wide: wide / (high - low + 1).to_f64() })
+    }
+    out
+}
+
+// The place beside point `i` of a line, `part` of its width to the left. The
+// line there is `wide`.
+priv fn aside_of(s: [Spot], i: u64, part: f64, wide: f64, ring: bool) -> Spot {
+    let n = s.len() - 1
+    let a = s[if i > 0 { i - 1 } else if ring { n - 1 } else { 0 }]
+    let b = s[if i < n { i + 1 } else if ring { 1 } else { n }]
+    let x = b.x - a.x
+    let y = b.y - a.y
+    let far = part * s[i].wide / most((x * x + y * y).sqrt(), 1.0e-9)
+    Spot { x: s[i].x - y * far, y: s[i].y + x * far, wide }
+}
+
+priv fn add_spots(s: [Spot], height: u64, mut out: Strips) {
+    if s.len() < 2 { return }
+    let points = Vec.with_capacity<XY>(s.len())
+    let widths = Vec.with_capacity<f64>(s.len())
+    for i in 0..s.len() {
+        points.push(XY { x: whole(2.0 * s[i].x), y: whole(2.0 * s[i].y) })
+        if i > 0 { widths.push(s[i - 1].wide + s[i].wide) }
+    }
+    add_strip(points, widths, 0.001, GAP_WIDTH, height, mut out)
+}
+
+// Adds the line through `s`, or two where the place is wide for a while. One
+// of them goes on from the single line. At an end of the place it turns round
+// and is the other one as well.
+priv fn split_wide(s: [Spot], line: f64, ring: bool, height: u64, mut out: Strips) {
+    let n = s.len() - 1
+    let limit = SINGLE * line
+    let wide = Vec.with_capacity<bool>(n + 1)
+    for p in s { wide.push(p.wide > limit) }
+    // Neither one nor two lines for only a moment.
+    for turn in 0..2u64 {
+        let what = turn == 1
+        let from: u64 = 0
+        while from <= n {
+            let to = from
+            let nearly = true
+            while to <= n && wide[to] == wide[from] {
+                if s[to].wide <= 1.2 * line { nearly = false }
+                to += 1
+            }
+            let inner = from > 0 && to <= n
+            if wide[from] == what && to - from < (if what { 15u64 } else { 12u64 }) && (what || (inner && nearly)) {
+                for i in from..to { wide[i] = !what }
+            }
+            from = to
+        }
+    }
+    let all = true
+    for w in wide { if !w { all = false } }
+    let main: Vec<Spot> = []
+    if ring && all {
+        for turn in 0..2u64 {
+            main.clear()
+            for i in 0..n { main.push(aside_of(s, i, if turn == 0 { 0.25 } else { -0.25 }, 0.5 * s[i].wide, ring)) }
+            main.push(main[0])
+            add_spots(main, height, mut out)
+        }
+        return
+    }
+    let other: Vec<Spot> = []
+    let from: u64 = 0
+    while from <= n {
+        let to = from
+        while to <= n && wide[to] == wide[from] { to += 1 }
+        if !wide[from] {
+            for i in from..to { main.push(Spot { x: s[i].x, y: s[i].y, wide: least(s[i].wide, limit) }) }
+            from = to
+            continue
+        }
+        let begins = from == 0 && !ring
+        let ends = to > n && !ring
+        // Where the line turns round it stays as far from the end as from the
+        // sides.
+        let first = if begins { whole(0.25 * s[0].wide / PACE).to_u64() } else { from }
+        let last = if ends { n - whole(0.25 * s[n].wide / PACE).to_u64() } else { to - 1 }
+        other.clear()
+        for i in (first + (if begins { 0 } else { 3 }))..=last {
+            if ends || i + 3 <= last { other.push(aside_of(s, i, -0.25, 0.5 * s[i].wide, ring)) }
+        }
+        if begins { for i in 0..other.len() { main.push(other[other.len() - 1 - i]) } }
+        for i in first..=last {
+            // From the middle to the side, and back.
+            let near: u64 = 4
+            if !begins { near = std.num.min(near, i - first + 1) }
+            if !ends { near = std.num.min(near, last + 1 - i) }
+            let part = near.to_f64() / 4.0
+            main.push(aside_of(s, i, 0.25 * part, least(s[i].wide, limit) * (1.0 - part) + 0.5 * s[i].wide * part, ring))
+        }
+        if !begins {
+            if ends { for i in 0..other.len() { main.push(other[other.len() - 1 - i]) } } else { add_spots(other, height, mut out) }
+        }
+        if begins && ends { main.push(main[0]) }
+        from = to
+    }
+    add_spots(main, height, mut out)
+}

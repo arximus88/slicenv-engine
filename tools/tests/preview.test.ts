@@ -135,7 +135,7 @@ test("slice crosshatch", () => {
   }
 });
 
-test("grid goes from side to side of a strip", () => {
+test("slice grid goes from side to side of a strip", () => {
   // Whatever its length, its lines are one path, and not a bracket round every two of them.
   for (const long of [36, 38, 40, 42, 44]) {
     // The block only moves the lines, so that none goes along the strip.
@@ -549,7 +549,7 @@ test("gaps are filled", () => {
   check(![...fill(stl(box(0, 0, 0, 20, 20, 1))), ...run(stl(box(0, 0, 0, 30, 1.1, 1)), "--walls", "2")[1]!].some(g => "Gap infill" in g.lines));
 });
 
-test("wide gaps get two lines", () => {
+test("slice wide gaps get two lines", () => {
   const round = (r: number, way: number) => range(90).map((i): Point => [128 + r * Math.cos((way * i * Math.PI) / 45), 128 + r * Math.sin((way * i * Math.PI) / 45)]);
   for (const [wide, count] of [[2.2, 1], [2.3, 1], [2.4, 2], [2.5, 2]] as Point[]) {
     // A straight wall, and a round one.
