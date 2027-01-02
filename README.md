@@ -137,7 +137,7 @@ Its `slice` takes the same settings file, gives the same report and follows the 
 ./blood/build.sh           # downloads Blood 0.0.30, tests and builds build/slicenv-engine-blood
 ./blood/build-windows.sh   # cross-compiles build/windows-blood/slicenv-engine.exe
 ENGINE=build/slicenv-engine-blood BLOOD=1 bun test --parallel ./tools/tests ./blood/tools
-python3 blood/tools/bench.py bazel-bin/slicenv_engine build/slicenv-engine-blood
+bun blood/tools/bench.ts bazel-bin/slicenv_engine build/slicenv-engine-blood
 ```
 
 ## License
