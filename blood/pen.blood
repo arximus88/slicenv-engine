@@ -739,6 +739,9 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
         for i in which { done[i.to_u64()] = false }
     }
     let cut: Vec<XY> = []
+    // How wide the pieces of this loop are, and those of its way.
+    let widths: Vec<u64> = []
+    let runs: Vec<u64> = []
     while !left.is_empty() {
         let best: u64 = 0
         let corner: u64 = 0
@@ -800,17 +803,29 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
         }
         let q = if cut.is_empty() { paths.points.view_of()[path_start(paths, i)..paths.ends[i]] } else { cut.view_of()[0..cut.len()] }
         n.points.clear()
+        widths.clear()
+        runs.clear()
         let scarf = 0.0
         if closed {
             let first = if placed { starts[i].at } else { q[corner] }
             if placed { corner = starts[i].corner }
             n.points.push(first)
+            if f == INNER { widths_round(d, i, cut, corner, mut widths) }
             for j in 1..=q.len() {
-                let r = q[(if backwards { corner + q.len() + 1 - j } else { corner + j }) % q.len()]
-                if r != n.points[n.points.len() - 1] { n.points.push(r) }
+                let at = (if backwards { corner + q.len() + 1 - j } else { corner + j }) % q.len()
+                let r = q[at]
+                if r != n.points[n.points.len() - 1] {
+                    n.points.push(r)
+                    // Its piece starts at the corner before it.
+                    if !widths.is_empty() { runs.push(widths[if backwards { at } else { (at + q.len() - 1) % q.len() }]) }
+                }
             }
-            if n.points[n.points.len() - 1] != first { n.points.push(first) }
-            if wall && p.scarf is .Some(s) && !(f == OUTER && d.thin[i]) {
+            if n.points[n.points.len() - 1] != first {
+                n.points.push(first)
+                // Only backwards: the piece that starts at the corner.
+                if !widths.is_empty() { runs.push(widths[corner]) }
+            }
+            if wall && runs.is_empty() && p.scarf is .Some(s) && !(f == OUTER && d.thin[i]) {
                 n.reversed = backwards
                 scarf = scarf_length(n, f, n.points, s, pace.width.to_f64() / 1000.0, mut below)
             }
@@ -866,6 +881,11 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
         n.beside_inner = f == INNER
         n.on_prop = f == PROP || f == PROP_SKIN
         pace.speed = line_speed(p, f, usual, n.points, closed)
+        if !runs.is_empty() {
+            draw_wide(mut n, f, mut pace, runs, mut below, p)
+            continue
+        }
+        if f == INNER { set_width(mut n, mut pace, paces_of(p, n.layer)[f].width) }
         if wall && below.there {
             let width = pace.width.to_f64() / 1000.0
             let off = if f == OUTER && d.thin[i] { 0.0 } else { 0.5 * width }
@@ -878,6 +898,57 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
         for j in 0..m { n.way.push(n.points[if closed { j } else { m - 1 - j }]) }
     }
     if blows { n.steps.push(Act { kind: .Blow, a: 0 }) }
+}
+
+// Says how wide the next lines are, if that is not as before.
+priv fn set_width(mut n: Pen, mut pace: Pace, width: u64) {
+    if width == pace.width { return }
+    pace.width = width
+    let at = n.text.len()
+    n.text.push_str("; LINE_WIDTH: ")
+    millimetres(mut n.text, width)
+    n.text.push_byte('\n')
+    note(mut n, at)
+}
+
+// The widths of the pieces of inner wall `i`, from each of its points on.
+// None if all of them are as usual. `cut` are its points if it got one more,
+// which is at `corner`.
+priv fn widths_round(d: Drawing, i: u64, cut: [XY], corner: u64, mut out: Vec<u64>) {
+    if d.wide.is_empty() { return }
+    let from = path_start(d.groups[INNER], i)
+    let to = d.groups[INNER].ends[i]
+    let usual = for w in d.wide.view_of()[from..to] { if w > 0 { break false } } else { true }
+    if usual { return }
+    for j in from..to {
+        // Both parts of the piece that is cut in two are as wide as it was.
+        if cut.len() > to - from && j - from == corner { out.push(d.wide[j - 1]) }
+        out.push(d.wide[j])
+    }
+    if out.len() < cut.len() { out.push(d.wide[to - 1]) }
+}
+
+// Prints the closed inner wall in `n.points`, whose pieces are `wide`.
+priv fn draw_wide(mut n: Pen, f: u64, mut pace: Pace, wide: [u64], mut below: Outline, p: Printer) {
+    let all = std.mem.take(mut n.points)
+    let usual = paces_of(p, n.layer)[f].width
+    let i: u64 = 0
+    while i + 1 < all.len() {
+        let end = i + 1
+        while end + 1 < all.len() && wide[end] == wide[i] { end += 1 }
+        set_width(mut n, mut pace, if wide[i] > 0 { wide[i] } else { usual })
+        n.points.clear()
+        for q in all.view_of()[i..end + 1] { n.points.push(q) }
+        if below.there {
+            let width = pace.width.to_f64() / 1000.0
+            cut_wall(mut n.points, mut n.gaits, mut n.curled, mut below, pace.speed, width, 0.5 * width, p)
+        }
+        draw(mut n, f, pace, p)
+        n.gaits.clear()
+        i = end
+    }
+    n.way.clear()
+    for q in all { n.way.push(q) }
 }
 
 @inline

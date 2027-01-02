@@ -6,9 +6,10 @@ namespace slicenv
 // Up to how many lines wide a place gets only one: between visible walls, and
 // between inner ones. What is thinner than `thinnest` stays empty, and no
 // visible line is narrower than `narrow`, or than `first_narrow` on the first
-// layer, in millimetres.
+// layer, in millimetres. A gap between inner walls up to `spread` wide goes
+// to them and gets no line.
 @derive(Copy)
-priv struct Beads { outer: f64, inner: f64, thinnest: f64, narrow: f64, first_narrow: f64 }
+priv struct Beads { outer: f64, inner: f64, thinnest: f64, narrow: f64, first_narrow: f64, spread: f64 = 0.0 }
 
 // The same for what is left between walls, and for solid strips.
 priv const CHANNEL: f64 = 2.0
