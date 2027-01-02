@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Ironing of the top: `ENGINE=build/slicenv-engine-blood bun test ./blood/tools/iron.test.ts`.
 import { expect, test } from "bun:test";
 import { Print, max, min, stl, sum, type Line } from "../../tools/gcode";

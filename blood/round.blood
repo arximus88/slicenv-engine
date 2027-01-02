@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Ways round the other parts on the plate, so that the nozzle does not go
 // over what it neither leaves nor comes to. There it could hit an edge that
 // curled up, and knock a tall part over. Each part and each support has a

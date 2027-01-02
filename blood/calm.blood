@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Lines through the middle of narrow places without what shakes the nozzle:
 // hooks at the ends, jumps of the width, and points a little to the left and
 // to the right of the middle. Where a place is too wide for one line there

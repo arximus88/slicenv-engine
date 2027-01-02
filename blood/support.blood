@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Where a print needs something to stand on: under what hangs over too far,
 // down to the plate or the part. Only what comes down from the layer above
 // has to be found one layer after another; all the rest goes in parallel.

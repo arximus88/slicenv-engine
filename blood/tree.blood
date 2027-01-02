@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Supports like trees. Branches start under what hangs over, and on the way
 // down they lean round the part, meet and get thicker.
 namespace slicenv

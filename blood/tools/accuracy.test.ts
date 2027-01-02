@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // The walls of `preview` against exact ones: `ENGINE=build/slicenv-engine-blood bun test ./blood/tools/accuracy.test.ts`.
 // With `SHOW=1` it says how far off they are.
 import { describe, expect, test } from "bun:test";

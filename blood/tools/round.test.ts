@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Ways round other parts: `ENGINE=build/slicenv-engine-blood bun test ./blood/tools/round.test.ts`.
 import { expect, test } from "bun:test";
 import { stl, type Point, type Triangle } from "../../tools/gcode";

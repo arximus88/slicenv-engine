@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Supports, refusal and ignored settings, jerk, z-hops, retraction, speeds, flow, fans and travel order.
 import { Print, check, dist, max, min, pairs, range, round, same, stl, sum, type Line, type Point, type Triangle } from "../gcode";
 import { IN_BLOOD, SUPPORT, block, box, gcode, prism, report, sliced, test, type Settings } from "./scene";

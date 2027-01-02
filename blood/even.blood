@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Visible walls that change their speed slowly from layer to layer. Plastic
 // that goes faster comes out colder and shines less. Where a part suddenly
 // gets narrower, its layers have to cool and so are slower, and the wall has a

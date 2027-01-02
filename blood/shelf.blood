@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Flat shelves that end in the air, without a support. Lines go out from the
 // edge that holds a shelf like waves from a stone, and each one sticks to the
 // side of the one before. A last line goes round the free edge. What does not

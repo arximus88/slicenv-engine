@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Vase mode: a bottom, and then one wall that goes up all the time.
 import { Print, check, dist, max, min, pairs, range, same, stl, sum, type Corner, type Triangle } from "../gcode";
 import { box, gcode, report, sliced, test, type Settings } from "./scene";

@@ -1,6 +1,6 @@
 // Copyright 2026 Open Rattle contributors
 // Copyright 2026 Borys Kharchenko
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later AND Apache-2.0
 
 //! The slicing engine of Slicenv. `preview` draws the walls and the infill of a binary STL as G-code
 //! with Bambu Studio's comments, for viewing only. `slice` adds what a printer needs; no printer has
@@ -49,7 +49,7 @@ const EDGE: i64 = 7000;
 const LIMIT: u64 = 1 << 30;
 
 /// The number after the version is the protocol: what the options and the output mean.
-const VERSION: &str = "slicenv-engine 0.5.22 protocol 1";
+const VERSION: &str = "slicenv-engine 0.5.23 protocol 1";
 
 /// The widths of the lines, in micrometres.
 #[derive(Clone, Copy)]

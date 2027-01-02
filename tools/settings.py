@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Writes docs/SETTINGS.md: every setting of OrcaSlicer and Bambu Studio, and what both engines here do with it.
 
     tools/settings.py                       writes the table again

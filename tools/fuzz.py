@@ -1,5 +1,5 @@
 #!/usr/bin/env -S uv run --script
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # /// script
 # dependencies = ["shapely>=2.1", "numpy"]
 # ///

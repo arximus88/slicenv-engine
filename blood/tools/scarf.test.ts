@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // The scarf seam: `ENGINE=build/slicenv-engine-blood bun test ./blood/tools/scarf.test.ts`.
 // Without the "./" bun looks for tests in the whole folder first, build included.
 import { expect, test } from "bun:test";

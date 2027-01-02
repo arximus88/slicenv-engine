@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Capabilities and the basic slicing behaviour: walls, speeds, cooling, G-code, skirts, brims, overhangs, bridges, and time.
 import { Print, check, dist, max, min, mod, pairs, range, round, same, stl, sum, type Corner, type Point, type Triangle } from "../gcode";
 import { HANG, IN_BLOOD, ask, block, box, firstLayer, gcode, prism, report, run, sliced, table, test, turned, type Settings } from "./scene";

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Wider inner walls: `ENGINE=build/slicenv-engine-blood bun test ./blood/tools/spread.test.ts`.
 import { expect, test } from "bun:test";
 import { Print, pairs, stl, sum, type Line, type Point } from "../../tools/gcode";

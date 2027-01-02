@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Wider inner walls instead of a thin line between them. Where a gap is
 // narrow and has an inner wall on both sides, each of them takes half of it:
 // it gets that much wider and moves to the middle of the gap by half of that.

@@ -18,7 +18,7 @@ slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--wi
                  [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]
 slicenv-engine slice MODEL.stl OUT.gcode --settings FILE [--progress]
 slicenv-engine capabilities # {"preview":1,"slice":1,"progress":1,"labels":1,"engine":"rattle"}
-slicenv-engine --version    # slicenv-engine 0.5.22 protocol 1
+slicenv-engine --version    # slicenv-engine 0.5.23 protocol 1
 ```
 
 `MODEL.stl` is a binary STL in millimetres, already placed on the plate. Lengths are in micrometres. By default there is one wall and no infill; `--inner-width`, for everything but the outer wall, is the same as `--width`, `--top` is 4 and `--bottom` is 3. `OUT.gcode` has Bambu Studio's comments (`CHANGE_LAYER`, `Z_HEIGHT`, `FEATURE`, `LINE_WIDTH`) and is **for viewing only**. A one-line JSON report goes to stdout; `open_chains` above 0 means that the mesh has holes. `capabilities` lists the commands, each with the version of its options and output, and after 0.5.13 also says which of the two engines this is, `rattle` or `blood`; 0.1.1 and older do not have it. The exit code is 0 on success, 1 for a bad file and 2 for bad options.
@@ -162,4 +162,4 @@ bun blood/tools/bench.ts bazel-bin/slicenv_engine build/slicenv-engine-blood
 
 ## License
 
-Apache-2.0. The kernel began as an experiment on top of Open Rattle. The binary contains Rattle's standard library, whose notices are in `NOTICE-rattle` in the release archive.
+[AGPL-3.0-or-later](LICENSE) from version 0.5.23 on, for both engines: whoever passes on a changed version, or lets others use one over a network, has to give them its source under the same license. Versions up to 0.5.22 stay under Apache-2.0. The kernel began as an experiment on top of Open Rattle, and what comes from there is under [Apache-2.0](LICENSE-APACHE); the head of each file says what applies to it. The binary contains Rattle's standard library, whose notices are in `NOTICE-rattle` in the release archive.

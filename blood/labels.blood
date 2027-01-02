@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Which object each part of a layer belongs to, so that the printer can leave
 // out one that went wrong. The two spare bytes of each STL triangle have the
 // number of its object, or 0. Here an object is its place in the list of all

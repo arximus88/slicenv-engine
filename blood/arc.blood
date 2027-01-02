@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Short pieces of a line that are on one circle can be printed as one arc.
 namespace slicenv
 

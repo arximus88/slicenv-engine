@@ -1,5 +1,5 @@
 // Copyright 2027 Borys Kharchenko
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Where the last layer has lines, to find the places of this one that go over nothing.
 

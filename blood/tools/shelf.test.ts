@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Shelves in the air without a support. What one shelf looks like is tested in tools/tests/print.test.ts.
 import { expect, test } from "bun:test";
 import { Print, max, stl, type Triangle } from "../../tools/gcode";

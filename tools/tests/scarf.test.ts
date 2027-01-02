@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // The scarf seam: a wall starts low, gets up to its height on the way and goes over that part again at the end.
 import { check, max, min, range, stl, sum, type Point } from "../gcode";
 import { box, gcode, prism, report, test, type Settings } from "./scene";

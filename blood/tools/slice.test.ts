@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // What only the engine in Blood has to show. It also runs the tests of `slice` in tools/tests, except those in not-yet.ts:
 // ENGINE=build/slicenv-engine-blood BLOOD=1 bun test ./tools/tests ./blood/tools/slice.test.ts
 import { test } from "bun:test";

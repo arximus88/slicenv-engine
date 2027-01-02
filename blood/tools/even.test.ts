@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Visible walls that change their speed slowly from layer to layer.
 import { expect, test } from "bun:test";
 import { Print, max, stl, type Triangle } from "../../tools/gcode";

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // The way of the nozzle through one layer. A layer begins and ends with the
 // filament pulled back, and gives its heights as absolute numbers, so each
 // one can be planned without the others: only the way to its first line is

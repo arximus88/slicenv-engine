@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Compares G-code files of any slicer: tools/compare.py OURS.gcode ORCA.gcode ...
 
 For each file it says how many layers there are, how far the nozzle goes without printing, how many of these ways are
