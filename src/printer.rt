@@ -52,7 +52,7 @@ const UNKNOWN: &[(&str, &str)] = &[
 const UNKNOWN_SUPPORT: &[(&str, &str)] = &[
     ("support_style", "default|organic"), ("support_base_pattern", "default|rectilinear"), ("support_interface_pattern", "auto|rectilinear"),
     ("support_angle", "0"), ("support_interface_loop_pattern", "0"), ("support_ironing", "0"),
-    ("support_object_first_layer_gap", "0.2"), ("tree_support_angle_slow", "25"), ("tree_support_auto_brim", "1"), ("tree_support_brim_width", "3"), ("tree_support_with_infill", "0"),
+    ("support_object_first_layer_gap", "0.2"), ("tree_support_angle_slow", "25"), ("tree_support_with_infill", "0"),
     ("enforce_support_layers", "0"), ("tree_support_wall_count", "0|1"), ("support_material_interface_fan_speed", "-1"),
 ];
 /// The same for the branches of lightning infill.
@@ -802,6 +802,7 @@ impl Printer {
                     let tip = (c.or("tree_support_tip_diameter", 0.1, 10.0, 0.8)? * 500.0).max(line).min(500.0);
                     let thin = (c.or(either("tree_support_branch_diameter_organic", "tree_support_branch_diameter"), 0.5, 7.0, 2.0)? * 500.0).max(tip);
                     let taper = high * c.or("tree_support_branch_diameter_angle", 0.0, 15.0, 5.0)?.to_radians().tan();
+                    let steady = c.first("tree_support_auto_brim") != "0";
                     tree = Some(Growth {
                         lean: high * c.or(either("tree_support_branch_angle_organic", "tree_support_branch_angle"), 5.0, 60.0, 45.0)?.to_radians().tan(),
                         // The lines of the roof reach from one to the next.
@@ -816,6 +817,9 @@ impl Printer {
                         below: gap("support_bottom_z_distance")?,
                         roof: skin,
                         plate_only: c.on("support_on_build_plate_only"),
+                        // As much as is asked for, or else by how tall the tree is.
+                        foot: if steady { 2000.0 } else { c.or("tree_support_brim_width", 0.0, 50.0, 3.0)? * 1000.0 },
+                        rise: if steady { 0.045 * high } else { 0.0 },
                     });
                 }
                 let need = Need {
