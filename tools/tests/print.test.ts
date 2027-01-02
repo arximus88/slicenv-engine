@@ -160,6 +160,38 @@ test("slice draws a shelf in the air with arcs", () => {
   check(!as([...post(), ...box(100, 100, 6, 118, 120, 8)], { nozzle_diameter: "0.8", layer_height: "0.3" }));
 });
 
+test("slice slows down lines inside that go over nothing", () => {
+  // The rim round the upper box gets a narrow solid place above the grid.
+  const tris = [...box(100, 100, 0, 140, 140, 5), ...box(103, 103, 5, 137, 137, 8)];
+  const c = { sparse_infill_density: "10%", sparse_infill_pattern: "grid", internal_solid_infill_speed: "200", gap_infill_speed: "200", internal_bridge_speed: "60", slow_down_for_layer_cooling: "0", filament_max_volumetric_speed: "30" };
+  const p = new Print(gcode(stl(tris), c));
+  const by = Map.groupBy(p.lines, l => l.layer);
+  const near = (q: Point, l: Line) => {
+    const [x, y] = [l.b[0] - l.a[0], l.b[1] - l.a[1]];
+    const t = Math.min(1, Math.max(0, ((q[0] - l.a[0]) * x + (q[1] - l.a[1]) * y) / (x * x + y * y || 1)));
+    return Math.hypot(q[0] - l.a[0] - x * t, q[1] - l.a[1] - y * t);
+  };
+  let [slow, fast] = [0, 0];
+  for (const k of range(20, 30)) {
+    for (const l of by.get(k)!.filter(l => l.feature === "Internal solid infill" || l.feature === "Gap infill")) {
+      const long = dist(l.a, l.b);
+      const n = Math.ceil(long / 0.25);
+      let [run, longest] = [0, 0];
+      for (const i of range(n + 1)) {
+        const q: Point = [l.a[0] + ((l.b[0] - l.a[0]) * i) / n, l.a[1] + ((l.b[1] - l.a[1]) * i) / n];
+        run = by.get(k - 1)!.some(o => near(q, o) < 0.45) ? 0 : run + long / n;
+        longest = Math.max(longest, run);
+      }
+      if (longest > 2.5) check(l.speed === 60, k, l, longest);
+      if (longest > 2.5) slow += long;
+      // What lies on something all the way is as fast as ever.
+      if (l.speed === 200) fast += long;
+      check(l.speed === 60 || l.speed === 200, l);
+    }
+  }
+  check(slow > 20 && fast > 500, slow, fast);
+});
+
 test("slice goes up where the last layer ended", () => {
   // A line there and one back over it: no way between them, but the nozzle has to go up. `Print` finds it if not.
   for (const walls of [1, 2]) {

@@ -1,0 +1,143 @@
+// Copyright 2027 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! Where the last layer has lines, to find the places of this one that go over nothing.
+
+use crate::contours::Point;
+use crate::Drawing;
+use crate::Widths;
+
+/// How wide a square of the map is, in micrometres.
+const CELL: i64 = 200;
+
+/// A line has something below it if its middle is no further than this beside a line there.
+const BESIDE: f64 = 100.0;
+
+/// A shorter way over nothing does no harm.
+const LEAST: f64 = 2000.0;
+
+/// Between two such ways a line stays slow if it is no longer than this.
+const BETWEEN: f64 = 2000.0;
+
+/// What is there, in squares.
+pub struct Ground {
+    low: Point,
+    wide: i64,
+    high: i64,
+    bits: Vec<u64>,
+}
+
+impl Ground {
+    /// The lines `all` of a layer whose widths are `w`, as far as they are below `over`. Gaps shorter than `least` are not there.
+    pub fn new(all: &Drawing, w: Widths, over: &[&Point], least: f64) -> Ground {
+        let mut f = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+        for p in over {
+            f = [f[0].min(p.0), f[1].min(p.1), f[2].max(p.0), f[3].max(p.1)];
+        }
+        if f[0] > f[2] {
+            f = [0; 4];
+        }
+        // The squares are in the same places on every layer.
+        let f = [f[0].div_euclid(CELL) * CELL, f[1].div_euclid(CELL) * CELL, f[2], f[3]];
+        let (wide, high) = ((f[2] - f[0]) / CELL + 3, (f[3] - f[1]) / CELL + 3);
+        let mut out = Ground { low: (f[0] - CELL, f[1] - CELL), wide, high, bits: vec![0; (wide * high) as usize / 64 + 1] };
+        for (loops, width) in [(&all.outer, w.outer), (&all.inner, w.inner)] {
+            for l in loops.iter() {
+                for i in 0..l.len() {
+                    out.mark(l[i], l[(i + 1) % l.len()], width as f64);
+                }
+            }
+        }
+        let long = |p: &[Point]| (1..p.len()).map(|i| ((p[i].0 - p[i - 1].0) as f64).hypot((p[i].1 - p[i - 1].1) as f64)).sum::<f64>();
+        for s in all.gaps.iter().filter(|s| least == 0.0 || long(&s.0) >= least).chain(&all.thin) {
+            for i in 1..s.0.len() {
+                out.mark(s.0[i - 1], s.0[i], s.1[i - 1]);
+            }
+        }
+        for (paths, width) in all.fill.iter().map(|f| (&f.1, w.of(f.0))).chain([(&all.waves, w.outer)]) {
+            for p in paths.iter() {
+                for i in 1..p.len() {
+                    out.mark(p[i - 1], p[i], width as f64);
+                }
+            }
+        }
+        out
+    }
+
+    fn mark(&mut self, a: Point, b: Point, width: f64) {
+        let r = width / 2.0 + BESIDE;
+        let (x, y) = ((a.0 - self.low.0) as f64, (a.1 - self.low.1) as f64);
+        let (u, v) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+        let square = (u * u + v * v).max(1.0);
+        let cell = CELL as f64;
+        // Row by row, only the squares that the line may reach there.
+        let (low, high) = (y.min(y + v) - r, y.max(y + v) + r);
+        for j in (low / cell).floor().max(0.0) as i64..((high / cell).floor() as i64 + 1).min(self.high) {
+            let at = (j as f64 + 0.5) * cell;
+            let (mut from, mut to) = (x.min(x + u), x.max(x + u));
+            if v.abs() > 1.0 {
+                // Where it goes through a band around this row.
+                let (p, q) = ((at - r - y) / v, (at + r - y) / v);
+                let (p, q) = (p.min(q).max(0.0).min(1.0), p.max(q).max(0.0).min(1.0));
+                let (p, q) = (x + u * p, x + u * q);
+                (from, to) = (p.min(q), p.max(q));
+            }
+            for i in ((from - r) / cell).floor().max(0.0) as i64..(((to + r) / cell).floor() as i64 + 1).min(self.wide) {
+                let (px, py) = ((i as f64 + 0.5) * cell - x, at - y);
+                let t = ((px * u + py * v) / square).max(0.0).min(1.0);
+                if (px - t * u).hypot(py - t * v) <= r {
+                    let n = (j * self.wide + i) as usize;
+                    self.bits[n / 64] |= 1 << (n % 64);
+                }
+            }
+        }
+    }
+
+    fn holds(&self, p: (f64, f64)) -> bool {
+        let (i, j) = (((p.0 - self.low.0 as f64) / CELL as f64).floor() as i64, ((p.1 - self.low.1 as f64) / CELL as f64).floor() as i64);
+        if i < 0 || j < 0 || i >= self.wide || j >= self.high {
+            return false;
+        }
+        let n = (j * self.wide + i) as usize;
+        self.bits[n / 64] >> (n % 64) & 1 == 1
+    }
+
+    /// The pieces of a path that go over nothing, from and to how far along it.
+    pub fn bare(&self, points: &[Point]) -> Vec<(f64, f64)> {
+        let mut out: Vec<(f64, f64)> = Vec::new();
+        let mut gone = 0.0;
+        let mut since: Option<f64> = None;
+        for i in 1..points.len() {
+            let (a, b) = (points[i - 1], points[i]);
+            let (x, y) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+            let long = x.hypot(y);
+            let count = (long / CELL as f64).ceil().max(1.0) as usize;
+            for k in 0..count {
+                let t = (k as f64 + 0.5) / count as f64;
+                let held = self.holds((a.0 as f64 + x * t, a.1 as f64 + y * t));
+                let at = gone + long * k as f64 / count as f64;
+                match since {
+                    None if !held => since = Some(at),
+                    Some(from) if held => {
+                        out.push((from, at));
+                        since = None;
+                    }
+                    _ => {}
+                }
+            }
+            gone += long;
+        }
+        if let Some(from) = since {
+            out.push((from, gone));
+        }
+        out.retain(|r| r.1 - r.0 > LEAST);
+        let mut all: Vec<(f64, f64)> = Vec::new();
+        for r in out {
+            match all.last_mut() {
+                Some(l) if r.0 - l.1 <= BETWEEN => l.1 = r.1,
+                _ => all.push(r),
+            }
+        }
+        all
+    }
+}
