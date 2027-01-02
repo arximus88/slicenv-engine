@@ -597,6 +597,10 @@ fn grow(parts: &[Part], d: f64) -> Option<Region> {
 /// What is left of `part` further than `d` from its outline, and whether it may have lost a place
 /// that was too thin.
 fn shrink(part: &Part, d: f64) -> Option<(Vec<Part>, bool)> {
+    let b = frame(part);
+    if ((b[2] - b[0]).min(b[3] - b[1]) as f64) < 2.0 * d {
+        return Some((Vec::new(), true));
+    }
     let mut edges = Vec::new();
     let tight = strips(part, d, &mut edges);
     let left = resolve(edges, Rule::AtLeast(1))?;

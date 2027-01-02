@@ -285,7 +285,20 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], shelves: &[&[Part]], need: &Need
             lowest.push(if k > 0 && of[k] == of[k - 1] { None } else { Some(contours::outset(&all, need.beside)?) });
         }
     }
-    let mut places: Vec<Place> = vec![Place { body: Vec::new(), skin: Vec::new(), floors: 0, turned: false }];
+    // What is left of `parts` in layer `j` beside the shapes `done`, of which the first one is its own.
+    let room = |j: usize, done: &[usize], parts: &[Part], forbidden: &[Part]| -> Option<Vec<Part>> {
+        if parts.is_empty() {
+            return Some(Vec::new());
+        }
+        let mut left = contours::without(parts, &contours::outset(&shapes[of[j]], need.beside)?)?;
+        for &s in done.iter().skip(1) {
+            left = contours::without(&left, &shapes[s])?;
+        }
+        clean(&contours::without(&left, forbidden)?, need.line, least)
+    };
+    // From the top down only what goes down upright, which depends on the layer above. The rest of each place comes
+    // later, many at once: its layer, the shapes near it, and what is upright there.
+    let mut jobs: Vec<(usize, Vec<usize>, Vec<Part>)> = Vec::new();
     let mut which = vec![0; n];
     let mut now: Vec<Part> = Vec::new();
     // The layers that the last place depends on.
@@ -315,62 +328,59 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], shelves: &[&[Part]], need: &Need
             now = contours::covered(&contours::joined(&now)?, &[plate.as_slice()])?;
             now = contours::without(&now, closed)?;
         }
-        let walls = contours::outset(&shapes[of[j]], need.beside)?;
         let mut done = vec![of[j]];
         for &s in &key {
             if s != usize::MAX && !done.contains(&s) {
                 done.push(s);
             }
         }
-        let room = |parts: &[Part], forbidden: &[Part]| -> Option<Vec<Part>> {
-            let mut left = contours::without(parts, &walls)?;
-            for &s in done.iter().skip(1) {
-                left = contours::without(&left, &shapes[s])?;
-            }
-            clean(&contours::without(&left, forbidden)?, need.line, least)
-        };
-        now = room(&now, forbidden)?;
+        now = room(j, &done, &now, forbidden)?;
         grown = tree;
+        jobs.push((j, done, now.clone()));
+        which[j] = jobs.len();
+        last = key;
+    }
+    let made = threads::all(jobs.len(), |i| {
+        let (j, done, upright) = (jobs[i].0, &jobs[i].1, &jobs[i].2);
         // The branches do not become a part of what goes on down upright.
-        let upright = now.clone();
-        if tree {
+        let mut now = upright.clone();
+        if !branches[j].is_empty() || !roofs[j].is_empty() {
             let mut all = branches[j].clone();
             all.extend(roofs[j].iter().cloned());
             let all = contours::without(&contours::covered(&contours::joined(&all)?, &[plate.as_slice()])?, closed)?;
             // Branches know by themselves where they may stand.
-            now.append(&mut room(&all, none)?);
+            now.append(&mut room(j, done, &all, none)?);
             now = contours::joined(&now)?;
         }
-        let mut tops: Vec<Part> = std::mem::take(&mut roofs[j]);
+        if j == 0 && !now.is_empty() {
+            // All of it, and wider, so that it stays on the plate.
+            let mut wide = contours::outset(if need.tree.is_some() { upright } else { &now }, FOOT)?;
+            wide.extend(now.iter().cloned());
+            wide.extend(feet.iter().cloned());
+            let wide = contours::covered(&contours::joined(&wide)?, &[plate.as_slice()])?;
+            let wide = contours::without(&wide, closed)?;
+            let mut left = contours::without(&wide, &contours::outset(&shapes[of[0]], need.beside)?)?;
+            for &s in done {
+                // The part may be wider just above, too.
+                left = contours::without(&left, &shapes[s])?;
+            }
+            return Some(Place { body: clean(&left, need.first_line, least)?, skin: Vec::new(), floors: 0, turned: false });
+        }
+        let mut tops: Vec<Part> = roofs[j].clone();
         for i in 0..need.skin {
             if j + i < n {
                 tops.extend(held[j + i].iter().cloned());
             }
         }
         let skin = if tops.is_empty() { Vec::new() } else { clean(&contours::covered(&now, &[contours::joined(&tops)?.as_slice()])?, need.line, least)? };
-        let mut body = if skin.is_empty() { now.clone() } else { clean(&contours::without(&now, &skin)?, need.line, least)? };
-        if j == 0 && !now.is_empty() {
-            // All of it, and wider, so that it stays on the plate.
-            let mut wide = contours::outset(if need.tree.is_some() { &upright } else { &now }, FOOT)?;
-            wide.extend(now.iter().cloned());
-            wide.append(&mut feet);
-            let wide = contours::covered(&contours::joined(&wide)?, &[plate.as_slice()])?;
-            let wide = contours::without(&wide, closed)?;
-            let mut left = contours::without(&wide, &contours::outset(&shapes[of[0]], need.beside)?)?;
-            for &s in &done {
-                // The part may be wider just above, too.
-                left = contours::without(&left, &shapes[s])?;
-            }
-            body = clean(&left, need.first_line, least)?;
-            places.push(Place { body, skin: Vec::new(), floors: 0, turned: false });
-        } else {
-            // Every other layer down from the top.
-            let deep = (0..need.skin).find(|&i| j + i < n && ends[j + i]).unwrap_or(0);
-            places.push(Place { body, skin, floors: 0, turned: need.crossed && deep % 2 == 1 });
-        }
-        which[j] = places.len() - 1;
-        now = upright;
-        last = key;
+        let body = if skin.is_empty() { now } else { clean(&contours::without(&now, &skin)?, need.line, least)? };
+        // Every other layer down from the top.
+        let deep = (0..need.skin).find(|&i| j + i < n && ends[j + i]).unwrap_or(0);
+        Some(Place { body, skin, floors: 0, turned: need.crossed && deep % 2 == 1 })
+    });
+    let mut places: Vec<Place> = vec![Place { body: Vec::new(), skin: Vec::new(), floors: 0, turned: false }];
+    for place in made {
+        places.push(place?);
     }
     // Where it had to make way for the part, what is above stands on nothing.
     for j in 1..n {
@@ -384,21 +394,24 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], shelves: &[&[Part]], need: &Need
         if j > need.below {
             below.push(&shapes[of[j - 1 - need.below]]);
         }
-        let mut lost: Vec<Part> = Vec::new();
         let near: Vec<Vec<[i64; 4]>> = below.iter().map(|parts| parts.iter().map(contours::frame).collect()).collect();
-        for part in &all {
-            let mut stands = false;
+        let stands = |part: &Part| -> Option<bool> {
             let b = contours::frame(part);
             for (parts, frames) in below.iter().zip(near.iter()) {
                 // Looking at all of them for each branch would take too long.
                 let close: Vec<Part> = (0..parts.len()).filter(|&i| contours::overlap(b, frames[i], 0)).map(|i| parts[i].clone()).collect();
-                if stands || close.is_empty() {
-                    continue;
-                }
                 // It has to lie on something, not only to touch its side.
-                stands = contours::covered(std::slice::from_ref(part), &[close.as_slice()])?.iter().map(contours::area).sum::<f64>() > least / 5.0;
+                if !close.is_empty() && contours::covered(std::slice::from_ref(part), &[close.as_slice()])?.iter().map(contours::area).sum::<f64>() > least / 5.0 {
+                    return Some(true);
+                }
             }
-            if !stands {
+            Some(false)
+        };
+        // For a few of them more threads are not worth it.
+        let found: Vec<Option<bool>> = if all.len() < 64 { all.iter().map(stands).collect() } else { threads::all(all.len(), |i| stands(&all[i])) };
+        let mut lost: Vec<Part> = Vec::new();
+        for (part, stands) in all.iter().zip(found) {
+            if !stands? {
                 lost.push(part.clone());
             }
         }
