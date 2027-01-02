@@ -122,8 +122,38 @@ priv fn alone(contours: Contours, i: u64, stack: Stack, k: u64, p: Printer, mut 
     if k + 1 == stack.of.len() { return true }
     if stack.of[k + 1] == stack.of[k] { return false }
     let one = island(contours, i)
-    let covered = common(one, layer_shape(stack, k + 1), mut w)?
+    let above = layer_shape(stack, k + 1)
+    if has_room_in(one, above, 0.0005 * p.paces[OUTER].width.to_f64(), mut w) { return false }
+    let covered = common(one, above, mut w)?
     inset(covered, 0.0005 * p.paces[OUTER].width.to_f64(), mut w).rings.is_empty()
+}
+
+// Whether there is surely a place in both, `half` wide on all sides. A few
+// points well inside the island `one` are tried.
+priv fn has_room_in(one: Contours, other: Contours, half: f64, mut w: Bench) -> bool {
+    let tries: [f64; 3] = [4.0, 2.0, 1.25]
+    for deep in tries {
+        let core = inset(one, deep * half, mut w)
+        let n = core.points.len()
+        for i in 0..std.num.min(n, 6u64) {
+            let p = core.points[i * n / std.num.min(n, 6u64)]
+            if is_deep(other, p, 1.1 * half) && is_deep(one, p, 1.1 * half) { return true }
+        }
+    }
+    false
+}
+
+// Whether `p` is in it and nowhere closer than `by` to its outline.
+priv fn is_deep(c: Contours, p: Point, by: f64) -> bool {
+    for ring in c.rings {
+        if p.x < ring.lo.x - by || p.x > ring.hi.x + by || p.y < ring.lo.y - by || p.y > ring.hi.y + by { continue }
+        let a = c.points[ring.end - 1]
+        for b in c.points.view_of()[ring.begin..ring.end] {
+            if off_edge2(p, Segment { a, b }) < by * by { return false }
+            a = b
+        }
+    }
+    covers(c, p)
 }
 
 priv fn draw_layer(stack: Stack, k: u64, p: Printer, mut w: Bench) -> Drawing fails { Invalid } {
@@ -533,8 +563,10 @@ priv fn shrunk(c: Contours, by: f64, mut w: Bench) -> Core {
 priv fn is_over(c: Contours, mut core: Core) -> bool {
     for ring in c.rings {
         let a = c.points[ring.end - 1]
+        let side: i64 = 0
         for b in c.points.view_of()[ring.begin..ring.end] {
-            if side_of(mut core.around, a, b, 0.001) <= 0 { return false }
+            side = side_after(mut core.around, a, b, 0.001, side)
+            if side <= 0 { return false }
             a = b
         }
     }

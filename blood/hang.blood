@@ -172,7 +172,12 @@ priv fn outside(mut o: Outline, p: Point, far: f64) -> f64 {
 // 1 if all of the line from `a` to `b` is outside, -1 if it is inside, and 0
 // if it may be less than `away` from the outline. That must be no more than
 // the size of the squares.
-priv fn side_of(mut o: Outline, a: Point, b: Point, away: f64) -> i64 {
+@inline
+priv fn side_of(mut o: Outline, a: Point, b: Point, away: f64) -> i64 { side_after(mut o, a, b, away, 0) }
+
+// The same for a line that begins where one on side `before` ends. That one
+// did not cross the outline, so nobody has to look for the side again.
+priv fn side_after(mut o: Outline, a: Point, b: Point, away: f64, before: i64) -> i64 {
     let lo = Point { x: least(a.x, b.x) - away, y: least(a.y, b.y) - away }
     let hi = Point { x: most(a.x, b.x) + away, y: most(a.y, b.y) + away }
     if o.edges.is_empty() || lo.x > o.high.x || lo.y > o.high.y || hi.x < o.low.x || hi.y < o.low.y { return 1 }
@@ -189,7 +194,7 @@ priv fn side_of(mut o: Outline, a: Point, b: Point, away: f64) -> i64 {
             return 0
         }
     }
-    if outside(mut o, a, away) > 0.0 { 1 } else { -1 }
+    if before != 0 { before } else if outside(mut o, a, away) > 0.0 { 1 } else { -1 }
 }
 
 // The speed and the fan of a piece of a line.
