@@ -227,6 +227,9 @@ priv struct Printer {
     // How far the nozzle stays away from other parts on the way past them,
     // in micrometres, or 0 to go straight over them.
     around: f64
+    // By which part the speed of the visible walls may change from one layer
+    // to the next, or 0 if that does not matter.
+    even: f64
     // Whether short of a wall the filament stays where it is between two
     // lines of sparse infill.
     lazy: bool
@@ -703,6 +706,9 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         "sacrificiallayer" => .Some(.Closed),
         _ => .None,
     }
+    let even = within_or(c, "wall_speed_change", 0.0, 100.0, 0.0)? / 100.0
+    // Slower than that it would take more layers than are known.
+    if even > 0.0 { even = most(even, 0.01) }
     let shore: Option<Shore> = .None
     if is_on(c, "arc_overhangs") {
         shore = .Some(Shore {
@@ -803,6 +809,7 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         return_speed: if return_speed > 0.0 { return_speed } else { retract_speed }
         least_travel: within_or(c, "retraction_minimum_travel", 0.0, 100.0, 0.0)?
         around: 1000.0 * within_or(c, "travel_around", 0.0, 50.0, 0.0)?
+        even
         lazy: is_on(c, "reduce_infill_retraction")
         pull_up: first_value(c, "retract_when_changing_layer").is_empty() || is_on(c, "retract_when_changing_layer")
         hop: micrometres(within_or(c, "z_hop", 0.0, 5.0, 0.0)?)

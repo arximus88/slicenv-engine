@@ -31,6 +31,8 @@ priv enum Kind {
 @derive(Copy)
 priv struct Act {
     kind: Kind
+    // Whether it draws a visible wall.
+    seen: bool = false
     to: XY = XY { x: 0, y: 0 }
     // Filament in hundredths of a micrometre.
     e: i64 = 0
@@ -480,6 +482,7 @@ priv fn draw(mut n: Pen, f: u64, pace: Pace, p: Printer) {
             let e = whole(sum * scale)
             n.steps.push(Act {
                 kind: if arc.left { .Left } else { .Right }
+                seen: f == OUTER
                 to: n.points[i - 1], e: e - before, length: d, speed
                 a: packed(arc.centre.x - a.x), b: packed(arc.centre.y - a.y)
             })
@@ -492,7 +495,7 @@ priv fn draw(mut n: Pen, f: u64, pace: Pace, p: Printer) {
         if d == 0.0 { continue }
         sum += d
         let e = whole(sum * scale)
-        n.steps.push(Act { kind: .Draw, to, e: e - before, length: d, speed })
+        n.steps.push(Act { kind: .Draw, seen: f == OUTER, to, e: e - before, length: d, speed })
         before = e
     }
     if blown { n.steps.push(Act { kind: .Blow, a: 0 }) }
@@ -620,9 +623,9 @@ priv fn slant(mut n: Pen, f: u64, pace: Pace, q: [XY], up: bool, s: Scarf, p: Pr
         let e = whole(sum * scale)
         if up {
             let z = n.top - whole((1.0 - s.start) * (1.0 - least(way / whole_way, 1.0)) * h.to_f64()).to_u64()
-            n.steps.push(Act { kind: .Slant, to: q[i], e: e - before, length: d, speed, a: z })
+            n.steps.push(Act { kind: .Slant, seen: f == OUTER, to: q[i], e: e - before, length: d, speed, a: z })
             n.z = z
-        } else { n.steps.push(Act { kind: .Draw, to: q[i], e: e - before, length: d, speed }) }
+        } else { n.steps.push(Act { kind: .Draw, seen: f == OUTER, to: q[i], e: e - before, length: d, speed }) }
         before = e
     }
     n.used += before
