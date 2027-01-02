@@ -30,6 +30,10 @@ priv struct Need {
     step: f64
     skin_step: f64
     floor_step: f64
+    // The same for ironing what the part will lie on, or 0 for none, and how
+    // far it stays away from the edge.
+    iron: f64
+    iron_edge: f64
     // Whether the lines there cross those of the next layer, so that they
     // come off in one piece.
     crossed: bool
@@ -794,5 +798,21 @@ priv fn draw_skin(place: Place, n: Need, mut w: Bench) -> Paths {
         let part = island(place.floor, i)
         draw_ringed(part, inset(part, 1.5 * n.line, mut w), n.floor_step, sin, true, n, mut w, mut out)
     }
+    out
+}
+
+// Lines for ironing the skin of layer `k`, where nothing of the support is on
+// it in the next one. They go across those of the skin: along them some
+// would be over the gaps.
+priv fn draw_prop_iron(place: Place, all: Support, k: u64, n: Need, mut w: Bench) -> Paths fails { Invalid } {
+    let out = Paths {}
+    if n.iron <= 0.0 || place.skin.rings.is_empty() { return out }
+    let seen = inset(place.skin, n.iron_edge, mut w)
+    if k + 1 < all.of.len() && all.of[k + 1] != NONE {
+        let above = all.places[all.of[k + 1]]
+        let bare = without(without(place.skin, above.skin, mut w)?, above.body, mut w)?
+        seen = common(seen, opened(bare, 0.5 * n.line, mut w)?, mut w)?
+    }
+    draw_lines(seen, n.iron, HALF_ROOT, if place.turned { -HALF_ROOT } else { HALF_ROOT }, true, false, 0.5, mut out)
     out
 }

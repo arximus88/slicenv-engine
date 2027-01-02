@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Supports, refusal and ignored settings, jerk, z-hops, retraction, speeds, flow, fans and travel order.
 import { Print, check, dist, max, min, pairs, range, round, same, stl, sum, type Line, type Point, type Triangle } from "../gcode";
-import { SUPPORT, block, box, gcode, prism, report, sliced, test, type Settings } from "./scene";
+import { IN_BLOOD, SUPPORT, block, box, gcode, prism, report, sliced, test, type Settings } from "./scene";
 
 const sortedKeys = (m: Map<number, unknown>) => [...m.keys()].sort((a, b) => a - b);
 
@@ -376,7 +376,7 @@ test("slice is silent about nothing", () => {
     same(left({ set_other_flow_ratios: "1", overhang_flow_ratio: "0.9" }), ["overhang_flow_ratio"]) &&
       same(left({ overhang_flow_ratio: "0.9" }), []),
   );
-  check(same(left({ support_ironing: "1" }), []) && same(left({ ...SUPPORT, support_ironing: "1" }), ["support_ironing"]));
+  check(same(left({ support_ironing: "1" }), []) && same(left({ ...SUPPORT, support_ironing: "1" }), IN_BLOOD ? [] : ["support_ironing"]));
 });
 
 test("slice jerk", () => {

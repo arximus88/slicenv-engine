@@ -1164,10 +1164,12 @@ priv fn prop_tour(mut n: Pen, f: u64, paths: Paths, place: Place, p: Printer) ->
     which
 }
 
-priv fn draw_place(mut n: Pen, d: Drawing, place: Place, need: Need, starts: [Start], mut below: Outline, p: Printer) {
+// `all` is the whole support.
+priv fn draw_place(mut n: Pen, d: Drawing, place: Place, all: Support, need: Need, starts: [Start], mut below: Outline, p: Printer) fails { Invalid } {
     let w = Bench {}
     draw_all_of(mut n, d, PROP, draw_body(place, need, n.layer == 0, mut w), place, starts, mut below, p)
     draw_all_of(mut n, d, PROP_SKIN, draw_skin(place, need, mut w), place, starts, mut below, p)
+    draw_all_of(mut n, d, PROP_IRON, draw_prop_iron(place, all, n.layer, need, mut w)?, place, starts, mut below, p)
 }
 
 // Whether only the last layer of an object is ironed, and this is not that of
@@ -1180,7 +1182,7 @@ priv fn ends_later(stack: Stack, k: u64, l: u32, job: Known) -> bool {
 
 // Prints the parts of a layer object by object, each in a block of its own
 // with the support that holds it.
-priv fn draw_objects(mut n: Pen, d: Drawing, starts: [Start], stack: Stack, turned: bool, inwards: bool, mut below: Outline, job: Known) {
+priv fn draw_objects(mut n: Pen, d: Drawing, starts: [Start], stack: Stack, turned: bool, inwards: bool, mut below: Outline, job: Known) fails { Invalid } {
     let p = job.printer
     let k = n.layer
     let owners = job.labels.parts[stack.of[k] - stack.base]
@@ -1201,7 +1203,7 @@ priv fn draw_objects(mut n: Pen, d: Drawing, starts: [Start], stack: Stack, turn
         if l > 0 {
             cross_border(mut n, "; start printing object, unique label id: ${job.labels.names[l.to_u64() - 1]}\nM624 ${mask_of(l)}\n", p)
             if propped {
-                if p.support is .Some(need) { draw_place(mut n, d, part_of_place(job.support.places[job.support.of[k]], job.labels.props[k], l), need, starts, mut below, p) }
+                if p.support is .Some(need) { draw_place(mut n, d, part_of_place(job.support.places[job.support.of[k]], job.labels.props[k], l), job.support, need, starts, mut below, p)? }
             }
         }
         for m in 0..way.len() {
@@ -1275,9 +1277,9 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
     if k < job.support.of.len() && job.support.of[k] != NONE {
         if p.support is .Some(need) {
             let place = job.support.places[job.support.of[k]]
-            if !several { draw_place(mut n, d, place, need, starts, mut below, p) }
+            if !several { draw_place(mut n, d, place, job.support, need, starts, mut below, p)? }
             // What holds several objects is in no block.
-            else { draw_place(mut n, d, part_of_place(place, job.labels.props[k], 0), need, starts, mut below, p) }
+            else { draw_place(mut n, d, part_of_place(place, job.labels.props[k], 0), job.support, need, starts, mut below, p)? }
         }
     }
     // From a brim the way goes inwards.
@@ -1290,7 +1292,7 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
     let turned = k & 1 == 1
     if n.begun && n.known && count > 0 { turned = way2(n.at, d.order.middles[way[count - 1].to_u64()]) < way2(n.at, d.order.middles[way[0].to_u64()]) }
     if several {
-        draw_objects(mut n, d, starts, stack, turned, inwards, mut below, job)
+        draw_objects(mut n, d, starts, stack, turned, inwards, mut below, job)?
         // Here no object is left out with it.
         if may_move(lapse) { get_clear(mut n, p) }
         insert_own(mut n, lapse)
