@@ -22,6 +22,9 @@ priv struct Drawing {
     // The part of the layer that each wall belongs to.
     outer_of: Vec<u32> = []
     inner_of: Vec<u32> = []
+    // How wide each piece of the inner walls is, from each point to the next
+    // one. 0 stands for the usual width. Empty if all have that.
+    wide: Vec<u64> = []
     order: Order = Order {}
     // The ways of the nozzle that only make the top smooth.
     iron: Paths = Paths {}
@@ -135,6 +138,7 @@ priv fn draw_layer(stack: Stack, k: u64, p: Printer, mut w: Bench) -> Drawing fa
 
 priv fn draw_sorted(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: Bench) -> Drawing fails { Invalid } {
     let out = draw_parts(contours, stack, k, p, mut w)?
+    spread_walls(mut out, 1000.0 * spacing(paces_of(p, k)[INNER].width, height_of(p.shell, k)), paces_of(p, k)[INNER].width, height_of(p.shell, k), 1000.0 * p.beads.spread)
     seat_rings(mut out.single, p)
     if p.iron is .Some(i) { draw_iron(contours, stack, k, i, p, mut w, mut out)? }
     find_order(contours, mut out)

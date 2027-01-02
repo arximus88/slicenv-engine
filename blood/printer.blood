@@ -866,6 +866,7 @@ priv fn read_beads(c: Config, nozzle: f64, outer: f64) -> Beads fails { Invalid 
         return Beads {
             outer: least(most(2.0 * narrow / outer, 1.05), 1.7), inner: 1.7, thinnest: least(most(thin, 0.05), nozzle), narrow
             first_narrow: least_bead(c, "initial_layer_min_bead_width", nozzle)?
+            spread: narrow
         }
     }
     if is_on(c, "detect_thin_wall") { return Beads { outer: 1.7, inner: 1.7, thinnest: third, narrow: third, first_narrow: third } }

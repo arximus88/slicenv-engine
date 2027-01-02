@@ -1,0 +1,521 @@
+// SPDX-License-Identifier: Apache-2.0
+// Wider inner walls instead of a thin line between them. Where a gap is
+// narrow and has an inner wall on both sides, each of them takes half of it:
+// it gets that much wider and moves to the middle of the gap by half of that.
+// The plastic stays the same, and the nozzle has one line less to go to.
+// All lengths are in micrometres, as Rattle has them, and so are the limits.
+namespace slicenv
+
+// How far apart the places are that are looked at.
+priv const PACE_LONG: f64 = 100.0
+// A gap takes part only if it is that long, in places, and what is left of
+// it is a line only if it is that long.
+priv const LONG_ENOUGH: u64 = 8
+priv const LEFT_OVER: u64 = 4
+// The least side of the squares in which the places of the gaps are found.
+priv const SQUARE: f64 = 2500.0
+// How far a wall may be from where it belongs beside a gap, in lines.
+priv const ASTRAY: f64 = 0.2
+// A gap that is as long and ends this near to infill on both sides takes the
+// nozzle there, which would go without printing. In millimetres.
+priv const FAR_AWAY: f64 = 20.0
+priv const AT_INFILL: f64 = 4.0
+
+// A place in the middle of a gap, and where the gap goes there.
+@derive(Copy)
+priv struct Nook {
+    at: Point
+    way: Point
+    wide: f64
+    strip: u64
+    // Whether there is a wall to the left and to the right.
+    left: bool = false
+    right: bool = false
+    taken: bool = false
+}
+
+// A place on a wall. `inward` is as far as a corner has to move for its
+// sides to move by 1, and `more` what it gets of the gap beside it.
+@derive(Copy)
+priv struct Ledge { at: Point, inward: Point, nook: u64, more: f64 = 0.0 }
+
+// The nooks in each square: the first one of each, and the next after each.
+priv struct Squares { lo: Point, side: f64, across: i64, high: i64, first: Vec<u64>, next: Vec<u64> }
+
+@inline
+priv fn point_of(p: XY) -> Point { Point { x: p.x.to_f64(), y: p.y.to_f64() } }
+
+@inline
+priv fn way_long(a: Point, b: Point) -> f64 { dot(sub(b, a), sub(b, a)).sqrt() }
+
+@inline
+priv fn nearest_xy(p: Point) -> XY { XY { x: whole(p.x), y: whole(p.y) } }
+
+// Gives the gaps up to `limit` wide to the inner walls, whose middles are
+// `line` apart and that are `width` wide. Lines are `height` high.
+priv fn spread_walls(mut d: Drawing, line: f64, width: u64, height: u64, limit: f64) {
+    let inner = d.groups[INNER]
+    if limit <= 0.0 || d.gaps.lines.ends.is_empty() || inner.ends.is_empty() { return }
+    // A line that fills a gap has round sides, so it is that much wider.
+    let bulge = height.to_f64() * 0.21460183660255172
+    let nooks: Vec<Nook> = []
+    let ends: Vec<u64> = []
+    for s in 0..d.gaps.lines.ends.len() {
+        let from = path_start(d.gaps.lines, s)
+        let to = d.gaps.lines.ends[s]
+        let some = for i in from..(to - 1) { if d.gaps.widths[i].to_f64() - bulge <= limit + 0.5 { break true } } else { false }
+        if some && !leads_on(d, d.gaps.lines.points[from], d.gaps.lines.points[to - 1]) { add_nooks(d.gaps, s, bulge, mut nooks) }
+        ends.push(nooks.len())
+    }
+    if nooks.is_empty() { return }
+    let squares = sort_nooks(nooks)
+    let ledges: Vec<Vec<Ledge>> = []
+    for w in 0..inner.ends.len() {
+        let all = ledges_of(whole_of(inner, w.to_u32()), nooks, squares, line)
+        for q in all {
+            if q.nook == NONE { continue }
+            let s = nooks[q.nook]
+            let left = cross(s.way, sub(q.at, s.at)) > 0.0
+            // The places on the wall are not across from those in the gap.
+            for k in (if q.nook > 2 { q.nook - 2 } else { 0u64 })..std.num.min(q.nook + 3, nooks.len()) {
+                if nooks[k].strip != s.strip { continue }
+                if left { nooks[k].left = true } else { nooks[k].right = true }
+            }
+        }
+        ledges.push(move all)
+    }
+    let from: u64 = 0
+    for to in ends {
+        if to > from { take_nooks(mut nooks, from, to, limit) }
+        from = to
+    }
+    let any = for s in nooks { if s.taken { break true } } else { false }
+    if !any { return }
+
+    // The walls as they are now. 0 stands for the usual width.
+    let moved = Paths {}
+    let wide: Vec<u64> = []
+    let touched: Vec<bool> = []
+    for w in 0..inner.ends.len() {
+        let changed = shift_wall(mut ledges[w], nooks, width, mut moved, mut wide)
+        if !changed { for q in whole_of(inner, w.to_u32()) { moved.points.push(q); wide.push(0) } }
+        moved.ends.push(moved.points.len())
+        touched.push(changed)
+    }
+    let rest = Strips {}
+    from = 0
+    for s in 0..ends.len() {
+        let to = ends[s]
+        let taken = for i in from..to { if nooks[i].taken { break true } } else { false }
+        if taken { add_remains(nooks.view_of()[from..to], bulge, mut rest) } else {
+            for i in path_start(d.gaps.lines, s)..d.gaps.lines.ends[s] { rest.lines.points.push(d.gaps.lines.points[i]); rest.widths.push(d.gaps.widths[i]) }
+            rest.lines.ends.push(rest.lines.points.len())
+        }
+        from = to
+    }
+    // Rounding may make a wall meet something where the gap ends.
+    if runs_into(d, moved, touched, rest.lines) { return }
+    d.groups[INNER] = move moved
+    d.wide = move wide
+    d.gaps = move rest
+}
+
+// Whether a gap is long and goes from one place with infill to another.
+priv fn leads_on(d: Drawing, a: XY, b: XY) -> bool {
+    if apart(a, b) < FAR_AWAY { return false }
+    for p in [a, b] {
+        let near = false
+        for f in OVER..=SPARSE {
+            let paths = d.groups[f]
+            for i in 0..paths.ends.len() {
+                let q = whole_of(paths, i.to_u32())
+                for j in 1..q.len() { if off2(p, q[j - 1], q[j]) <= 1000000.0 * AT_INFILL * AT_INFILL { near = true; break } }
+                if near { break }
+            }
+            if near { break }
+        }
+        if !near { return false }
+    }
+    true
+}
+
+priv fn add_nooks(gaps: Strips, strip: u64, bulge: f64, mut out: Vec<Nook>) {
+    let from = path_start(gaps.lines, strip)
+    let to = gaps.lines.ends[strip]
+    for i in from..(to - 1) {
+        let a = point_of(gaps.lines.points[i])
+        let b = point_of(gaps.lines.points[i + 1])
+        let long = way_long(a, b)
+        if long < 1.0 { continue }
+        let way = Point { x: (b.x - a.x) / long, y: (b.y - a.y) / long }
+        let pieces = most((long / PACE_LONG).ceil(), 1.0)
+        // The last piece ends with a place of its own.
+        let count = pieces.to_u64() + (if i + 2 == to { 1 } else { 0 })
+        for k in 0..count {
+            let u = long * k.to_f64() / pieces
+            out.push(Nook { at: Point { x: a.x + way.x * u, y: a.y + way.y * u }, way, wide: most(gaps.widths[i].to_f64() - bulge, 0.0), strip })
+        }
+    }
+}
+
+priv fn sort_nooks(nooks: [Nook]) -> Squares {
+    let lo = nooks[0].at
+    let hi = lo
+    for s in nooks {
+        lo = Point { x: least(lo.x, s.at.x), y: least(lo.y, s.at.y) }
+        hi = Point { x: most(hi.x, s.at.x), y: most(hi.y, s.at.y) }
+    }
+    // Not too many of them on a big plate.
+    let side = most(SQUARE, most(hi.x - lo.x, hi.y - lo.y) / 250.0)
+    let across = ((hi.x - lo.x) / side).to_i64() + 1
+    let high = ((hi.y - lo.y) / side).to_i64() + 1
+    let out = Squares { lo, side, across, high, first: Vec.filled((across * high).to_u64(), NONE), next: [] }
+    for i in 0..nooks.len() {
+        let n = (((nooks[i].at.y - lo.y) / side).to_i64() * across + ((nooks[i].at.x - lo.x) / side).to_i64()).to_u64()
+        out.next.push(out.first[n])
+        out.first[n] = i
+    }
+    out
+}
+
+// The squares in which nooks may be that are less than `SQUARE` away from
+// the box: from and to which column and row. Nothing if the last is less.
+priv fn squares_near(s: Squares, lo: Point, hi: Point) -> (i64, i64, i64, i64) {
+    let x0 = ((lo.x - s.lo.x) / s.side).floor().to_i64() - 1
+    let y0 = ((lo.y - s.lo.y) / s.side).floor().to_i64() - 1
+    let x1 = ((hi.x - s.lo.x) / s.side).floor().to_i64() + 1
+    let y1 = ((hi.y - s.lo.y) / s.side).floor().to_i64() + 1
+    (std.num.max(x0, 0), std.num.max(y0, 0), std.num.min(x1, s.across - 1), std.num.min(y1, s.high - 1))
+}
+
+priv fn has_nooks(s: Squares, lo: Point, hi: Point) -> bool {
+    let (x0, y0, x1, y1) = squares_near(s, lo, hi)
+    let y = y0
+    while y <= y1 {
+        let x = x0
+        while x <= x1 {
+            if s.first[(y * s.across + x).to_u64()] != NONE { return true }
+            x += 1
+        }
+        y += 1
+    }
+    false
+}
+
+// Places along a wall: its corners, and others between them where a gap is
+// near. None if there is no gap near to all of it.
+priv fn ledges_of(p: [XY], nooks: [Nook], squares: Squares, line: f64) -> Vec<Ledge> {
+    let out: Vec<Ledge> = []
+    let n = p.len()
+    if n < 3 { return out }
+    let lo = point_of(p[0])
+    let hi = lo
+    for q in p {
+        let r = point_of(q)
+        lo = Point { x: least(lo.x, r.x), y: least(lo.y, r.y) }
+        hi = Point { x: most(hi.x, r.x), y: most(hi.y, r.y) }
+    }
+    if !has_nooks(squares, lo, hi) { return out }
+    let before = inward_of(p[n - 1], p[0])
+    for i in 0..n {
+        let a = point_of(p[i])
+        let b = point_of(p[next(i, n)])
+        let own = inward_of(p[i], p[next(i, n)])
+        // A sharp corner would go too far.
+        let part = 1.0 / most(1.0 + dot(before, own), 0.5)
+        let corner = Point { x: (before.x + own.x) * part, y: (before.y + own.y) * part }
+        before = own
+        let near = has_nooks(squares, Point { x: least(a.x, b.x), y: least(a.y, b.y) }, Point { x: most(a.x, b.x), y: most(a.y, b.y) })
+        let count = if near { most((way_long(a, b) / PACE_LONG).ceil(), 1.0) } else { 1.0 }
+        for k in 0..count.to_u64() {
+            let t = k.to_f64() / count
+            let at = Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+            let inward = if k == 0 { corner } else { own }
+            out.push(Ledge { at, inward, nook: if near { nook_beside(at, inward, nooks, squares, line) } else { NONE } })
+        }
+    }
+    out
+}
+
+// To the left of the way from `a` to `b`, where the part is.
+@inline
+priv fn inward_of(a: XY, b: XY) -> Point {
+    let v = way_between(a, b)
+    let long = most(dot(v, v).sqrt(), 0.000000001)
+    Point { x: -v.y / long, y: v.x / long }
+}
+
+// The nook in the middle of the gap that the wall at `at` is beside.
+priv fn nook_beside(at: Point, inward: Point, nooks: [Nook], s: Squares, line: f64) -> u64 {
+    let stretch = most(dot(inward, inward).sqrt(), 0.000000001)
+    let best = NONE
+    let nearest = std.f64.INFINITY
+    let (x0, y0, x1, y1) = squares_near(s, at, at)
+    let y = y0
+    while y <= y1 {
+        let x = x0
+        while x <= x1 {
+            let i = s.first[(y * s.across + x).to_u64()]
+            x += 1
+            while i != NONE {
+                let v = sub(nooks[i].at, at)
+                let d = dot(v, v).sqrt()
+                // Across the gap, and as far from its middle as a wall beside
+                // it is.
+                if (d < nearest || (d == nearest && i < best)) && dot(v, inward) / stretch >= 0.8 * d && (d - 0.5 * (nooks[i].wide + line) * stretch).abs() <= ASTRAY * line {
+                    best = i
+                    nearest = d
+                }
+                i = s.next[i]
+            }
+        }
+        y += 1
+    }
+    best
+}
+
+// Marks those of one gap that the walls take.
+priv fn take_nooks(mut nooks: Vec<Nook>, first: u64, end: u64, limit: f64) {
+    let n = end - first
+    let fits = Vec.with_capacity<bool>(n)
+    for i in first..end { fits.push(nooks[i].wide <= limit + 0.5 && nooks[i].left && nooks[i].right) }
+    // What does not fit for a moment goes with the rest, unless a wall is
+    // missing there. Then what fits only for a moment goes, too.
+    for round in 0..3u64 {
+        let what = round == 1
+        let shortest: u64 = if round == 0 { 5 } else { LONG_ENOUGH }
+        let from: u64 = 0
+        while from < n {
+            let to = from
+            while to < n && fits[to] == fits[from] { to += 1 }
+            if fits[from] == what && to - from < shortest {
+                let good = true
+                if !what {
+                    for i in from..to {
+                        let s = nooks[first + i]
+                        if s.wide > 1.3 * limit || (round == 2 && !(s.left && s.right)) { good = false }
+                    }
+                    // A short end would be a dot on its own.
+                    let inner = from > 0 && to < n
+                    if good && !inner { good = for f in fits { if f { break true } } else { false } }
+                }
+                if good { for i in from..to { fits[i] = !what } }
+            }
+            from = to
+        }
+    }
+    for i in 0..n { nooks[first + i].taken = fits[i] }
+}
+
+// Adds the wall through `all` after it has got its part of the gaps, and the
+// width of each piece of it. Whether it has changed; if not, adds nothing.
+priv fn shift_wall(mut all: Vec<Ledge>, nooks: [Nook], width: u64, mut out: Paths, mut wide: Vec<u64>) -> bool {
+    let n = all.len()
+    if n < 3 { return false }
+    // -1 where there is no gap.
+    let found = Vec.with_capacity<f64>(n)
+    let any = false
+    for q in all {
+        let has = q.nook != NONE && nooks[q.nook].taken
+        found.push(if has { 0.5 * nooks[q.nook].wide } else { -1.0 })
+        if has { any = true }
+    }
+    if !any { return false }
+    // At a corner the gap is not straight across, so it is as between its
+    // neighbours.
+    let filled = Vec.with_capacity<f64>(n)
+    for i in 0..n {
+        if found[i] >= 0.0 { filled.push(found[i]); continue }
+        let after: f64 = -1.0
+        let before: f64 = -1.0
+        for k in 1..5u64 {
+            if after < 0.0 { after = found[(i + k) % n] }
+            if before < 0.0 { before = found[(i + n - k % n) % n] }
+        }
+        filled.push(if after >= 0.0 && before >= 0.0 { 0.5 * (after + before) } else { 0.0 })
+    }
+    let reach = std.num.min((n - 1) / 2, 2)
+    let start: u64 = 0
+    for i in 0..n {
+        let sum = 0.0
+        for k in 0..=(2 * reach) { sum += filled[(i + n + k - reach) % n] }
+        all[i].more = sum / (2 * reach + 1).to_f64()
+        // The start should not be in the middle of a wider piece.
+        if all[i].more < all[start].more { start = i }
+    }
+    let points = Vec.with_capacity<Point>(n + 1)
+    let widths = Vec.with_capacity<f64>(n)
+    for i in 0..=n {
+        let q = all[(start + i) % n]
+        points.push(point_of(nearest_xy(Point { x: q.at.x + 0.5 * q.inward.x * q.more, y: q.at.y + 0.5 * q.inward.y * q.more })))
+        if i < n { widths.push(0.5 * (q.more + all[(start + i + 1) % n].more)) }
+    }
+    let plain = unlooped(points, widths)
+    let even = simpler(plain.points, plain.widths, 25.0, 4.0)
+    if even.points.len() < 4 { return false }
+    for i in 0..even.widths.len() {
+        out.points.push(nearest_xy(even.points[i]))
+        wide.push(if even.widths[i] >= 5.0 { whole((width.to_f64() + even.widths[i]) / 10.0).to_u64() * 10 } else { 0 })
+    }
+    true
+}
+
+// A line whose pieces have a width each.
+priv struct Course { points: Vec<Point>, widths: Vec<f64> }
+
+// Cuts off the small loops that a line gets where it turns and its pieces
+// are shorter than they moved.
+priv fn unlooped(points: [Point], widths: [f64]) -> Course {
+    let out = Course { points: [points[0]], widths: [] }
+    for i in 0..widths.len() {
+        let a = out.points[out.points.len() - 1]
+        let b = points[i + 1]
+        if a == b { continue }
+        let back = out.points.len() - 1
+        let long: f64 = 0.0
+        while back > 1 && long < 1000.0 {
+            back -= 1
+            long += way_long(out.points[back], out.points[back + 1])
+            let hit = crossing(out.points[back - 1], out.points[back], a, b)
+            if hit is .Some(exact) {
+                let x = point_of(nearest_xy(exact))
+                // The end of a ring is at its start.
+                if x == b && b == out.points[0] { continue }
+                out.points.truncate(back)
+                out.widths.truncate(back - 1)
+                if x != out.points[back - 1] {
+                    out.widths.push(widths[i])
+                    out.points.push(x)
+                }
+                a = x
+                back = out.points.len() - 1
+                long = 0.0
+            }
+        }
+        if a != b {
+            out.points.push(b)
+            out.widths.push(widths[i])
+        }
+    }
+    out
+}
+
+// Joins pieces that go on straight but for `off` and are as wide but for
+// `step`.
+priv fn simpler(points: [Point], widths: [f64], step: f64, off: f64) -> Course {
+    let out = Course { points: [points[0]], widths: [] }
+    let from: u64 = 0
+    while from + 1 < points.len() {
+        let to = from + 1
+        let low = widths[from]
+        let high = low
+        let a = points[from]
+        // The line has to pass all points in between, so every one of them
+        // narrows the directions that it may take.
+        let limited = false
+        let right = Point { x: 0.0, y: 0.0 }
+        let left = right
+        while to + 1 < points.len() {
+            low = least(low, widths[to])
+            high = most(high, widths[to])
+            if high - low > step { break }
+            let v = sub(points[to], a)
+            let len2 = dot(v, v)
+            if len2 > off * off {
+                let along = (len2 - off * off).sqrt()
+                let r = Point { x: v.x * along + v.y * off, y: v.y * along - v.x * off }
+                let l = Point { x: v.x * along - v.y * off, y: v.y * along + v.x * off }
+                if !limited || cross(right, r) > 0.0 { right = r }
+                if !limited || cross(left, l) < 0.0 { left = l }
+                limited = true
+            }
+            let d = sub(points[to + 1], a)
+            if limited && (cross(right, d) < 0.0 || cross(d, left) < 0.0 || dot(d, v) < len2) { break }
+            to += 1
+        }
+        let long = 0.0
+        let place = 0.0
+        for i in from..to {
+            let d = way_long(points[i], points[i + 1])
+            long += d
+            place += d * widths[i]
+        }
+        if points[to] != out.points[out.points.len() - 1] {
+            out.points.push(points[to])
+            out.widths.push(if long > 0.0 { place / long } else { widths[from] })
+        }
+        from = to
+    }
+    out
+}
+
+// The parts of a gap that no wall took.
+priv fn add_remains(nooks: [Nook], bulge: f64, mut out: Strips) {
+    let from: u64 = 0
+    while from < nooks.len() {
+        let to = from
+        while to < nooks.len() && nooks[to].taken == nooks[from].taken { to += 1 }
+        if !nooks[from].taken && to - from >= LEFT_OVER {
+            // Up to where the walls have taken the rest.
+            let end = std.num.min(to + 1, nooks.len())
+            let points: Vec<Point> = []
+            let widths: Vec<f64> = []
+            for s in nooks[from..end] {
+                points.push(point_of(nearest_xy(s.at)))
+                widths.push(s.wide)
+            }
+            widths.truncate(widths.len() - 1)
+            let c = simpler(points, widths, 30.0, 12.0)
+            if c.points.len() > 1 {
+                for i in 0..c.points.len() {
+                    out.lines.points.push(nearest_xy(c.points[i]))
+                    out.widths.push(if i < c.widths.len() { whole(c.widths[i] + bulge).to_u64() } else { 0 })
+                }
+                out.lines.ends.push(out.lines.points.len())
+            }
+        }
+        from = to
+    }
+}
+
+// Whether a wall of `moved` that is `touched` goes through itself or through
+// another line of the layer.
+priv fn runs_into(d: Drawing, moved: Paths, touched: [bool], gaps: Paths) -> bool {
+    let pieces: Vec<(Point, Point)> = []
+    // Which wall each piece is of, and which one of it. NONE for the others.
+    let wall: Vec<u64> = []
+    let sieve = Sieve {}
+    for i in 0..moved.ends.len() {
+        let q = whole_of(moved, i.to_u32())
+        for j in 0..q.len() {
+            pieces.push((point_of(q[j]), point_of(q[next(j, q.len())])))
+            wall.push(if touched[i] { i } else { NONE })
+        }
+    }
+    for f in 0..(SPARSE + 1) { if f != INNER { add_pieces(d.groups[f], f == OUTER, mut pieces, mut wall) } }
+    add_pieces(d.single.lines, false, mut pieces, mut wall)
+    add_pieces(gaps, false, mut pieces, mut wall)
+    for (a, b) in pieces { sieve.boxes.push(flat(a, b)) }
+    let _ = sift(mut sieve, std.u64.MAX)
+    for pair in sieve.pairs {
+        let i = pair.a.to_u64()
+        let j = pair.b.to_u64()
+        if wall[i] == NONE && wall[j] == NONE { continue }
+        let (a, b) = pieces[i]
+        let (p, q) = pieces[j]
+        // Neighbours share a corner.
+        if wall[i] == wall[j] && (b == p || q == a) { continue }
+        if crossing(a, b, p, q) is .Some(_) { return true }
+    }
+    false
+}
+
+priv fn add_pieces(paths: Paths, closed: bool, mut pieces: Vec<(Point, Point)>, mut wall: Vec<u64>) {
+    for i in 0..paths.ends.len() {
+        let q = whole_of(paths, i.to_u32())
+        for j in 0..(if closed { q.len() } else { q.len() - 1 }) {
+            pieces.push((point_of(q[j]), point_of(q[next(j, q.len())])))
+            wall.push(NONE)
+        }
+    }
+}
