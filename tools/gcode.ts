@@ -123,7 +123,7 @@ function crosses(a: Point, b: Point, c: Point, d: Point): boolean {
 }
 
 /// A printed line: the millimetres of filament in it, mm/s, mm/s² and the fan from 0 to 255.
-export type Line = { layer: number; feature: string; a: Point; b: Point; feed: number; speed: number; push: number | undefined; fan: number; z: number };
+export type Line = { layer: number; feature: string; over: boolean; a: Point; b: Point; feed: number; speed: number; push: number | undefined; fan: number; z: number };
 /// A way without pulling the filament back: the line of G-code, and how many lines are printed before it.
 export type Way = { layer: number; a: Point; b: Point; line: string; before: number };
 
@@ -151,14 +151,18 @@ export class Print {
     let y: number | undefined;
     let [z, back, speed, layer, fan, depth, top, done] = [0, 0, 0, -1, 0, 0, NaN, 0];
     let [feature, last] = ["", ""];
+    let over = false;
     let push: number | undefined;
     let relative = false;
     for (const line of split(text)) {
       if (line === "; CHANGE_LAYER") {
         layer += 1;
         this.times.push(0);
-      } else if (line.startsWith("; FEATURE:")) feature = line.split(": ")[1]!;
-      else if (line.startsWith("; Z_HEIGHT:")) top = after(line);
+      } else if (line.startsWith("; FEATURE:")) {
+        // Such a part of a wall is still a part of that wall.
+        over = line === "; FEATURE: Overhang wall";
+        if (!over) feature = line.split(": ")[1]!;
+      } else if (line.startsWith("; Z_HEIGHT:")) top = after(line);
       const code = line.split(";")[0]!.trim().split(/\s+/);
       const name = code[0]!;
       if (name === "M622" || name === "M623") depth += name === "M622" ? 1 : -1;
@@ -214,7 +218,7 @@ export class Print {
           check(back === 0 && (layer >= rising ? [z, to[2]].every(v => v > top - 0.41 && v < top + 1e-9) && to[2] >= z : Math.abs(z - top) < 1e-9), line);
           last = feature;
           done = Math.max(done, z);
-          for (const [a, b] of pairs(way)) this.lines.push({ layer, feature, a, b, feed: feed / (way.length - 1), speed: speed / 60, push, fan, z: to[2] });
+          for (const [a, b] of pairs(way)) this.lines.push({ layer, feature, over, a, b, feed: feed / (way.length - 1), speed: speed / 60, push, fan, z: to[2] });
         } else if (feed > 0) {
           check(round(back - feed, 5) <= 0, line);
           back = 0;

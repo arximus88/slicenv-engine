@@ -459,6 +459,7 @@ priv fn draw(mut n: Pen, f: u64, pace: Pace, p: Printer) {
     let sum = 0.0
     let before: i64 = 0
     let blown = false
+    let over = false
     let i: u64 = 1
     while i < n.points.len() {
         let g = if n.gaits.is_empty() { Gait { speed: pace.speed } } else { n.gaits[i - 1] }
@@ -466,6 +467,10 @@ priv fn draw(mut n: Pen, f: u64, pace: Pace, p: Printer) {
         if g.blow != blown {
             blown = g.blow
             n.steps.push(Act { kind: .Blow, a: if blown { 1 } else { 0 } })
+        }
+        if g.over != over {
+            over = g.over
+            say(mut n, if over { "; FEATURE: Overhang wall\n" } else if f == OUTER { "; FEATURE: Outer wall\n" } else { "; FEATURE: Inner wall\n" })
         }
         let a = n.points[i - 1]
         let arc = Bend { count: 0 }
@@ -498,6 +503,7 @@ priv fn draw(mut n: Pen, f: u64, pace: Pace, p: Printer) {
         n.steps.push(Act { kind: .Draw, seen: f == OUTER, to, e: e - before, length: d, speed })
         before = e
     }
+    if over { say(mut n, if f == OUTER { "; FEATURE: Outer wall\n" } else { "; FEATURE: Inner wall\n" }) }
     if blown { n.steps.push(Act { kind: .Blow, a: 0 }) }
     n.used += before
     n.drawn = if n.gaits.is_empty() { least(pace.speed, limit) } else { least(n.gaits[n.gaits.len() - 1].speed, limit) }

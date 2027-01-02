@@ -197,9 +197,10 @@ priv fn side_after(mut o: Outline, a: Point, b: Point, away: f64, before: i64) -
     if before != 0 { before } else if outside(mut o, a, away) > 0.0 { 1 } else { -1 }
 }
 
-// The speed and the fan of a piece of a line.
+// The speed and the fan of a piece of a line, and whether half of it or more
+// hangs over nothing.
 @derive(Copy, Eq)
-priv struct Gait { speed: f64, blow: bool = false }
+priv struct Gait { speed: f64, blow: bool = false, over: bool = false }
 
 // The speed of a wall whose usual speed is `usual`, if a part of it from 0
 // to 1 hangs over.
@@ -255,11 +256,11 @@ priv fn cut_wall(mut points: Vec<XY>, mut gaits: Vec<Gait>, mut curled: Map<u64,
                     let m = part_way(a, b, (k.to_f64() + 0.5) / count)
                     curled.insert(square_of(XY { x: whole(m.x * 1000.0), y: whole(m.y * 1000.0) }), true)
                 }
-                g = Gait { speed: most(hanging_speed(p, usual, hangs).round(), 1.0), blow: p.fan_bridge.is_some() && hangs >= most(p.fan_hanging, 0.05) }
+                g = Gait { speed: most(hanging_speed(p, usual, hangs).round(), 1.0), blow: p.fan_bridge.is_some() && hangs >= most(p.fan_hanging, 0.05), over: hangs >= 0.5 }
             }
             if k == 0 { last = g }
             // Small changes are not worth another command.
-            else if last.blow != g.blow || (last.speed - g.speed).abs() > 0.05 * last.speed {
+            else if last.blow != g.blow || last.over != g.over || (last.speed - g.speed).abs() > 0.05 * last.speed {
                 let at = k.to_f64() / count
                 points.push(XY { x: a.x + whole((b.x - a.x).to_f64() * at), y: a.y + whole((b.y - a.y).to_f64() * at) })
                 gaits.push(last)

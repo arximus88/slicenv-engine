@@ -71,7 +71,7 @@ What the start G-code does not heat, the bed or the nozzle, is heated before it,
 
 The seam of the outer wall is where `seam_position` says: `back`, `nearest`, `random`, or for `aligned` in a corner, best one that goes in, and near the seam of the layer below.
 
-A skirt goes round everything, and a brim outside, inside holes or both. A wall that hangs over the layer below slows down gradually between the `overhang_*_speed` settings, and gets the fan of a bridge from `overhang_fan_threshold` on; one with nothing under it goes as fast as a bridge.
+A skirt goes round everything, and a brim outside, inside holes or both. A wall that hangs over the layer below slows down gradually between the `overhang_*_speed` settings, and gets the fan of a bridge from `overhang_fan_threshold` on; one with nothing under it goes as fast as a bridge. In the G-code of Blood, where half of a line or more hangs over, it is called `Overhang wall`, as in OrcaSlicer.
 
 The time comes from the speeds, accelerations and jerks of the printer. `M73` tells the printer how much is done and how many minutes are left. The print itself takes about as long as OrcaSlicer 2.5.0 says. Small layers take longer on an A1, because the time for a picture does not count as cooling here.
 
@@ -81,7 +81,7 @@ A ceiling with a hole, as over the head of a screw that goes in from below, need
 
 **Arc overhangs** are an experiment of ours, off by default, and no printer has tried them yet. With `arc_overhangs`, a flat shelf that holds on to the part on one side and ends in the air gets no support. Lines in the shape of waves grow from the part outwards, each one pressed against the side of the one before, and one line along the free edge closes them. `arc_overhang_reach` is how far a shelf may stick out, 10 mm unless set, and `arc_overhang_speed` how fast the waves go, 2 mm/s. The fan is at full speed there, and the next three layers are slow; in Blood only over the shelf and 2 mm round it. Every line is checked to lie next to an earlier one and to cross none; a shelf that fails gets supports as usual.
 
-With `auto_brim`, only things that are over 6 times as high as their foot is wide, or that stand on less than 50 mm², get a brim. This rule is ours, so its width is not the same as in OrcaSlicer. `brim_ears` draws round pieces, `brim_width` from the corner, only where corners are sharper than `brim_ears_max_angle`: those come off the plate first. `slicenv-engine` has them, the engine in Blood does not.
+With `auto_brim`, only things that are over 6 times as high as their foot is wide, or that stand on less than 50 mm², get a brim. Blood looks at each foot by itself there, so a thing on a few tiny feet far apart gets one, too. This rule is ours, so its width is not the same as in OrcaSlicer. `brim_ears` draws round pieces, `brim_width` from the corner, only where corners are sharper than `brim_ears_max_angle`: those come off the plate first. `slicenv-engine` has them, the engine in Blood does not.
 
 With `seam_slope_type`, a wall closes with a scarf seam: it starts low and thin, gets up to its height over `seam_slope_min_length`, and at the end goes on over that part with the plastic that is missing there, so there is no step. On a small loop a third of it is enough. The first layer, places that hang over by more than `scarf_overhang_threshold`, walls of changing width and, with `seam_slope_conditional`, sharp corners keep the usual seam.
 

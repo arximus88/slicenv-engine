@@ -551,7 +551,7 @@ priv fn calm_down(mut points: Vec<XY>, mut gaits: Vec<Gait>, boxes: [Box], usual
             if way[way.len() - 1] == to { continue }
             let middle = XY { x: a.x + whole((b.x - a.x).to_f64() * half), y: a.y + whole((b.y - a.y).to_f64() * half) }
             way.push(to)
-            paces.push(if in_boxes(middle, boxes) { Gait { speed: CALM_SPEED, blow: g.blow } } else { g })
+            paces.push(if in_boxes(middle, boxes) { Gait { speed: CALM_SPEED, blow: g.blow, over: g.over } } else { g })
         }
     }
     if some { points = move way; gaits = move paces }
