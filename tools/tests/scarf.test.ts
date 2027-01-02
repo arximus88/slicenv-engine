@@ -38,6 +38,10 @@ test("slice closes a wall with a scarf seam", () => {
   check(!report(post, SCARF).ignored.some(name => /scarf|slope/.test(name)));
   // A slower wall there, and less plastic, if they are asked for.
   check(plastic(gcode(post, { ...SCARF, scarf_joint_flow_ratio: "0.9" })) < plastic(text));
+  // Not faster than the plastic melts, and never so slow that the speed is 0.
+  const speeds = (c: Settings) => [...gcode(post, { ...SCARF, ...c }).matchAll(/^G1 X\S+ Y\S+ Z\S+ E(\S+) F(\d+)/gm)].map(m => Number(m[2]));
+  check(max(speeds({ filament_max_volumetric_speed: "5", scarf_joint_flow_ratio: "2" })) < 0.6 * max(speeds({ filament_max_volumetric_speed: "5" })));
+  check(min(speeds({ scarf_joint_speed: "0.001" })) >= 60);
 });
 
 test("slice leaves the seam as it is where a scarf does not fit", () => {
