@@ -678,6 +678,7 @@ impl Printer {
             Beads {
                 outer: (2.0 * narrow / outer_width as f64).max(1.05).min(1.7),
                 most: 1.7,
+                long: 0.0,
                 least: (if c.first("min_feature_size").is_empty() { 0.25 } else { c.part("min_feature_size", nozzle_width)? / nozzle_width } * nozzle_width * 1000.0).max(50.0).min(nozzle_width * 1000.0),
                 narrow,
                 first_narrow: narrowest("initial_layer_min_bead_width")? * nozzle_width * 1000.0,
@@ -685,11 +686,11 @@ impl Printer {
             }
         } else if c.on("detect_thin_wall") {
             let narrow = nozzle_width * 1000.0 / 3.0;
-            Beads { outer: 1.7, most: 1.7, least: narrow, narrow, first_narrow: narrow, spread: 0.0 }
+            Beads { outer: 1.7, most: 1.7, long: 0.0, least: narrow, narrow, first_narrow: narrow, spread: 0.0 }
         } else {
             // Details thinner than a line.
             let narrow = nozzle_width * 1000.0 / 3.0;
-            Beads { outer: 1.0, most: 1.7, least: 100.0, narrow, first_narrow: narrow, spread: 0.0 }
+            Beads { outer: 1.0, most: 1.7, long: 1.7, least: 100.0, narrow, first_narrow: narrow, spread: 0.0 }
         };
         let sunk = match c.first("counterbore_hole_bridging") {
             // The lines of its second layer have to go across those of the first one.

@@ -127,6 +127,8 @@ struct Beads {
     /// Up to how many lines wide a place gets only one: between the visible walls, and between the inner ones.
     outer: f64,
     most: f64,
+    /// The same as the first one for places that are `LONG`, or a wall of their own.
+    long: f64,
     /// Thinner places stay empty, and no visible line is narrower than the second, in micrometres. The third is for the
     /// first layer.
     least: f64,
@@ -563,10 +565,17 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
         let split;
         let mut rest: &[Part] = std::slice::from_ref(part);
         if let Some(b) = beads {
-            let (wide, mut strips) = one_line(rest, width, b.outer, b.least, b.narrow, &mut full_places)?;
-            split = wide;
-            rest = &split;
+            let (wide, mut strips) = one_line(rest, width, b.outer, b.least, b.narrow, 0.0, &mut full_places)?;
             single.append(&mut strips);
+            split = if b.long > b.outer {
+                // Two lines would lie almost on top of each other. For a moment they may, so that the wall goes round in one piece.
+                let (wide, mut strips) = one_line(&wide, width, b.long, b.least, b.narrow, LONG * width, &mut full_places)?;
+                single.append(&mut strips);
+                wide
+            } else {
+                wide
+            };
+            rest = &split;
         }
         let mut middle = Vec::new();
         for part in rest {
@@ -591,7 +600,7 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
             if full && missed {
                 let mut deep = contours::inset(part, left)?;
                 if let (Some(b), false) = (beads, more.is_empty()) {
-                    let (wide, mut strips) = one_line(&deep, line, b.most, GAP_WIDTH, GAP_WIDTH, &mut full_places)?;
+                    let (wide, mut strips) = one_line(&deep, line, b.most, GAP_WIDTH, GAP_WIDTH, 0.0, &mut full_places)?;
                     if !strips.is_empty() {
                         gaps.append(&mut strips);
                         more.clear();
@@ -616,7 +625,7 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
             let mut deep: Option<Vec<Part>> = None;
             if beads.is_some() && contours::inside(part, left + CHANNEL * line / 2.0)?.1 {
                 // Between two walls near to each other infill would be only crumbs.
-                let (wide, mut strips) = one_line(&contours::inset(part, left)?, line, CHANNEL, GAP_WIDTH, GAP_WIDTH, &mut full_places)?;
+                let (wide, mut strips) = one_line(&contours::inset(part, left)?, line, CHANNEL, GAP_WIDTH, GAP_WIDTH, 0.0, &mut full_places)?;
                 if !strips.is_empty() {
                     gaps.append(&mut strips);
                     deep = Some(wide);
@@ -650,7 +659,8 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
 
 /// Splits `parts` into places for walls `line` wide on both sides, and lines through the middle of the places that are
 /// too narrow for that, which `full` gets. What is thinner than `least` gets no line, and no line is narrower than `narrow`.
-fn one_line(parts: &[Part], line: f64, most: f64, least: f64, narrow: f64, full: &mut Vec<Part>) -> Option<(Vec<Part>, Vec<Strip>)> {
+/// Lines under `long` stay with the walls, if there are any beside them.
+fn one_line(parts: &[Part], line: f64, most: f64, least: f64, narrow: f64, long: f64, full: &mut Vec<Part>) -> Option<(Vec<Part>, Vec<Strip>)> {
     let half = most * line / 2.0;
     let (mut rest, mut strips) = (Vec::new(), Vec::new());
     for part in parts {
@@ -674,7 +684,7 @@ fn one_line(parts: &[Part], line: f64, most: f64, least: f64, narrow: f64, full:
             // A line ends half its width before the place does.
             let filled: f64 = found.iter().map(|s| (0..s.1.len()).map(|i| s.1[i] * gaps::far(s.0[i], s.0[i + 1])).sum::<f64>() + s.1[0] * s.1[0]).sum();
             // A dot stays with the walls, and so do the tips of corners.
-            if filled < 0.6 * contours::area(&thin) {
+            if filled < 0.6 * contours::area(&thin) || !core.is_empty() && found.iter().map(|s| length(&s.0)).fold(0.0, f64::max) < long {
                 continue;
             }
             for s in found.iter_mut() {
@@ -698,6 +708,13 @@ fn one_line(parts: &[Part], line: f64, most: f64, least: f64, narrow: f64, full:
         }
     }
     Some((rest, strips))
+}
+
+/// How many lines long a place has to be for that.
+const LONG: f64 = 10.0;
+
+fn length(line: &[Point]) -> f64 {
+    line.windows(2).map(|w| gaps::far(w[0], w[1])).sum()
 }
 
 /// Makes a line longer at its ends, if the place goes on there: up to `far` before `wide`.
@@ -820,7 +837,7 @@ fn sorted_out(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64
         places.solid = contours::joined(&places.solid)?;
     }
     if set.beads.is_some() && !places.solid.is_empty() {
-        let (wide, strips) = one_line(&places.solid, line, CHANNEL, GAP_WIDTH, GAP_WIDTH, &mut Vec::new())?;
+        let (wide, strips) = one_line(&places.solid, line, CHANNEL, GAP_WIDTH, GAP_WIDTH, 0.0, &mut Vec::new())?;
         if !strips.is_empty() {
             places.solid = wide;
             places.strips = strips;
@@ -878,7 +895,7 @@ fn rings(parts: &[Part], line: f64) -> Option<(Vec<Path>, Vec<Strip>)> {
     let (mut loops, mut strips) = (Vec::new(), Vec::new());
     let mut rest = parts.to_vec();
     while !rest.is_empty() {
-        let (wide, mut some) = one_line(&rest, line, CHANNEL, GAP_WIDTH, GAP_WIDTH, &mut Vec::new())?;
+        let (wide, mut some) = one_line(&rest, line, CHANNEL, GAP_WIDTH, GAP_WIDTH, 0.0, &mut Vec::new())?;
         strips.append(&mut some);
         rest.clear();
         for part in &wide {
