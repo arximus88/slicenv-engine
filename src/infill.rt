@@ -168,7 +168,7 @@ pub fn bridges(parts: &[Part], below: &[Part], step: f64, angle: Option<f64>, tu
     for part in parts {
         let across = match angle {
             Some(a) => normal(a.to_radians()),
-            None => best(part, below, step)?.map(normal).unwrap_or(diagonal(turned)),
+            None => best(part, below, step)?.map(|b| normal(b.2)).unwrap_or(diagonal(turned)),
         };
         for left in &contours::inset(part, step / 2.0)? {
             lines(left, step, step / 2.0, across, joined, &mut out)?;
@@ -184,8 +184,9 @@ fn normal(angle: f64) -> Normal {
 }
 
 /// The angle at which the most of a bridge has both ends on `below`, and of those the one with the shortest
-/// lines. None if hardly any line has: then it does not matter.
-fn best(part: &Part, below: &[Part], line: f64) -> Option<Option<f64>> {
+/// lines. None if hardly any line has: then it does not matter. Before it how much of the lines is held so, from 0 to 1,
+/// and how long the longest of them is.
+pub fn best(part: &Part, below: &[Part], line: f64) -> Option<Option<(f64, f64, f64)>> {
     let part = std::slice::from_ref(part);
     let bare = contours::without(part, below)?;
     let near = contours::outset(&bare, 4.0 * line)?;
@@ -230,7 +231,7 @@ fn best(part: &Part, below: &[Part], line: f64) -> Option<Option<f64>> {
             choice = Some(f);
         }
     }
-    Some(choice.map(|c| c.2))
+    Some(choice)
 }
 
 /// How much of `part` a bridge could hold at both ends, from 0 to 1, if it went the best way.

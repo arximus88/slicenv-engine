@@ -18,7 +18,7 @@ slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--wi
                  [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]
 slicenv-engine slice MODEL.stl OUT.gcode --settings FILE [--progress]
 slicenv-engine capabilities # {"preview":1,"slice":1,"progress":1,"labels":1,"engine":"rattle"}
-slicenv-engine --version    # slicenv-engine 0.5.15 protocol 1
+slicenv-engine --version    # slicenv-engine 0.5.16 protocol 1
 ```
 
 `MODEL.stl` is a binary STL in millimetres, already placed on the plate. Lengths are in micrometres. By default there is one wall and no infill; `--inner-width`, for everything but the outer wall, is the same as `--width`, `--top` is 4 and `--bottom` is 3. `OUT.gcode` has Bambu Studio's comments (`CHANGE_LAYER`, `Z_HEIGHT`, `FEATURE`, `LINE_WIDTH`) and is **for viewing only**. A one-line JSON report goes to stdout; `open_chains` above 0 means that the mesh has holes. `capabilities` lists the commands, each with the version of its options and output, and after 0.5.13 also says which of the two engines this is, `rattle` or `blood`; 0.1.1 and older do not have it. The exit code is 0 on success, 1 for a bad file and 2 for bad options.
@@ -75,7 +75,7 @@ A skirt goes round everything, and a brim outside, inside holes or both. A wall 
 
 The time comes from the speeds, accelerations and jerks of the printer. `M73` tells the printer how much is done and how many minutes are left. The print itself takes about as long as OrcaSlicer 2.5.0 says. Small layers take longer on an A1, because the time for a picture does not count as cooling here.
 
-With `enable_support`, what hangs over further than `support_threshold_angle` allows gets an upright support, down to the plate or to the part: lines far apart, closer ones in the top layers, and gaps of whole layers above and below. Tree supports have the same roof on thin branches, which lean round the part, meet and get thicker on the way down. They stand on the part only where they cannot reach the plate. A branch is drawn in one go where that is possible, first its inside and then the line round it.
+With `enable_support`, what hangs over further than `support_threshold_angle` allows gets an upright support, down to the plate or to the part: lines far apart, closer ones in the top layers, and gaps of whole layers above and below. Tree supports have the same roof on thin branches, which lean round the part, meet and get thicker on the way down. They stand on the part only where they cannot reach the plate. A bridge that lies on something at both ends gets none if it is no longer than `max_bridge_length`, with `bridge_no_support` also under upright ones; 0 is any length then. A branch is drawn in one go where that is possible, first its inside and then the line round it.
 
 **Arc overhangs** are an experiment of ours, off by default, and no printer has tried them yet. With `arc_overhangs`, a flat shelf that holds on to the part on one side and ends in the air gets no support. Lines in the shape of waves grow from the part outwards, each one pressed against the side of the one before, and one line along the free edge closes them. `arc_overhang_reach` is how far a shelf may stick out, 10 mm unless set, and `arc_overhang_speed` how fast the waves go, 2 mm/s. The fan is at full speed there, and the next three layers are slow. Every line is checked to lie next to an earlier one and to cross none; a shelf that fails gets supports as usual.
 

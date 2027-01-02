@@ -14,6 +14,8 @@ pub struct Need {
     pub reach: f64,
     /// Whether places that a print can do without are left alone.
     pub spare: bool,
+    /// Bridges up to this long need none.
+    pub bridge: f64,
     /// The gap beside the part.
     pub beside: f64,
     /// The gaps under what is held, and over what the support stands on.
@@ -55,6 +57,9 @@ pub struct Support {
 
 /// What reaches out further than this always needs one.
 const FAR: f64 = 3000.0;
+
+/// How much of its lines a bridge has to have on something at both ends.
+const HELD: f64 = 0.95;
 
 /// How much wider it is on the plate.
 const FOOT: f64 = 2000.0;
@@ -191,7 +196,18 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], shelves: &[&[Part]], need: &Need
             steady = contours::joined(&steady)?;
         }
         // Less than 0.02 mm is only rounding.
-        contours::opened(&contours::without(&shapes[of[new[i]]], &steady)?, 10.0)
+        let over = contours::opened(&contours::without(&shapes[of[new[i]]], &steady)?, 10.0)?;
+        if need.bridge <= 0.0 || over.is_empty() {
+            return Some(over);
+        }
+        let below = &shapes[of[new[i] - 1]];
+        let mut safe: Vec<Part> = Vec::new();
+        for part in contours::opened(&contours::without(&shapes[of[new[i]]], below)?, 10.0)? {
+            if contours::shares(&part, &over)? && infill::best(&part, below, need.line)?.map(|b| b.0 >= HELD && b.1 <= need.bridge).unwrap_or(false) {
+                safe.append(&mut contours::outset(&[part], 20.0)?);
+            }
+        }
+        contours::without(&over, &safe)
     }) {
         over.push(parts?);
     }
