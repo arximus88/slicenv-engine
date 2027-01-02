@@ -690,7 +690,7 @@ impl Printer {
         } else {
             // Details thinner than a line.
             let narrow = nozzle_width * 1000.0 / 3.0;
-            Beads { outer: 1.0, most: 1.7, long: 1.7, least: 100.0, narrow, first_narrow: narrow, spread: 0.0 }
+            Beads { outer: 1.0, most: 1.7, long: 1.7 * outer_width as f64, least: 100.0, narrow, first_narrow: narrow, spread: 0.0 }
         };
         let sunk = match c.first("counterbore_hole_bridging") {
             // The lines of its second layer have to go across those of the first one.
@@ -1863,9 +1863,11 @@ impl<'a> Pen<'a> {
             return Ok(());
         }
         self.steps.push(Step::Text(format!("; FEATURE: {}\n", feature)));
+        // Those that go round start at the seam, and not at whatever end is near.
+        let mut rings = vec![false; left.len()];
         if thin {
-            for s in left.iter_mut() {
-                self.begin(s);
+            for (s, ring) in left.iter_mut().zip(rings.iter_mut()) {
+                *ring = self.begin(s);
             }
         }
         let mut before = 0;
@@ -1878,6 +1880,9 @@ impl<'a> Pen<'a> {
                 for n in 0..left.len().min(2000) {
                     let p = &left[n].0;
                     for end in [false, true] {
+                        if end && rings[n] {
+                            continue;
+                        }
                         let d = far(at, p[if end { p.len() - 1 } else { 0 }]);
                         if d < least {
                             (best, back, least) = (n, end, d);
@@ -1886,6 +1891,7 @@ impl<'a> Pen<'a> {
                 }
             }
             let (mut points, mut widths) = left.remove(best);
+            rings.remove(best);
             if back {
                 points.reverse();
                 widths.reverse();
@@ -1921,25 +1927,44 @@ impl<'a> Pen<'a> {
     }
 
     /// Turns a line round a hollow part so that it starts where the seam is, and ends a little before that.
-    fn begin(&mut self, s: &mut Strip) {
+    /// Says whether it is one.
+    fn begin(&mut self, s: &mut Strip) -> bool {
         let n = s.1.len();
         if n < 3 || s.0[0] != s.0[n] {
-            return;
+            return false;
+        }
+        let turns: f64 = s.0.windows(2).map(|w| ((w[0].0 - s.0[0].0) as f64) * ((w[1].1 - s.0[0].1) as f64) - ((w[0].1 - s.0[0].1) as f64) * ((w[1].0 - s.0[0].0) as f64)).sum();
+        if (turns < 0.0) != self.p.clockwise {
+            s.0.reverse();
+            s.1.reverse();
         }
         let start = match self.p.seam {
             Seam::Back => rearmost(&s.0[..n]),
             Seam::Aligned => corner(&s.0[..n], &self.seams[0]),
-            _ => 0,
+            Seam::Random => {
+                self.dice = self.dice.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                (self.dice >> 33) as usize % n
+            }
+            Seam::Nearest => self.at.and_then(|at| (0..n).min_by(|&a, &b| far(at, s.0[a]).total_cmp(&far(at, s.0[b])))).unwrap_or(0),
         };
         self.seams[1].push(s.0[start]);
         s.0.pop();
         s.0.rotate_left(start);
         s.1.rotate_left(start);
         s.0.push(s.0[0]);
-        let last = far(s.0[n - 1], s.0[n]);
-        if self.p.seam_gap >= 1.0 && last > self.p.seam_gap + 1.0 {
-            s.0[n] = along(s.0[n], s.0[n - 1], self.p.seam_gap);
+        let mut gap = self.p.seam_gap;
+        while gap >= 1.0 && s.1.len() > 2 {
+            let n = s.1.len();
+            let last = far(s.0[n - 1], s.0[n]);
+            if last > gap + 1.0 {
+                s.0[n] = along(s.0[n], s.0[n - 1], gap);
+                break;
+            }
+            s.0.pop();
+            s.1.pop();
+            gap -= last;
         }
+        true
     }
 
     /// Where the visible wall `outer` will start, if that does not depend on where the nozzle is.

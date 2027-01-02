@@ -39,7 +39,7 @@ The layers are worked on by up to 16 threads. The G-code does not depend on how 
 
 ## Walls and infill
 
-Parts that overlap or touch are merged, and slits under 0.1 mm are closed. The outer wall keeps half a line from the contour, the second one is a whole line further, and the next ones overlap a little, as in OrcaSlicer. Where a detail is thinner than a line, `preview` draws its contour, down to 0.1 mm, and `slice` a line through its middle. `slice` does the same where a wall is up to 1.7 lines wide, if it is a wall of its own or stays that thin for ten lines or more: two lines there, as in OrcaSlicer without `detect_thin_wall`, would have up to twice the plastic.
+Parts that overlap or touch are merged, and slits under 0.1 mm are closed. The outer wall keeps half a line from the contour, the second one is a whole line further, and the next ones overlap a little, as in OrcaSlicer. Where a detail is thinner than a line, `preview` draws its contour, down to 0.1 mm, and `slice` a line through its middle. `slice` does the same where a wall is up to 1.7 lines wide, if it is a wall of its own or stays that thin for over 4 mm: two lines there, as in OrcaSlicer without `detect_thin_wall`, would have up to twice the plastic.
 
 A place is solid if one of the next `--top` layers does not cover it, or one of the last `--bottom` layers is not under it; the rest gets lines at 45 degrees, turned on every layer and joined along the walls. E is the volume of a line with round sides, so a cube with 100 % infill weighs what it should, within 2 %.
 
