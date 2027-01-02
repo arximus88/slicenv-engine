@@ -157,7 +157,8 @@ priv fn is_deep(c: Contours, p: Point, by: f64) -> bool {
 }
 
 priv fn draw_layer(stack: Stack, k: u64, p: Printer, mut w: Bench) -> Drawing fails { Invalid } {
-    let own = layer_shape(stack, k)
+    // Shelves have lines of their own.
+    let own = firm_shape(stack, k)
     let out = if k == 0 && p.shell.foot > 0.0 {
         let less = inset(own, p.shell.foot, mut w)
         draw_sorted(less, stack, k, p, mut w)?
@@ -853,6 +854,7 @@ priv fn shape_at(stack: Stack, i: u64, below: u64) -> u64 {
 // Whether everything that the lines of layer `k` depend on is as two layers
 // below, where they go in the same direction.
 priv fn repeats(stack: Stack, k: u64, s: Shell) -> bool {
+    if k > 1 && (has_shelves(stack, k) || has_shelves(stack, k - 2)) { return false }
     if k < stack.branches.len() && k > 1 && (!stack.branches[k].ends.is_empty() || !stack.branches[k - 2].ends.is_empty()) { return false }
     if k < 3 || ((s.pattern is .Gyroid || s.pattern is .Hatched || s.pattern is .Cubic || s.pattern is .Cells) && s.infill > 0 && s.infill < 100) { return false }
     // Whether the layer below is sparse depends on one more.

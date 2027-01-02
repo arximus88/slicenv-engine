@@ -139,6 +139,10 @@ priv fn find_over(stack: Stack, k: u64, n: Need, mut w: Bench) -> Contours fails
         let held = outset(stack.sunk.places[k], 0.05, mut w)?
         over = kept_open(without(over, held, mut w)?, 0.01, mut w)?
     }
+    if has_shelves(stack, k) && !over.rings.is_empty() {
+        let held = outset(stack.shelves[k].places, 0.05, mut w)?
+        over = kept_open(without(over, held, mut w)?, 0.01, mut w)?
+    }
     if n.bridge <= 0.0 || over.rings.is_empty() { return over }
     let below = rough_shape(stack, k - 1)
     let air = without(rough_shape(stack, k), below, mut w)?

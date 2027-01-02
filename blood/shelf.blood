@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: Apache-2.0
+// Flat shelves that end in the air, without a support. Lines go out from the
+// edge that holds a shelf like waves from a stone, and each one sticks to the
+// side of the one before. A last line goes round the free edge. What does not
+// come out right is left alone and gets a support as ever.
+namespace slicenv
+
+// How shelves are printed, in millimetres.
+@derive(Copy)
+priv struct Shore {
+    // How wide a line is, and how far apart two are at the most.
+    line: f64
+    step: f64
+    // Shelves that reach further are left alone.
+    reach: f64
+    speed: f64
+}
+
+// The shelves of a layer. What stands on the layer below and they are
+// together the layer.
+priv struct Shelves {
+    count: u64 = 0
+    places: Contours = Contours {}
+    firm: Contours = Contours {}
+    // In the order in which they have to be printed.
+    lines: Paths = Paths {}
+}
+
+// What reaches out less is printed as ever. A shelf hangs on an edge at least
+// this long, and is nowhere narrower than that.
+priv const STUB: f64 = 1.5
+priv const HINGE: f64 = 3.0
+priv const NECK: f64 = 1.0
+
+// How far a line goes into the one beside it at its end, and how far the line
+// round the free edge may be from the others at a corner, in lines.
+priv const INTO: f64 = 0.25
+priv const CORNER: f64 = 2.5
+
+// So many layers over a shelf are slow, or their heat bends it.
+priv const CALM_LAYERS: u64 = 3
+priv const CALM_SPEED: f64 = 40.0
+
+priv fn has_shelves(stack: Stack, k: u64) -> bool { k < stack.shelves.len() && stack.shelves[k].count > 0 }
+
+priv fn find_shelves(stack: Stack, s: Shore) -> Vec<Shelves> needs { std.tasks.Tasks } {
+    let which: Vec<u64> = []
+    for k in 0..stack.of.len() { which.push(k) }
+    std.tasks.par_map_dynamic(which, 1, { k =>
+        if k == 0 || stack.of[k] == stack.of[k - 1] { Shelves {} } else {
+            let w = Bench {}
+            try { shelves_of(layer_shape(stack, k), layer_shape(stack, k - 1), s, mut w)? } catch { Invalid { reason: _ } => Shelves {} }
+        }
+    })
+}
+
+// The island of `c` that has something in common with island `i` of `of`.
+priv fn sharer(c: Contours, of: Contours, i: u64, mut w: Bench) -> Option<Contours> fails { Invalid } {
+    for j in 0..c.rings.len() { if !c.rings[j].hole && shares(of, i, c, j, mut w)? { return .Some(island(c, j)) } }
+    .None
+}
+
+priv fn shelves_of(own: Contours, below: Contours, s: Shore, mut w: Bench) -> Shelves fails { Invalid } {
+    let out = Shelves {}
+    if below.rings.is_empty() { return out }
+    let left = without(own, below, mut w)?
+    let wide = opened(left, 0.5 * NECK, mut w)?
+    for i in 0..wide.rings.len() {
+        if wide.rings[i].hole { continue }
+        // With its sharp corners.
+        let near = common(outset(island(wide, i), NECK, mut w)?, islands_near(left, wide.rings[i], 2.0 * NECK), mut w)?
+        let .Some(shelf) = sharer(near, wide, i, mut w)? else { continue }
+        let ground = islands_near(below, wide.rings[i], s.reach + 2.0 * NECK)
+        if !may_hang(shelf, ground, s.reach) { continue }
+        let .Some(whole_part) = sharer(own, wide, i, mut w)? else { continue }
+        if leaves_tip(shelf, left, ground, mut w)? { continue }
+        let .Some(lines) = waves_of(shelf, whole_part, ground, s, mut w)? else { continue }
+        if crosses_itself(lines) { continue }
+        add_paths(lines, mut out.lines)
+        append_curves(mut out.places, shelf)
+        left = without(left, shelf, mut w)?
+        out.count += 1
+    }
+    if out.count == 0 { return out }
+    relink(mut out.places)
+    out.firm = tidied(opened(without(own, out.places, mut w)?, 0.01, mut w)?)
+    out
+}
+
+// The islands of `c` that are not further from a ring than `far`.
+priv fn islands_near(c: Contours, r: Ring, far: f64) -> Contours {
+    let out = Contours {}
+    for i in 0..c.rings.len() { if !c.rings[i].hole && boxes_near(c.rings[i], r, far) { append_curves(mut out, island(c, i)) } }
+    relink(mut out)
+    out
+}
+
+// What is quick to see: a shelf has no hole, hangs on one edge, and no corner
+// of it is too far away from that.
+priv fn may_hang(shelf: Contours, below: Contours, reach: f64) -> bool {
+    if shelf.rings.len() != 1 { return false }
+    let edge = held_edge(shelf, below)
+    if long_of(edge) < HINGE { return false }
+    for p in shelf.points { if off_way(p, edge) > 1.5 * reach { return false } }
+    true
+}
+
+// Whether there is a sharp tip that only the shelf would hold.
+priv fn leaves_tip(shelf: Contours, left: Contours, below: Contours, mut w: Bench) -> bool fails { Invalid } {
+    let rest = opened(without(left, shelf, mut w)?, 0.05, mut w)?
+    for i in 0..rest.rings.len() {
+        if rest.rings[i].hole { continue }
+        let round = outset(island(rest, i), 0.1, mut w)?
+        if common(round, below, mut w)?.rings.is_empty() && !common(round, shelf, mut w)?.rings.is_empty() { return true }
+    }
+    false
+}
+
+// The lines of one shelf, if it is one that can be printed so.
+priv fn waves_of(shelf: Contours, whole_part: Contours, below: Contours, s: Shore, mut w: Bench) -> Option<Paths> fails { Invalid } {
+    if without(shelf, outset(below, STUB, mut w)?, mut w)?.rings.is_empty() { return .None }
+    if !without(shelf, outset(below, s.reach, mut w)?, mut w)?.rings.is_empty() { return .None }
+    let edge = held_edge(shelf, below)
+    let long = long_of(edge)
+    if holds_both(shelf, below, s.line, mut w)? > 0.5 { return .None }
+    let firm = without(whole_part, shelf, mut w)?
+    let beside = outset(firm, (0.5 - INTO) * s.line, mut w)?
+    // Where the middles of the waves may be: beside the line round the shelf,
+    // and beside what is there.
+    let room = without(common(inset(whole_part, (1.5 - INTO) * s.line, mut w), shelf, mut w)?, beside, mut w)?
+    if room.rings.is_empty() { return .None }
+    // The first wave starts at the middle of the edge, so that the ends of
+    // most of them are at the edge, too.
+    let deep = 0.0
+    for p in shelf.points { deep = most(deep, off_way(p, edge)) }
+    let half = least(most(0.5 * long - deep, 0.5 * HINGE), 0.5 * long)
+    let stone = piece_of(edge, 0.5 * long - half, 0.5 * long + half)
+    let furthest = 0.0
+    for p in room.points { furthest = most(furthest, off_way(p, stone)) }
+    let first = 0.5 * s.step
+    // The last one does not only touch the furthest place.
+    let count = most(((furthest - first) / s.step).ceil(), 1.0)
+    let step = (furthest - first) / (count + 0.3)
+    if step < s.step / 3.0 { return .None }
+    let sea = together(shelf, firm, mut w)?
+    let wet = common(round_way(stone, 0.05, mut w)?, sea, mut w)?
+    let lines: Vec<Vec<Point>> = []
+    let full = for i in 0..(count.to_u64() + 60) {
+        // Round every corner, so that the whole wave is just as far from the
+        // last one.
+        let reach = round_way(stone, first + i.to_f64() * step, mut w)?
+        let now = common(outset(wet, (if i == 0 { first } else { step }) + 0.002, mut w)?, reach, mut w)?
+        let some: Vec<Vec<Point>> = []
+        for r in now.rings { clip_ring(now.points.view_of()[r.begin..r.end], room, 0.5 * s.line, mut some) }
+        let next = common(now, sea, mut w)?
+        if some.is_empty() && opened(without(room, next, mut w)?, 0.002, mut w)?.rings.is_empty() { break true }
+        wet = move next
+        // From an end that something holds, and the nearest one next.
+        let done = Vec.filled(some.len(), false)
+        for _ in 0..some.len() {
+            let at = if lines.is_empty() { stone[0] } else { end_of(lines[lines.len() - 1]) }
+            let best = NONE
+            let back = false
+            let nearest = std.f64.INFINITY
+            for n in 0..some.len() {
+                if done[n] { continue }
+                for turned in 0..2u64 {
+                    let p = if turned == 1 { end_of(some[n]) } else { some[n][0] }
+                    let d = length_to(at, p) + (if off_way(p, edge) > 1.5 * s.line { 1000.0 } else { 0.0 })
+                    if d < nearest { nearest = d; best = n; back = turned == 1 }
+                }
+            }
+            done[best] = true
+            lines.push(if back { backwards(some[best]) } else { some[best].clone() })
+        }
+    } else { false }
+    if !full || lines.is_empty() { return .None }
+    // Round the free edge, from wall to wall.
+    let border = without(shelf, beside, mut w)?
+    let rim: Vec<Vec<Point>> = []
+    let round = inset(whole_part, 0.5 * s.line, mut w)
+    for r in round.rings { clip_ring(round.points.view_of()[r.begin..r.end], border, s.line, mut rim) }
+    if !all_stick(lines, rim, firm, 1.1 * s.step, CORNER * s.line) { return .None }
+    let out = Paths {}
+    for group in 0..2u64 {
+        for l in (if group == 0 { lines } else { rim }) {
+            for p in l { add_printed(mut out, p) }
+            end_path(mut out, 0.0)
+        }
+    }
+    .Some(out)
+}
+
+// How much of a shelf a bridge could hold at both ends, if it went the best
+// way.
+priv fn holds_both(shelf: Contours, below: Contours, line: f64, mut w: Bench) -> f64 fails { Invalid } {
+    let ground = common(outset(shelf, 4.0 * line, mut w)?, below, mut w)?
+    let best = 0.0
+    for i in 0..36u64 {
+        let (sin, cos) = std.f64.sin_cos(i.to_f64() * std.f64.PI / 36.0)
+        best = most(best, how_held(shelf, ground, cos, sin, line).0)
+    }
+    best
+}
+
+@inline
+priv fn length_to(a: Point, b: Point) -> f64 { dot(sub(b, a), sub(b, a)).sqrt() }
+
+priv fn end_of(p: [Point]) -> Point { p[p.len() - 1] }
+
+priv fn backwards(p: [Point]) -> Vec<Point> {
+    let out = Vec.with_capacity<Point>(p.len())
+    for i in 0..p.len() { out.push(p[p.len() - 1 - i]) }
+    out
+}
+
+priv fn long_of(p: [Point]) -> f64 {
+    let sum = 0.0
+    for i in 1..p.len() { sum += length_to(p[i - 1], p[i]) }
+    sum
+}
+
+// How far a point is from a way.
+priv fn off_way(p: Point, way: [Point]) -> f64 {
+    let d = std.f64.INFINITY
+    for i in 1..way.len() { d = least(d, off_edge2(p, Segment { a: way[i - 1], b: way[i] })) }
+    d.sqrt()
+}
+
+// The edge of the shelf that lies on `below`. Empty if it is not in one piece.
+priv fn held_edge(shelf: Contours, below: Contours) -> Vec<Point> {
+    let ring = shelf.rings[0]
+    let p = shelf.points.view_of()[ring.begin..ring.end]
+    let n = p.len()
+    let near: Vec<u64> = []
+    for j in 0..below.rings.len() { if boxes_near(ring, below.rings[j], 0.1) { near.push(j) } }
+    let on = Vec.with_capacity<bool>(n)
+    for i in 0..n {
+        let a = p[i]
+        let b = p[(i + 1) % n]
+        on.push(is_beside(a, below, near) && is_beside(b, below, near) && is_beside(Point { x: 0.5 * (a.x + b.x), y: 0.5 * (a.y + b.y) }, below, near))
+    }
+    let out: Vec<Point> = []
+    let start = NONE
+    for i in 0..n {
+        if !on[i] || on[(i + n - 1) % n] { continue }
+        if start != NONE { return out }
+        start = i
+    }
+    if start == NONE { return out }
+    out.push(p[start])
+    let i = start
+    while on[i % n] { i += 1; out.push(p[i % n]) }
+    out
+}
+
+// The part of a way between two places along it.
+priv fn piece_of(way: [Point], from: f64, to: f64) -> Vec<Point> {
+    let out: Vec<Point> = []
+    let gone = 0.0
+    for i in 1..way.len() {
+        let long = length_to(way[i - 1], way[i])
+        if long > 0.0 && gone + long >= from && gone <= to {
+            for d in [from - gone, to - gone] {
+                let t = std.num.clamp(d / long, 0.0, 1.0)
+                let q = Point { x: way[i - 1].x + (way[i].x - way[i - 1].x) * t, y: way[i - 1].y + (way[i].y - way[i - 1].y) * t }
+                if out.is_empty() || length_to(end_of(out), q) > 0.0005 { out.push(q) }
+            }
+        }
+        gone += long
+    }
+    out
+}
+
+priv fn add_raw(points: [Point], mut out: Contours) {
+    let begin = out.points.len()
+    for p in points { out.points.push(p) }
+    out.rings.push(Ring { begin, end: out.points.len(), lo: points[0], hi: points[0], area2: 1.0 })
+}
+
+// What is within `d` of a way.
+priv fn round_way(way: [Point], d: f64, mut w: Bench) -> Contours fails { Invalid } {
+    let all = Contours {}
+    // No more than 2 micrometres off a circle.
+    let n = 4 * most(((500.0 * d).sqrt() * 3.0).ceil(), 8.0).to_u64()
+    for i in 0..way.len() {
+        let b = way[i]
+        let disc: Vec<Point> = []
+        for j in 0..n {
+            let (sin, cos) = std.f64.sin_cos(2.0 * std.f64.PI * j.to_f64() / n.to_f64())
+            disc.push(Point { x: b.x + d * cos, y: b.y + d * sin })
+        }
+        add_raw(disc, mut all)
+        if i == 0 { continue }
+        let a = way[i - 1]
+        let long = length_to(a, b)
+        if long == 0.0 { continue }
+        let x = (b.x - a.x) / long * d
+        let y = (b.y - a.y) / long * d
+        add_raw([Point { x: a.x + y, y: a.y - x }, Point { x: b.x + y, y: b.y - x }, Point { x: b.x - y, y: b.y + x }, Point { x: a.x - y, y: a.y + x }], mut all)
+    }
+    unite_all(all, mut w)?
+}
+
+// Adds the pieces of a ring that are in `c` and longer than `shortest`.
+priv fn clip_ring(ring: [Point], c: Contours, shortest: f64, mut out: Vec<Vec<Point>>) {
+    let pieces: Vec<Vec<Point>> = []
+    let before = false
+    let cuts: Vec<f64> = []
+    let n = ring.len()
+    for i in 0..n {
+        let a = ring[i]
+        let b = ring[(i + 1) % n]
+        let u = sub(b, a)
+        cuts.clear()
+        cuts.push(0.0)
+        for r in c.rings {
+            let p = c.points[r.end - 1]
+            for q in c.points.view_of()[r.begin..r.end] {
+                let v = sub(q, p)
+                let turn = cross(u, v)
+                if turn != 0.0 {
+                    let t = cross(sub(p, a), v) / turn
+                    let s = cross(sub(p, a), u) / turn
+                    if t > 0.0 && t < 1.0 && s >= 0.0 && s <= 1.0 { cuts.push(t) }
+                }
+                p = q
+            }
+        }
+        cuts.push(1.0)
+        cuts.sort_unstable_by { x, y => x.cmp(y) }
+        for m in 1..cuts.len() {
+            if cuts[m] == cuts[m - 1] { continue }
+            let t = 0.5 * (cuts[m] + cuts[m - 1])
+            let within = covers(c, Point { x: a.x + u.x * t, y: a.y + u.y * t })
+            if within {
+                if !before { pieces.push([Point { x: a.x + u.x * cuts[m - 1], y: a.y + u.y * cuts[m - 1] }]) }
+                pieces[pieces.len() - 1].push(Point { x: a.x + u.x * cuts[m], y: a.y + u.y * cuts[m] })
+            }
+            before = within
+        }
+    }
+    // The ring may start in the middle of a piece.
+    let skip: u64 = 0
+    if pieces.len() > 1 && before && length_to(pieces[0][0], ring[0]) < 0.000001 && covers(c, ring[0]) {
+        let joined = pieces[pieces.len() - 1].clone()
+        for i in 1..pieces[0].len() { joined.push(pieces[0][i]) }
+        pieces[pieces.len() - 1] = joined
+        skip = 1
+    }
+    for i in skip..pieces.len() { if long_of(pieces[i]) > shortest { out.push(few_corners(pieces[i])) } }
+}
+
+// Without corners that are less than 2 micrometres off.
+priv fn few_corners(p: [Point]) -> Vec<Point> {
+    let out: Vec<Point> = [p[0]]
+    let from: u64 = 0
+    let to: u64 = 1
+    while to + 1 < p.len() {
+        let straight = true
+        for i in (from + 1)..(to + 1) { if off_edge2(p[i], Segment { a: p[from], b: p[to + 1] }) > 0.000004 { straight = false } }
+        if !straight { out.push(p[to]); from = to }
+        to += 1
+    }
+    out.push(p[to])
+    out
+}
+
+// A piece of a line that is there.
+@derive(Copy)
+priv struct Laid { a: Point, b: Point }
+
+// Whether every place of each line is within `near` of a line before it or of
+// what stands on the layer below, and every place of `rim` within `corner`.
+priv fn all_stick(lines: [Vec<Point>], rim: [Vec<Point>], firm: Contours, near: f64, corner: f64) -> bool {
+    let there: Vec<Laid> = []
+    for r in firm.rings {
+        let a = firm.points[r.end - 1]
+        for b in firm.points.view_of()[r.begin..r.end] { there.push(Laid { a, b }); a = b }
+    }
+    let by: Vec<Laid> = []
+    for group in 0..2u64 {
+        let far = if group == 0 { near } else { corner }
+        for l in (if group == 0 { lines } else { rim }) {
+            for i in 1..l.len() {
+                let a = l[i - 1]
+                let b = l[i]
+                by.clear()
+                for t in there {
+                    if least(t.a.x, t.b.x) > most(a.x, b.x) + far || most(t.a.x, t.b.x) < least(a.x, b.x) - far { continue }
+                    if least(t.a.y, t.b.y) > most(a.y, b.y) + far || most(t.a.y, t.b.y) < least(a.y, b.y) - far { continue }
+                    by.push(t)
+                }
+                let count = most((length_to(a, b) / 0.2).ceil(), 1.0).to_u64()
+                for m in 0..=count {
+                    let t = m.to_f64() / count.to_f64()
+                    let q = Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
+                    let held = for o in by { if off_edge2(q, Segment { a: o.a, b: o.b }) <= far * far { break true } } else { false }
+                    if !held { return false }
+                }
+            }
+            if group == 0 { for i in 1..l.len() { there.push(Laid { a: l[i - 1], b: l[i] }) } }
+        }
+    }
+    true
+}
+
+// Whether two of the lines meet anywhere.
+priv fn crosses_itself(p: Paths) -> bool {
+    let boxes = boxes_of(p)
+    for i in 0..p.ends.len() {
+        let q = whole_of(p, i.to_u32())
+        for j in 0..i {
+            for m in 1..q.len() {
+                if way_meets(q[m - 1], q[m], boxes[j]) && meets_path(q[m - 1], q[m], whole_of(p, j.to_u32()), false) { return true }
+            }
+        }
+    }
+    false
+}
+
+// Prints the lines of shelves one after the other, each beside the last one.
+// With several objects only those of object `label`.
+priv fn draw_shelves(mut n: Pen, stack: Stack, owners: [u32], label: u32, p: Printer) {
+    let .Some(s) = p.shore else { return }
+    if !has_shelves(stack, n.layer) { return }
+    let lines = stack.shelves[n.layer].lines
+    let pace = paces_of(p, n.layer)[BRIDGE]
+    pace = Pace { width: whole(1000.0 * s.line).to_u64(), speed: s.speed, push: pace.push }
+    let first = true
+    for i in 0..lines.ends.len() {
+        let q = whole_of(lines, i.to_u32())
+        if !owners.is_empty() && owner_at(layer_shape(stack, n.layer), owners, q[0]) != label { continue }
+        if first {
+            start_feature(mut n, BRIDGE, pace)
+            n.steps.push(Act { kind: .Blow, a: 1 })
+            first = false
+        }
+        travel(mut n, q[0], false, p)
+        n.points.clear()
+        n.gaits.clear()
+        for r in q { n.points.push(r) }
+        draw(mut n, BRIDGE, pace, p)
+        n.way.clear()
+        for m in 0..q.len() { n.way.push(q[q.len() - 1 - m]) }
+    }
+    if first { return }
+    n.steps.push(Act { kind: .Blow, a: 0 })
+    n.beside_inner = false
+    n.on_prop = false
+}
+
+// The object of the part of `c` that has `at` in it.
+priv fn owner_at(c: Contours, owners: [u32], at: XY) -> u32 {
+    let roots: Vec<u64> = []
+    for i in 0..c.rings.len() { if !c.rings[i].hole { roots.push(i) } }
+    owners[part_with(c, roots, Point { x: at.x.to_f64() / 1000.0, y: at.y.to_f64() / 1000.0 }, 0)]
+}
+
+// The object of each part that is printed on layer `k`. Without its shelves a
+// part may be several.
+priv fn owners_of_layer(stack: Stack, k: u64, owners: [u32]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if !has_shelves(stack, k) {
+        for l in owners { out.push(l) }
+        return out
+    }
+    let firm = stack.shelves[k].firm
+    for r in firm.rings { if !r.hole { out.push(owner_at(layer_shape(stack, k), owners, printed(firm.points[r.begin]))) } }
+    out
+}
+
+// What layer `k` prints as ever: all but its shelves.
+priv fn firm_shape(stack: Stack, k: u64) -> view Contours from { stack } {
+    if has_shelves(stack, k) { stack.shelves[k].firm } else { stack.shapes[stack.of[k] - stack.base].contours }
+}

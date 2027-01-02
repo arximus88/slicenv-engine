@@ -60,7 +60,7 @@ priv fn cool(n: Pen, p: Printer) -> (f64, f64) {
             _ => {},
         }
     }
-    let cap = std.f64.INFINITY
+    let cap = if n.calm { CALM_SPEED } else { std.f64.INFINITY }
     let time = layer_time(fixed, shares, cap)
     if !p.slow_down || time >= p.short { return (cap, time) }
     let slow = p.slowest
@@ -69,6 +69,7 @@ priv fn cool(n: Pen, p: Printer) -> (f64, f64) {
         let middle = 0.5 * (slow + fast)
         if layer_time(fixed, shares, middle) < p.short { fast = middle } else { slow = middle }
     }
+    slow = least(slow, cap)
     (slow, layer_time(fixed, shares, slow))
 }
 
@@ -156,7 +157,7 @@ priv fn write_layer(n: Pen, before: XY, p: Printer) -> Written {
     let k = n.layer
     let (cap, time) = cool(n, p)
     let normal = fan_speed(p, k, time)
-    let bridge = if k < p.fan_from { normal } else { most(ramp(k, p.fan_bridge ?? 0.0, p.fan_from, p.fan_full), normal) }
+    let bridge = if n.blows { 100.0 } else if k < p.fan_from { normal } else { most(ramp(k, p.fan_bridge ?? 0.0, p.fan_from, p.fan_full), normal) }
     let spent = time_steps(n, cap, before, p)
     out.text.reserve(n.steps.len() * 32 + n.text.len())
     let speed: u64 = 0
@@ -580,6 +581,7 @@ priv fn slice(input: str, output: str, settings: str, tells: bool) -> str
     if holes > 0 { fail Invalid { reason: "the mesh has holes on $holes layers" } }
     if resized { check_place(resize(mut stack, p.shell)?, tall, p)? }
     if p.sunk is .Some(way) { stack.sunk = sink_ceilings(mut stack, way, p.paces[OUTER].width.to_f64() / 1000.0)? }
+    if p.shore is .Some(s) { stack.shelves = find_shelves(stack, s) }
     if p.behind && p.shell.infill < 100 { find_deep(mut stack, p) }
     tell_done(tells, 5)
     let hold = Support {}
@@ -711,6 +713,9 @@ priv fn slice(input: str, output: str, settings: str, tells: bool) -> str
         }
         report.push_byte(']')
     }
+    let arcs: u64 = 0
+    for s in stack.shelves { arcs += s.count }
+    if arcs > 0 { report.push_str(",\"arcs\":$arcs") }
     if stack.sunk.count > 0 { report.push_str(",\"counterbores\":${stack.sunk.count}") }
     report.push_str(",\"ignored\":[")
     for i in 0..job.printer.ignored.len() {

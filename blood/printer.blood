@@ -205,6 +205,8 @@ priv struct Printer {
     bridge_angle: Option<f64>
     // What becomes of ceilings with a hole.
     sunk: Option<Sunk>
+    // How shelves in the air are printed without a support, if they are.
+    shore: Option<Shore>
     // The same for bridges over sparse infill, and how far apart they are.
     over_angle: Option<f64>
     over_step: f64
@@ -701,6 +703,15 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         "sacrificiallayer" => .Some(.Closed),
         _ => .None,
     }
+    let shore: Option<Shore> = .None
+    if is_on(c, "arc_overhangs") {
+        shore = .Some(Shore {
+            line: nozzle
+            step: 0.875 * nozzle
+            reach: within_or(c, "arc_overhang_reach", 2.0, 50.0, 10.0)?
+            speed: within_or(c, "arc_overhang_speed", 0.5, 50.0, 2.0)?
+        })
+    }
     let over_angle = within_or(c, "internal_bridge_angle", 0.0, 360.0, 0.0)?
 
     let slow_loop = if first_value(c, "small_perimeter_speed").is_empty() { 0.0 } else { part_of(c, "small_perimeter_speed", outer.speed)? }
@@ -763,6 +774,7 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         least_gap: within_or(c, "filter_out_gap_fill", 0.0, 1000000.0, 0.0)?
         bridge_angle: if angle > 0.0 { .Some(angle * std.f64.PI / 180.0) } else { .None }
         sunk
+        shore
         over_angle: if over_angle > 0.0 { .Some(over_angle * std.f64.PI / 180.0) } else { .None }
         over_step: if over.round { nozzle + THREADS_APART } else { spacing(over.width, step) }
         paces
