@@ -9,9 +9,9 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **473** | **398** | | |
-| ✅ працює | | | 233 | 255 |
+| ✅ працює | | | 233 | 257 |
 | ◐ працює частково | | | 15 | 16 |
-| 🔔 не працює, рушій про це каже | | | 113 | 116 |
+| 🔔 не працює, рушій про це каже | | | 113 | 114 |
 | ≈ рушій робить по-своєму | | | 1 | 1 |
 | 🔇 не працює, а рушій мовчить | | | 0 | 0 |
 | ↳ належить до функції, якої немає | | | 152 | 126 |
@@ -84,7 +84,7 @@
 | `support_top_z_distance` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_type` | ✅ | ✅ | ◐ | ◐ | немає підтримок лише за малюнком |
 | `tree_support_angle_slow` | ✅ | — | 🔔 | 🔔 | є лише `25` |
-| `tree_support_auto_brim` | ✅ | — | ✅ | 🔔 | є лише `1` |
+| `tree_support_auto_brim` | ✅ | — | ✅ | ✅ |  |
 | `tree_support_branch_angle` | ✅ | ✅ | ✅ | ✅ |  |
 | `tree_support_branch_angle_organic` | ✅ | — | ✅ | ✅ |  |
 | `tree_support_branch_diameter` | ✅ | ✅ | ✅ | ✅ |  |
@@ -92,7 +92,7 @@
 | `tree_support_branch_diameter_organic` | ✅ | — | ✅ | ✅ |  |
 | `tree_support_branch_distance` | ✅ | ✅ | ✅ | ✅ |  |
 | `tree_support_branch_distance_organic` | ✅ | — | ✅ | ✅ |  |
-| `tree_support_brim_width` | ✅ | — | ✅ | 🔔 | є лише `3` |
+| `tree_support_brim_width` | ✅ | — | ✅ | ✅ |  |
 | `tree_support_tip_diameter` | ✅ | ✅ | ✅ | ✅ |  |
 | `tree_support_top_rate` | ✅ | — | ✅ | ✅ |  |
 | `tree_support_wall_count` | ✅ | ✅ | 🔔 | 🔔 | є лише `0`, `1` |
