@@ -18,7 +18,7 @@ slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--wi
                  [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]
 slicenv-engine slice MODEL.stl OUT.gcode --settings FILE [--progress]
 slicenv-engine capabilities # {"preview":1,"slice":1,"progress":1,"labels":1,"engine":"rattle"}
-slicenv-engine --version    # slicenv-engine 0.5.20 protocol 1
+slicenv-engine --version    # slicenv-engine 0.5.21 protocol 1
 ```
 
 `MODEL.stl` is a binary STL in millimetres, already placed on the plate. Lengths are in micrometres. By default there is one wall and no infill; `--inner-width`, for everything but the outer wall, is the same as `--width`, `--top` is 4 and `--bottom` is 3. `OUT.gcode` has Bambu Studio's comments (`CHANGE_LAYER`, `Z_HEIGHT`, `FEATURE`, `LINE_WIDTH`) and is **for viewing only**. A one-line JSON report goes to stdout; `open_chains` above 0 means that the mesh has holes. `capabilities` lists the commands, each with the version of its options and output, and after 0.5.13 also says which of the two engines this is, `rattle` or `blood`; 0.1.1 and older do not have it. The exit code is 0 on success, 1 for a bad file and 2 for bad options.
@@ -57,7 +57,7 @@ Places too narrow for a line, down to 0.12 mm, get one along their middle that i
 
 `slice` is an experiment. It writes a whole file for one filament: machine limits, temperatures, speed and acceleration of each feature, retraction with a wipe and a lift, the fan, and slower lines on layers that would not have time to cool.
 
-`FILE` has the settings under OrcaSlicer's names, one `name = value` on a line, as in the `CONFIG_BLOCK` of its G-code. A missing setting, a value out of range or a model that does not fit on the plate is an error. So are vase mode, rafts, more than one nozzle and G-code flavours other than Marlin and Klipper. Settings that the engine knows but does not follow, such as fuzzy skin or a `honeycomb` infill, are listed under `ignored` in the report if they ask for something else than it does.
+`FILE` has the settings under OrcaSlicer's names, one `name = value` on a line, as in the `CONFIG_BLOCK` of its G-code. A missing setting, a value out of range or a model that does not fit on the plate is an error. So are vase mode, rafts, more than one nozzle and G-code flavours other than Marlin and Klipper. Settings that the engine knows but does not follow, such as a draft shield or a `honeycomb` infill, are listed under `ignored` in the report if they ask for something else than it does.
 
 The two spare bytes of each STL triangle may have the number of the object that it belongs to, 0 for none. With 2 to 64 objects and a Bambu Lab printer, what belongs to each of them, its supports included, is in a block of its own on every layer (`M624` ... `M625`), so the printer can leave out one that went wrong. Nothing after a block counts on anything in it. The brim, the skirt and supports that hold several objects are in no block.
 
@@ -86,6 +86,8 @@ With `auto_brim`, only things that are over 6 times as high as their foot is wid
 With `seam_slope_type`, a wall closes with a scarf seam: it starts low and thin, gets up to its height over `seam_slope_min_length`, and at the end goes on over that part with the plastic that is missing there, so there is no step. On a small loop a third of it is enough. The first layer, places that hang over by more than `scarf_overhang_threshold`, walls of changing width and, with `seam_slope_conditional`, sharp corners keep the usual seam.
 
 With `ironing_type` `top` or `topmost`, the nozzle goes over what is seen from above once more, with the plastic of `ironing_flow`, so that it gets smoother. That is the last thing that it does on the layer, or on each object if there are several. `solid`, other patterns and a fan speed of its own are not supported.
+
+With `fuzzy_skin` the visible walls go a little in and out, so that the surface is rough and hides the layers: `external` walls, those of a `hole`, `all` of them, or `allwalls` with the inner ones. They move by up to `fuzzy_skin_thickness` to each side, every `fuzzy_skin_point_distance`, and by less where there is no room, so that no two lines cross. All kinds of noise but `voronoi` are there, and so are waves (`ripple`). Only the lines move: `fuzzy_skin_mode` `extrusion` and `combined` are not supported.
 
 With `enable_arc_fitting`, at least four lines in a row that stay within 0.012 mm of a circle are written as one arc (`G2`, `G3`).
 

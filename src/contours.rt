@@ -776,6 +776,12 @@ pub fn frame(part: &Part) -> [i64; 4] {
 
 const NOWHERE: [i64; 4] = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
 
+/// Twice the area of a loop, less than 0 if it goes round a hole.
+pub fn turns(ring: &[Point]) -> f64 {
+    let o = ring[0];
+    (0..ring.len()).map(|i| (ring[i], ring[if i + 1 == ring.len() { 0 } else { i + 1 }])).map(|(a, b)| (a.0 - o.0) as f64 * (b.1 - o.1) as f64 - (a.1 - o.1) as f64 * (b.0 - o.0) as f64).sum()
+}
+
 /// The box round a loop.
 pub fn bounds(ring: &Loop) -> [i64; 4] {
     ring.iter().fold(NOWHERE, |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)])

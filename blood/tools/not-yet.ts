@@ -7,4 +7,11 @@ export const NOT_YET = [
   "slice draws one wide line in a long thin wall without any setting",
   // It irons slower where a layer has to cool.
   "slice irons at its own speed, and only what is closed",
+  // It has no fuzzy skin.
+  "slice makes the walls rough",
+  "slice makes only the walls rough that are asked for",
+  "slice makes waves and bumps that go on from layer to layer",
+  "slice keeps rough walls apart in a thin place",
+  "slice keeps the corners of rough walls, and parts apart",
+  "slice says what it does not know of fuzzy skin",
 ];

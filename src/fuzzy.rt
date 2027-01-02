@@ -1,0 +1,241 @@
+// Copyright 2027 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! Fuzzy skin: the visible walls go a little in and out, so that the surface is rough and hides the layers.
+//!
+//! The loops get new points close together, each moved across the wall by noise. None goes more than half the way to another wall
+//! that moves as well, or closer than `APART` to one that does not. Whether lines cross is checked afterwards, as for all others.
+
+use crate::contours::{self, Loop, Point};
+use std::collections::HashMap;
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Noise {
+    /// Each point on its own.
+    Classic,
+    /// Bumps that go on from layer to layer: round ones, heaps, and ridges.
+    Perlin,
+    Billow,
+    Ridged,
+    /// Waves along the wall.
+    Ripple,
+}
+
+pub struct Fuzzy {
+    /// Which walls: round the part, in its holes, and the inner ones.
+    pub outside: bool,
+    pub holes: bool,
+    pub inner: bool,
+    pub first: bool,
+    /// How far a point moves at most to each side, and how far it is to the next one, in micrometres.
+    pub thick: f64,
+    pub step: f64,
+    pub noise: Noise,
+    /// How big the bumps are, in micrometres, how many sizes there are, and how much weaker each smaller one is.
+    pub scale: f64,
+    pub octaves: u64,
+    pub fade: f64,
+    /// Waves on each loop, and by what part of one they move on after so many layers.
+    pub ripples: f64,
+    pub offset: f64,
+    pub period: u64,
+}
+
+/// What stays between two lines, from middle to middle, in micrometres.
+const APART: f64 = 100.0;
+
+/// A corner that turns by more than the angle with this cosine stays one.
+const SHARP: f64 = 0.9;
+
+fn mix(mut h: u64) -> u64 {
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    h = (h ^ (h >> 27)).wrapping_mul(0x94d049bb133111eb);
+    h ^ (h >> 31)
+}
+
+/// Always the same number from 0 to 1 for the same three.
+fn chance(a: u64, b: u64, c: u64) -> f64 {
+    let h = mix(mix(mix(a.wrapping_add(0x9e3779b97f4a7c15)).wrapping_add(b)).wrapping_add(c));
+    (h >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Smooth noise from -1 to 1 that is 0 at whole numbers.
+fn bumps(p: [f64; 3]) -> f64 {
+    let low = p.map(|v| v.floor());
+    let t = [p[0] - low[0], p[1] - low[1], p[2] - low[2]];
+    let smooth = t.map(|v| v * v * v * (v * (v * 6.0 - 15.0) + 10.0));
+    let mut sum = 0.0;
+    for corner in 0..8usize {
+        let c = [(corner & 1) as f64, (corner >> 1 & 1) as f64, (corner >> 2 & 1) as f64];
+        let at = |i: usize| (low[i] + c[i]) as i64 as u64;
+        // A direction for each corner.
+        let up = 2.0 * chance(at(0), at(1), at(2)) - 1.0;
+        let (s, o) = (chance(at(2), at(0), at(1)) * 2.0 * std::f64::consts::PI).sin_cos();
+        let flat = (1.0 - up * up).max(0.0).sqrt();
+        let along = (t[0] - c[0]) * flat * o + (t[1] - c[1]) * flat * s + (t[2] - c[2]) * up;
+        let share: f64 = (0..3).map(|i| if c[i] > 0.5 { smooth[i] } else { 1.0 - smooth[i] }).product();
+        sum += along * share;
+    }
+    (1.6 * sum).max(-1.0).min(1.0)
+}
+
+impl Fuzzy {
+    /// From -1 to 1, for point `i` of loop `l` in layer `k` at (`x`, `y`, `z`), after the part `t` of the loop.
+    fn at(&self, k: usize, l: usize, i: usize, p: (f64, f64), z: f64, t: f64) -> f64 {
+        match self.noise {
+            Noise::Classic => 2.0 * chance(k as u64, l as u64, i as u64) - 1.0,
+            Noise::Ripple => {
+                let phase = (k as u64 / self.period.max(1)) as f64 * self.offset;
+                ((t * self.ripples.round() + phase) * 2.0 * std::f64::consts::PI).sin()
+            }
+            kind => {
+                let (mut sum, mut all, mut strong, mut size) = (0.0, 0.0, 1.0, self.scale);
+                for _ in 0..self.octaves {
+                    let n = bumps([p.0 / size, p.1 / size, z / size]);
+                    sum += strong * match kind {
+                        Noise::Billow => 2.0 * n.abs() - 1.0,
+                        Noise::Ridged => 1.0 - 2.0 * n.abs(),
+                        _ => n,
+                    };
+                    all += strong;
+                    strong *= self.fade;
+                    size /= 2.0;
+                }
+                sum / all.max(1.0e-9)
+            }
+        }
+    }
+
+    /// The loops `outer` and `inner` of layer `k`, at height `z`, with a rough surface. `share` of the movement is done, and inwards no
+    /// more than `most`. Between two parts there is room for a line of `width`. `still` are lines that stay where they are.
+    pub fn rough(&self, outer: &[Loop], inner: &[Loop], still: &[&[Point]], k: usize, z: f64, share: f64, most: f64, width: f64) -> (Vec<Loop>, Vec<Loop>) {
+        let all: Vec<&Loop> = outer.iter().chain(inner.iter()).collect();
+        let moves: Vec<bool> = all.iter().enumerate().map(|(n, l)| if n >= outer.len() { self.inner } else if contours::turns(l) > 0.0 { self.outside } else { self.holes }).collect();
+        // Every side, with how far along its loop it starts. Lines that stay come last.
+        let mut sides: Vec<(usize, f64, Point, Point)> = Vec::new();
+        let mut rounds: Vec<f64> = Vec::new();
+        for (n, l) in all.iter().enumerate() {
+            let mut gone = 0.0;
+            for i in 0..l.len() {
+                let (a, b) = (l[i], l[if i + 1 == l.len() { 0 } else { i + 1 }]);
+                sides.push((n, gone, a, b));
+                gone += far(a, b);
+            }
+            rounds.push(gone);
+        }
+        for l in still {
+            for w in l.windows(2) {
+                sides.push((usize::MAX, 0.0, w[0], w[1]));
+            }
+        }
+        // Two walls may come nearer to each other by twice the movement, and only the squares next to a point are looked at.
+        let size = (2.0 * self.thick + width.max(APART)).ceil().max(1000.0) as i64;
+        let square = |p: Point| (p.0.div_euclid(size), p.1.div_euclid(size));
+        let mut near: HashMap<(i64, i64), Vec<u32>> = HashMap::new();
+        for (i, s) in sides.iter().enumerate() {
+            let count = (far(s.2, s.3) / (size / 2) as f64).ceil().max(1.0) as usize;
+            let mut last = None;
+            for j in 0..count + 1 {
+                let t = j as f64 / count as f64;
+                let q = square((s.2.0 + ((s.3.0 - s.2.0) as f64 * t) as i64, s.2.1 + ((s.3.1 - s.2.1) as f64 * t) as i64));
+                if last != Some(q) {
+                    near.entry(q).or_default().push(i as u32);
+                    last = Some(q);
+                }
+            }
+        }
+        let mut out: Vec<Loop> = Vec::with_capacity(all.len());
+        for (n, l) in all.iter().enumerate() {
+            let round = rounds[n];
+            if !moves[n] || round < 5.0 * self.step {
+                out.push(l.to_vec());
+                continue;
+            }
+            // From the corner at the back on, so that waves are above each other.
+            let first = (0..l.len()).max_by_key(|&i| (l[i].1, l[i].0)).unwrap_or(0);
+            let mut points: Loop = Vec::new();
+            let (mut side, mut before) = (0usize, 0.0);
+            let even = round / (round / self.step).ceil();
+            let (mut at, mut i) = (0.0, 0usize);
+            while at < round - 0.4 * self.step {
+                let ends = |side: usize| (l[(first + side) % l.len()], l[(first + side + 1) % l.len()]);
+                while side + 1 < l.len() && before + far(ends(side).0, ends(side).1) < at {
+                    before += far(ends(side).0, ends(side).1);
+                    side += 1;
+                }
+                let (a, b) = ends(side);
+                let long = far(a, b).max(1.0);
+                let t = ((at - before) / long).min(1.0);
+                let p = (a.0 as f64 + (b.0 - a.0) as f64 * t, a.1 as f64 + (b.1 - a.1) as f64 * t);
+                // The material is on the left.
+                let out_ = ((b.1 - a.1) as f64 / long, -((b.0 - a.0) as f64) / long);
+                let want = share * self.thick * self.at(k, n, i, p, z, at / round);
+                let to = if want < 0.0 { (-out_.0, -out_.1) } else { out_ };
+                let mut room = if want < 0.0 { most } else { f64::MAX };
+                let apart = if want > 0.0 && n < outer.len() { width } else { APART };
+                let here = square((p.0 as i64, p.1 as i64));
+                let own = (at + sides_start(&sides, n, first)) % round;
+                for x in -1..2 {
+                    for y in -1..2 {
+                        for &s in near.get(&(here.0 + x, here.1 + y)).map(|v| v.as_slice()).unwrap_or(&[]) {
+                            let (m, start, c, d) = sides[s as usize];
+                            let q = nearest(p, c, d);
+                            let off = (q.0 - p.0, q.1 - p.1);
+                            if m == n {
+                                // The wall itself is only in the way where it comes back, and not where it just goes on.
+                                let way = (start + (q.0 - c.0 as f64).hypot(q.1 - c.1 as f64) - own).abs();
+                                if way.min(round - way) < 1.5 * off.0.hypot(off.1) + APART {
+                                    continue;
+                                }
+                            }
+                            if off.0 * to.0 + off.1 * to.1 <= 0.0 {
+                                continue;
+                            }
+                            let gap = off.0.hypot(off.1) - apart;
+                            room = room.min(if m != usize::MAX && moves[m] { gap / 2.0 } else { gap });
+                        }
+                    }
+                }
+                let d = want.abs().min(room.max(0.0));
+                let q = ((p.0 + to.0 * d).round() as i64, (p.1 + to.1 * d).round() as i64);
+                if points.last() != Some(&q) && points.first() != Some(&q) {
+                    points.push(q);
+                }
+                i += 1;
+                let next = at + if self.noise == Noise::Ripple { even } else { self.step * (0.75 + 0.5 * chance(i as u64, k as u64, n as u64 + 77)) };
+                // A sharp corner on the way there gets a point as well.
+                let (mut ahead, mut corner) = (side, before + long);
+                while ahead + 1 < l.len() && corner < next {
+                    let ((a, b), (_, c)) = (ends(ahead), ends(ahead + 1));
+                    let (u, v) = (((b.0 - a.0) as f64, (b.1 - a.1) as f64), ((c.0 - b.0) as f64, (c.1 - b.1) as f64));
+                    if corner > at + 1.0 && u.0 * v.0 + u.1 * v.1 < SHARP * u.0.hypot(u.1) * v.0.hypot(v.1) {
+                        break;
+                    }
+                    ahead += 1;
+                    corner += far(b, c);
+                }
+                at = if ahead + 1 < l.len() { next.min(corner) } else { next };
+            }
+            out.push(if points.len() > 3 { points } else { l.to_vec() });
+        }
+        let inner = out.split_off(outer.len());
+        (out, inner)
+    }
+}
+
+/// How far along its loop corner `first` of loop `n` is.
+fn sides_start(sides: &[(usize, f64, Point, Point)], n: usize, first: usize) -> f64 {
+    sides[sides.partition_point(|s| s.0 < n) + first].1
+}
+
+fn far(a: Point, b: Point) -> f64 {
+    let (x, y) = ((a.0 - b.0) as f64, (a.1 - b.1) as f64);
+    (x * x + y * y).sqrt()
+}
+
+/// The point of a side that is nearest to `p`.
+fn nearest(p: (f64, f64), a: Point, b: Point) -> (f64, f64) {
+    let (x, y, u, v) = (a.0 as f64, a.1 as f64, (b.0 - a.0) as f64, (b.1 - a.1) as f64);
+    let t = (((p.0 - x) * u + (p.1 - y) * v) / (u * u + v * v).max(1.0)).max(0.0).min(1.0);
+    (x + t * u, y + t * v)
+}
