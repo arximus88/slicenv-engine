@@ -95,6 +95,68 @@ test("slice widens the inner walls instead of a thin line", () => {
   }
 });
 
+test("slice draws a shelf in the air with arcs", () => {
+  const lift = (tris: Triangle[], z: number) => tris.map(t => t.map(c => [c[0], c[1], c[2] + z]) as Triangle);
+  const post = (wide = 20): Triangle[] => box(100, 100, 0, 110, 100 + wide, 6);
+  const round: Point[] = [[100, 100], [110, 100], ...range(1, 24).map(i => [110 + 8 * Math.sin((Math.PI * i) / 24), 110 - 10 * Math.cos((Math.PI * i) / 24)] as Point), [110, 120], [100, 120]];
+  const on: Settings = { ...SUPPORT, support_type: "tree(auto)", arc_overhangs: "1" };
+  // The layer over the post.
+  const at = 30;
+  for (const [name, tris] of [
+    ["square", [...post(), ...box(100, 100, 6, 118, 120, 8)]],
+    ["wide", [...post(30), ...box(100, 100, 6, 119, 130, 8)]],
+    ["round", [...post(), ...lift(prism(round, 2), 6)]],
+    ["turned", [...post(), ...lift(prism([[100, 100], [110, 100], [119, 116], [112, 120], [100, 120]], 2), 6)]],
+  ] as [string, Triangle[]][]) {
+    for (const arcs of ["0", "1"]) {
+      const [r, text] = sliced(stl(tris), { ...on, enable_arc_fitting: arcs });
+      check(r.code === 0 && same(JSON.parse(r.out).ignored, []) && JSON.parse(r.out).arcs === 1 && !text!.includes("; FEATURE: Support"), name, r.out, r.err);
+      const p = new Print(text!);
+      const all = p.lines.filter(l => l.layer === at);
+      const first = all.findIndex(l => l.feature === "Bridge");
+      const [firm, waves] = [all.slice(0, first), all.slice(first)];
+      check(firm.length > 0 && waves.length > 50 && waves.every(l => l.feature === "Bridge" && l.speed === 2), name, waves.length);
+      // What is in the air comes last, and every place of it is beside what was there before.
+      check(firm.every(l => l.a[0] < 110.3 && l.b[0] < 110.3), name);
+      const there = firm.slice();
+      const near = (q: Point, l: Line) => {
+        const [x, y] = [l.b[0] - l.a[0], l.b[1] - l.a[1]];
+        const t = Math.min(1, Math.max(0, ((q[0] - l.a[0]) * x + (q[1] - l.a[1]) * y) / (x * x + y * y || 1)));
+        return Math.hypot(q[0] - l.a[0] - x * t, q[1] - l.a[1] - y * t);
+      };
+      let path: Line[] = [];
+      for (const [i, l] of waves.entries()) {
+        if (path.length > 0 && !same(path[path.length - 1]!.b, l.a)) {
+          there.push(...path);
+          path = [];
+        }
+        // The last lines go round the edge, past the ends of the arcs.
+        const most = i > waves.length - 60 && l.a[0] > 110 ? 0.72 : 0.41;
+        for (const t of [0, 0.5, 1]) {
+          const q: Point = [l.a[0] + (l.b[0] - l.a[0]) * t, l.a[1] + (l.b[1] - l.a[1]) * t];
+          check(min(there.map(o => near(q, o))) < most, name, i, waves.length, q, min(there.map(o => near(q, o))));
+        }
+        path.push(l);
+      }
+      // As much plastic as the shelf has room for, but for small gaps at the edge.
+      const room = { square: 160, wide: 270, round: (Math.PI * 80) / 2, turned: 94 }[name]!;
+      const used = (sum(waves.map(l => l.feed)) * Math.PI * 0.875 ** 2) / 0.98 / 0.2;
+      check(used / room > 0.9 && used / room < 1.06, name, used / room);
+      // The next layers are slow, and then it goes on as ever.
+      const fast = (k: number) => max(p.lines.filter(l => l.layer === k).map(l => l.speed));
+      check(fast(at + 1) <= 40 && fast(at + 3) <= 40 && fast(at + 4) > 40, name, fast(at + 1), fast(at + 4));
+    }
+  }
+  // What reaches too far, or has a hole, or lies on two sides is printed as ever.
+  const as = (tris: Triangle[], c: Settings = {}) => {
+    const [a, b] = ["0", "1"].map(v => gcode(stl(tris), { ...on, arc_overhangs: v, ...c }));
+    return a === b;
+  };
+  check(as([...post(), ...box(100, 100, 6, 123, 120, 8)]) && !as([...post(), ...box(100, 100, 6, 123, 120, 8)], { arc_overhang_reach: "14" }));
+  check(as([...post(), ...box(100, 100, 6, 118, 120, 8), ...box(112, 108, 6, 115, 112, 8, true)]));
+  check(as([...post(), ...box(118, 100, 0, 128, 120, 6), ...box(100, 100, 6, 128, 120, 8)]));
+});
+
 test("slice goes up where the last layer ended", () => {
   // A line there and one back over it: no way between them, but the nozzle has to go up. `Print` finds it if not.
   for (const walls of [1, 2]) {

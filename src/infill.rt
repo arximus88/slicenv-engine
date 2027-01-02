@@ -233,6 +233,16 @@ fn best(part: &Part, below: &[Part], line: f64) -> Option<Option<f64>> {
     Some(choice.map(|c| c.2))
 }
 
+/// How much of `part` a bridge could hold at both ends, from 0 to 1, if it went the best way.
+pub fn between(part: &Part, below: &[Part], line: f64) -> Option<f64> {
+    let bare = contours::without(std::slice::from_ref(part), below)?;
+    let ground = contours::covered(&contours::outset(&bare, 4.0 * line)?, &[below])?;
+    if bare.is_empty() || ground.is_empty() {
+        return Some(0.0);
+    }
+    Some((0..36).map(|i| hold(&bare, &ground, (i as f64 * 5.0).to_radians(), line).0).fold(0.0, f64::max))
+}
+
 /// How much of the lines at `angle` over `bare` ends on `ground` on both sides, from 0 to 1, and how
 /// long the longest of those lines is.
 fn hold(bare: &[Part], ground: &[Part], angle: f64, line: f64) -> (f64, f64) {

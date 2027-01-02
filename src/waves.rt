@@ -1,0 +1,360 @@
+// Copyright 2026 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! Shelves in the air without a support. Lines go out from the edge that holds the shelf like waves from a stone: each
+//! one sticks to the side of the last one. A last line goes round the free edge.
+
+use crate::contours::{self, Loop, Part, Point};
+use crate::gaps::{self, far};
+use crate::infill::{self, Path};
+use crate::{uncrossed, Drawing};
+use std::sync::Arc;
+
+/// The shelves of a layer.
+pub struct Waves {
+    /// What stands on the layer below, and the shelves. Together they are the layer.
+    pub firm: Vec<Part>,
+    pub shelves: Vec<Part>,
+    /// The waves in the order in which they have to be printed, and the lines round the shelves.
+    pub lines: Vec<Path>,
+}
+
+/// How the waves are drawn, in micrometres.
+#[derive(Clone, Copy)]
+pub struct Shore {
+    /// How wide a line is, and how far apart two are at the most.
+    pub line: f64,
+    pub step: f64,
+    /// Shelves that reach further are left alone.
+    pub reach: f64,
+}
+
+/// What reaches out less is printed as ever.
+const LEAST: f64 = 1500.0;
+
+/// A shelf has to hang on an edge at least this long, and is nowhere narrower than the second.
+const EDGE: f64 = 3000.0;
+const NECK: f64 = 1000.0;
+
+/// How far a line goes into the one beside it at its end.
+const INTO: f64 = 100.0;
+
+/// If more than that of a shelf lies between two sides, it is a bridge.
+const BRIDGE: f64 = 0.5;
+
+/// The shelves of the layer `own` over `below`. None in the inner option if there are none.
+pub fn find(own: &[Part], below: &[Part], s: &Shore) -> Option<Option<Waves>> {
+    let bare = contours::without(own, below)?;
+    let wide = contours::opened(&bare, NECK / 2.0)?;
+    if wide.is_empty() || below.is_empty() {
+        return Some(None);
+    }
+    let mut out = Waves { firm: Vec::new(), shelves: Vec::new(), lines: Vec::new() };
+    let mut left = bare;
+    for core in wide {
+        // With its sharp corners.
+        let near = contours::covered(&contours::outset(std::slice::from_ref(&core), NECK)?, &[left.as_slice()])?;
+        let shelf = match near.into_iter().find(|p| contours::holds(p, middle(&core))) {
+            Some(p) => p,
+            None => continue,
+        };
+        let whole = match own.iter().find(|p| contours::holds(p, middle(&shelf))) {
+            Some(p) => std::slice::from_ref(p),
+            None => continue,
+        };
+        if let Some(mut lines) = waves(&shelf, whole, below, s)? {
+            // A proved check, together with those that are there.
+            let before = out.lines.len();
+            out.lines.append(&mut lines);
+            if uncrossed(&Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: 1, wide: Arc::default(), waves: out.lines.clone() }) {
+                left = contours::without(&left, std::slice::from_ref(&shelf))?;
+                out.shelves.push(shelf);
+            } else {
+                out.lines.truncate(before);
+            }
+        }
+    }
+    if out.shelves.is_empty() {
+        return Some(None);
+    }
+    out.firm = contours::opened(&contours::without(own, &out.shelves)?, 10.0)?;
+    Some(Some(out))
+}
+
+/// A point of a part, close to its outline.
+fn middle(part: &Part) -> Point {
+    let p = &part[0];
+    let (a, b) = (p[0], p[1]);
+    let long = far(a, b).max(1.0);
+    let (x, y) = ((b.0 - a.0) as f64 / long, (b.1 - a.1) as f64 / long);
+    ((a.0 + b.0) / 2 - (y * 5.0).round() as i64, (a.1 + b.1) / 2 + (x * 5.0).round() as i64)
+}
+
+/// The lines of one shelf, or none if it is not one that can be printed so.
+fn waves(shelf: &Part, whole: &[Part], below: &[Part], s: &Shore) -> Option<Option<Vec<Path>>> {
+    let one = std::slice::from_ref(shelf);
+    if shelf.len() > 1 || contours::without(one, &contours::outset(below, LEAST)?)?.is_empty() || !contours::without(one, &contours::outset(below, s.reach)?)?.is_empty() {
+        return Some(None);
+    }
+    let edge = match held(&shelf[0], below) {
+        Some(e) => e,
+        None => return Some(None),
+    };
+    let long: f64 = (1..edge.len()).map(|i| far(edge[i - 1], edge[i])).sum();
+    if long < EDGE || infill::between(shelf, below, s.line)? > BRIDGE {
+        return Some(None);
+    }
+    let firm = contours::without(whole, one)?;
+    // Where the middles of the waves may be: beside the line round the shelf, and beside what is there.
+    let room = contours::covered(&inner(whole, 1.5 * s.line - INTO)?, &[one])?;
+    let room = contours::without(&room, &contours::outset(&firm, s.line / 2.0 - INTO)?)?;
+    if room.is_empty() {
+        return Some(None);
+    }
+    // The first wave starts at the middle of the edge, so that the ends of most of them are at the edge, too.
+    let deep = depth(shelf, &edge);
+    let half = (long / 2.0 - deep).max(EDGE / 2.0).min(long / 2.0);
+    let stone = piece(&edge, long / 2.0 - half, long / 2.0 + half);
+    let furthest = room.iter().flatten().flatten().map(|&p| off(p, &stone)).fold(0.0, f64::max);
+    let first = s.step / 2.0;
+    // The last one does not only touch the furthest place.
+    let count = ((furthest - first) / s.step).ceil().max(1.0);
+    let step = (furthest - first) / (count + 0.3);
+    if step < s.step / 3.0 {
+        return Some(None);
+    }
+    let sea = contours::joined(&[one, firm.as_slice()].concat())?;
+    let mut wet = contours::covered(&strip(&stone, 50.0)?, &[sea.as_slice()])?;
+    let mut lines: Vec<Path> = Vec::new();
+    for i in 0..count as usize + 60 {
+        // Round every corner, so that the whole wave is just as far from the last one.
+        let round = strip(&stone, first + i as f64 * step)?;
+        let grown = contours::covered(&contours::outset(&wet, if i == 0 { first } else { step } + 2.0)?, &[round.as_slice()])?;
+        let mut some: Vec<Path> = Vec::new();
+        for ring in grown.iter().flatten() {
+            some.append(&mut clip(ring, &room));
+        }
+        some.retain(|p| length(p) > s.line / 2.0);
+        for p in some.iter_mut() {
+            *p = gaps::smooth(p, &vec![0.0; p.len() - 1], 1.0, 4.0).0;
+        }
+        let next = contours::covered(&grown, &[sea.as_slice()])?;
+        if some.is_empty() && contours::without(&room, &next)?.is_empty() {
+            break;
+        }
+        wet = next;
+        // From the end that something holds, and the nearest one next.
+        while !some.is_empty() {
+            let at = lines.last().and_then(|l| l.last()).copied().unwrap_or(stone[0]);
+            let (mut best, mut back, mut least) = (0, false, f64::MAX);
+            for (n, p) in some.iter().enumerate() {
+                for turned in [false, true] {
+                    let end = if turned { p[p.len() - 1] } else { p[0] };
+                    let loose = off(end, &edge) > 1.5 * s.line;
+                    let d = far(at, end) + if loose { 1.0e6 } else { 0.0 };
+                    if d < least {
+                        (best, back, least) = (n, turned, d);
+                    }
+                }
+            }
+            let mut p = some.swap_remove(best);
+            if back {
+                p.reverse();
+            }
+            lines.push(p);
+        }
+    }
+    if !stick(&lines, &firm, 1.1 * s.step) {
+        return Some(None);
+    }
+    // Round the free edge, from wall to wall.
+    let border = contours::without(one, &contours::outset(&firm, s.line / 2.0 - INTO)?)?;
+    let mut rim: Vec<Path> = Vec::new();
+    for ring in inner(whole, s.line / 2.0)?.iter().flatten() {
+        rim.append(&mut clip(ring, &border));
+    }
+    rim.retain(|p| length(p) > s.line);
+    lines.append(&mut rim);
+    Some(Some(lines))
+}
+
+fn inner(parts: &[Part], d: f64) -> Option<Vec<Part>> {
+    let mut out = Vec::new();
+    for p in parts {
+        out.append(&mut contours::inset(p, d)?);
+    }
+    Some(out)
+}
+
+/// The edge of the shelf that lies on `below`, if it is in one piece.
+fn held(p: &Loop, below: &[Part]) -> Option<Path> {
+    let n = p.len();
+    let on: Vec<bool> = (0..n)
+        .map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % n]);
+            let m = ((a.0 + b.0) / 2, (a.1 + b.1) / 2);
+            [a, m, b].iter().all(|&q| below.iter().flatten().any(|r| (0..r.len()).any(|k| contours::beside(q, r[k], r[(k + 1) % r.len()], 30.0))))
+        })
+        .collect();
+    let starts: Vec<usize> = (0..n).filter(|&i| on[i] && !on[(i + n - 1) % n]).collect();
+    if starts.len() != 1 {
+        return None;
+    }
+    let mut out = vec![p[starts[0]]];
+    let mut i = starts[0];
+    while on[i % n] {
+        out.push(p[(i + 1) % n]);
+        i += 1;
+    }
+    Some(out)
+}
+
+/// How far the shelf reaches from its edge.
+fn depth(shelf: &Part, edge: &[Point]) -> f64 {
+    shelf[0].iter().map(|&p| off(p, edge)).fold(0.0, f64::max)
+}
+
+/// How far a point is from a line through `path`.
+fn off(p: Point, path: &[Point]) -> f64 {
+    let mut least = f64::MAX;
+    for i in 1..path.len() {
+        let (a, b) = (path[i - 1], path[i]);
+        let (x, y, u, v) = ((p.0 - a.0) as f64, (p.1 - a.1) as f64, (b.0 - a.0) as f64, (b.1 - a.1) as f64);
+        let t = ((x * u + y * v) / (u * u + v * v).max(1.0)).max(0.0).min(1.0);
+        least = least.min((x - t * u).hypot(y - t * v));
+    }
+    least
+}
+
+/// The part of a path from `from` to `to` along it.
+fn piece(path: &[Point], from: f64, to: f64) -> Path {
+    let mut out: Path = Vec::new();
+    let mut gone = 0.0;
+    for i in 1..path.len() {
+        let (a, b) = (path[i - 1], path[i]);
+        let long = far(a, b);
+        let on = |d: f64| {
+            let t = if long > 0.0 { (d / long).max(0.0).min(1.0) } else { 0.0 };
+            (a.0 + ((b.0 - a.0) as f64 * t).round() as i64, a.1 + ((b.1 - a.1) as f64 * t).round() as i64)
+        };
+        if gone + long >= from && gone <= to {
+            for p in [on(from - gone), on(to - gone)] {
+                if out.last() != Some(&p) {
+                    out.push(p);
+                }
+            }
+        }
+        gone += long;
+    }
+    out
+}
+
+/// What is within `d` of a path.
+fn strip(path: &[Point], d: f64) -> Option<Vec<Part>> {
+    let mut all: Vec<Part> = Vec::new();
+    // No more than 2 micrometres off a circle.
+    let n = ((d / 2.0).sqrt() * 3.0).ceil().max(8.0) as usize * 4;
+    for i in 0..path.len() {
+        let b = path[i];
+        all.push(vec![(0..n)
+            .map(|k| {
+                let (s, c) = (k as f64 / n as f64 * 2.0 * std::f64::consts::PI).sin_cos();
+                (b.0 + (d * c).round() as i64, b.1 + (d * s).round() as i64)
+            })
+            .collect()]);
+        if i == 0 || path[i - 1] == b {
+            continue;
+        }
+        let a = path[i - 1];
+        let long = far(a, b);
+        let (x, y) = ((b.0 - a.0) as f64 / long * d, (b.1 - a.1) as f64 / long * d);
+        let p = |q: Point, u: f64, v: f64| (q.0 + u.round() as i64, q.1 + v.round() as i64);
+        all.push(vec![vec![p(a, y, -x), p(b, y, -x), p(b, -y, x), p(a, -y, x)]]);
+    }
+    contours::joined(&all)
+}
+
+fn length(p: &[Point]) -> f64 {
+    (1..p.len()).map(|i| far(p[i - 1], p[i])).sum()
+}
+
+/// The pieces of a ring that are inside `parts`.
+fn clip(ring: &Loop, parts: &[Part]) -> Vec<Path> {
+    let n = ring.len();
+    let mut pieces: Vec<(Point, Point)> = Vec::new();
+    // Whether the piece goes on from the one before it.
+    let mut joined: Vec<bool> = Vec::new();
+    let mut before = false;
+    for i in 0..n {
+        let (a, b) = (ring[i], ring[(i + 1) % n]);
+        let mut cuts = vec![0.0, 1.0];
+        let (ux, uy) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64);
+        for r in parts.iter().flatten() {
+            for k in 0..r.len() {
+                let (c, d) = (r[k], r[(k + 1) % r.len()]);
+                let (vx, vy, x, y) = ((d.0 - c.0) as f64, (d.1 - c.1) as f64, (c.0 - a.0) as f64, (c.1 - a.1) as f64);
+                let turn = ux * vy - uy * vx;
+                if turn != 0.0 {
+                    let (t, s) = ((x * vy - y * vx) / turn, (x * uy - y * ux) / turn);
+                    if t > 0.0 && t < 1.0 && s >= 0.0 && s <= 1.0 {
+                        cuts.push(t);
+                    }
+                }
+            }
+        }
+        cuts.sort_unstable_by(|a, b| a.total_cmp(b));
+        let on = |t: f64| (a.0 + (ux * t).round() as i64, a.1 + (uy * t).round() as i64);
+        for c in 1..cuts.len() {
+            let (p, q) = (on(cuts[c - 1]), on(cuts[c]));
+            if p == q {
+                continue;
+            }
+            let inside = parts.iter().any(|part| contours::holds(part, on((cuts[c - 1] + cuts[c]) / 2.0)));
+            if inside {
+                pieces.push((p, q));
+                joined.push(before);
+            }
+            before = inside;
+        }
+    }
+    let mut out: Vec<Path> = Vec::new();
+    for (i, &(p, q)) in pieces.iter().enumerate() {
+        match out.last_mut() {
+            Some(l) if joined[i] && l.last() == Some(&p) => l.push(q),
+            _ => out.push(vec![p, q]),
+        }
+    }
+    // The ring may start in the middle of a piece.
+    if out.len() > 1 && before && out[0][0] == ring[0] && out[out.len() - 1].last() == Some(&ring[0]) {
+        let first = out.remove(0);
+        if let Some(l) = out.last_mut() {
+            l.extend_from_slice(&first[1..]);
+        }
+    }
+    out
+}
+
+/// Whether every place of each line is within `near` of a line before it, or of what stands on the layer below.
+fn stick(lines: &[Path], firm: &[Part], near: f64) -> bool {
+    let mut there: Vec<(Point, Point)> = Vec::new();
+    for r in firm.iter().flatten() {
+        for k in 0..r.len() {
+            there.push((r[k], r[(k + 1) % r.len()]));
+        }
+    }
+    for p in lines {
+        for i in 1..p.len() {
+            let (a, b) = (p[i - 1], p[i]);
+            let count = (far(a, b) / 200.0).ceil().max(1.0) as usize;
+            for k in 0..count + 1 {
+                let t = k as f64 / count as f64;
+                let q = (a.0 + ((b.0 - a.0) as f64 * t).round() as i64, a.1 + ((b.1 - a.1) as f64 * t).round() as i64);
+                if !there.iter().any(|&(c, d)| contours::beside(q, c, d, near)) {
+                    return false;
+                }
+            }
+        }
+        there.extend((1..p.len()).map(|i| (p[i - 1], p[i])));
+    }
+    true
+}
