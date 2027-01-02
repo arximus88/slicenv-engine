@@ -95,6 +95,10 @@ priv struct Pen {
     maybe: Option<XY> = .None
     // What the last layer has below the lines inside.
     ground: Floor = Floor {}
+    // Whether the fan is at full speed on bridges, and whether the layer is
+    // slow.
+    blows: bool = false
+    calm: bool = false
 }
 
 // The most steps on the way to the next layer, if the filament is back.
@@ -1265,7 +1269,8 @@ priv fn ends_later(stack: Stack, k: u64, l: u32, job: Known) -> bool {
 priv fn draw_objects(mut n: Pen, d: Drawing, starts: [Start], stack: Stack, turned: bool, inwards: bool, mut below: Outline, job: Known) fails { Invalid } {
     let p = job.printer
     let k = n.layer
-    let owners = job.labels.parts[stack.of[k] - stack.base]
+    let all_owners = job.labels.parts[stack.of[k] - stack.base]
+    let owners = owners_of_layer(stack, k, all_owners)
     let way = d.order.way
     let order: Vec<u32> = []
     for m in 0..way.len() {
@@ -1293,6 +1298,7 @@ priv fn draw_objects(mut n: Pen, d: Drawing, starts: [Start], stack: Stack, turn
             draw_inside_of(mut n, d, starts, mut below, p)
             if !ends_later(stack, k, l, job) { iron_part(mut n, d, starts, mut below, p) }
         }
+        draw_shelves(mut n, stack, all_owners, l, p)
         if l > 0 { cross_border(mut n, "; stop printing object, unique label id: ${job.labels.names[l.to_u64() - 1]}\nM625\n", p) }
     }
 }
@@ -1301,7 +1307,8 @@ priv fn draw_objects(mut n: Pen, d: Drawing, starts: [Start], stack: Stack, turn
 priv fn plan_layer(d: Drawing, lower: Drawing, starts: [Start], k: u64, stack: Stack, job: Known) -> Pen fails { Invalid } {
     let p = job.printer
     let top = p.shell.first + k * p.shell.step
-    let n = Pen { top, layer: k }
+    let n = Pen { top, layer: k, blows: has_shelves(stack, k) }
+    for i in 1..=CALM_LAYERS { if k >= i && has_shelves(stack, k - i) { n.calm = true } }
     let now = Moment { layer: k, z: top, high: top }
     let several = !job.labels.names.is_empty()
     // With several objects the nozzle may come from anywhere.
@@ -1398,6 +1405,7 @@ priv fn plan_layer(d: Drawing, lower: Drawing, starts: [Start], k: u64, stack: S
         draw_inside_of(mut n, d, starts, mut below, p)
         if !ends_later(stack, k, 0, job) { iron_part(mut n, d, starts, mut below, p) }
     }
+    draw_shelves(mut n, stack, [], 0, p)
     // Before the nozzle goes up, or away to the end.
     if p.pull_up || k + 1 == job.count { pull(mut n, p) }
     n

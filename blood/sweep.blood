@@ -453,6 +453,8 @@ priv struct Stack {
     low: Point = Point { x: 0.0, y: 0.0 }
     // Ceilings with a hole that hold themselves.
     sunk: Ceilings = Ceilings {}
+    // The shelves in the air of each layer, if they get no support.
+    shelves: Vec<Shelves> = []
     // The branches in the sparse infill of each layer, if there are any.
     branches: Vec<Paths> = []
 }
