@@ -763,7 +763,8 @@ fn within(parts: &[Part], counts: &[u64], w: Widths, height: u64, beads: Option<
 }
 
 /// Where layer `k`, `height` high, gets which infill. Its parts are `parts`, and `shapes[of[i]]` are those of layer `i`.
-fn sorted_out(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64], filled: &[Part], shapes: &[Vec<Part>], deep: &[Vec<Part>], of: &[usize], set: &Settings) -> Option<Places> {
+/// `ceilings` are places over nothing round a hole.
+fn sorted_out(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64], filled: &[Part], shapes: &[Vec<Part>], deep: &[Vec<Part>], of: &[usize], ceilings: &[Part], set: &Settings) -> Option<Places> {
     let w = set.widths(k);
     let inner = contours::without(&within(parts, counts, w, height, set.beads.as_ref())?, &if filled.is_empty() { Vec::new() } else { contours::outset(filled, OVERLAP * spacing(w.inner, height) + 2.0)? })?;
     if inner.is_empty() {
@@ -805,9 +806,9 @@ fn sorted_out(k: usize, height: u64, density: u64, parts: &[Part], counts: &[u64
         hulls.clear();
     }
     let mut places = infill::places(&inner, &near, &hulls, layer(k + 1), under, line, if density > 0 { set.small } else { 0.0 })?;
-    if set.sunk == Some(sunk::Sunk::Closed) && k > 0 && !places.top.is_empty() {
+    if set.sunk == Some(sunk::Sunk::Closed) && !ceilings.is_empty() && !places.top.is_empty() {
         // What closes a hole for one layer is seen from above as well, but it is a part of the bridge round it.
-        let bare = contours::opened(&contours::without(&places.top, under)?, line / 2.0)?;
+        let bare = contours::opened(&contours::covered(&contours::without(&places.top, under)?, &[ceilings])?, line / 2.0)?;
         if !bare.is_empty() {
             places.top = contours::opened(&contours::without(&places.top, &bare)?, line / 2.0)?;
             places.bottom.extend(bare);
@@ -1286,26 +1287,32 @@ fn ceilings(all: &mut Layers, way: sunk::Sunk, set: &Settings) {
         }
         let shape = |k: usize| all.shapes[all.of[k]].as_slice();
         // What does not come out right is printed as ever.
-        sunk::find(shape(k), shape(k - 1), shape(k + 1), shape(k + 2), way, set.widths(k).outer as f64, set.bridge).unwrap_or(None)
+        sunk::find(shape(k), shape(k - 1), shape(k + 1), shape(k + 2), way, set.widths(k).outer as f64).unwrap_or(None)
     });
     if found.iter().all(|f| f.is_none()) {
         return;
     }
     all.sunk = vec![(Vec::new(), 0); n];
-    let mut new: Vec<Option<Vec<Part>>> = vec![None; n];
-    for (k, f) in found.into_iter().enumerate() {
-        // One that begins right over another has to wait for the next print.
-        let c = match f {
-            Some(c) if new[k].is_none() => c,
-            _ => continue,
-        };
+    let mut cuts: Vec<Vec<Part>> = vec![Vec::new(); n];
+    let mut plugs: Vec<Vec<Part>> = vec![Vec::new(); n];
+    for (k, c) in found.into_iter().enumerate().filter_map(|(k, f)| f.map(|c| (k, c))) {
         all.sunk[k].1 = c.places.len();
         for i in 0..3 {
             all.sunk[k + i].0.extend(c.places.iter().cloned());
         }
-        new[k] = Some(c.first);
-        new[k + 1] = Some(c.second);
+        let [first, second] = c.cuts;
+        cuts[k].extend(first);
+        cuts[k + 1].extend(second);
+        plugs[k] = c.plugs;
     }
+    let mut new: Vec<Option<Vec<Part>>> = threads::all(n, |k| {
+        if cuts[k].is_empty() && plugs[k].is_empty() {
+            return None;
+        }
+        // What is thinner than a hair is only rounding.
+        let left = contours::opened(&contours::without(&all.shapes[all.of[k]], &cuts[k])?, 10.0)?;
+        if plugs[k].is_empty() { Some(left) } else { contours::joined(&[left, plugs[k].clone()].concat()) }
+    });
     let changed: Vec<bool> = new.iter().map(|p| p.is_some()).collect();
     // The shapes stay in the order of their layers.
     let (shapes, labels, of, like) = (std::mem::take(&mut all.shapes), std::mem::take(&mut all.labels), std::mem::take(&mut all.of), std::mem::take(&mut all.like));
@@ -1319,7 +1326,7 @@ fn ceilings(all: &mut Layers, way: sunk::Sunk, set: &Settings) {
         }
         let parts = new[k].take().unwrap_or_else(|| shapes[s].clone());
         // A part keeps its object, and one that came apart as well.
-        all.labels.push(if labels[s].is_empty() { Vec::new() } else { parts.iter().map(|p| shapes[s].iter().position(|q| contours::shares(p, std::slice::from_ref(q)).unwrap_or(false)).map(|i| labels[s][i]).unwrap_or(0)).collect() });
+        all.labels.push(if labels[s].is_empty() || !changed[k] { labels[s].clone() } else { parts.iter().map(|p| shapes[s].iter().position(|q| contours::shares(p, std::slice::from_ref(q)).unwrap_or(false)).map(|i| labels[s][i]).unwrap_or(0)).collect() });
         all.shapes.push(parts);
         all.of.push(all.shapes.len() - 1);
         let alike = same && like[k] == like[k - 1];
@@ -1530,7 +1537,7 @@ impl<'a> Painter<'a> {
             Some(p) => p,
             None => &self.layers.shapes[of[k]],
         };
-        sorted_out(k, heights(k as u64, self.set).0, density, round, &walls.counts, &walls.filled, &self.layers.shapes, &self.deep, of, self.set).ok_or_else(|| format!("the infill of layer {} could not be drawn", k + 1))
+        sorted_out(k, heights(k as u64, self.set).0, density, round, &walls.counts, &walls.filled, &self.layers.shapes, &self.deep, of, self.layers.sunk.get(k).map(|s| s.0.as_slice()).unwrap_or(&[]), self.set).ok_or_else(|| format!("the infill of layer {} could not be drawn", k + 1))
     }
 
     /// Whether the infill of layer `k` is the same as that of layer `k - 2`, which has the same direction. `places`

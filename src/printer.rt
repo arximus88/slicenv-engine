@@ -691,6 +691,16 @@ impl Printer {
             let narrow = nozzle_width * 1000.0 / 3.0;
             Beads { outer: 1.0, most: 1.7, least: 100.0, narrow, first_narrow: narrow, spread: 0.0 }
         };
+        let sunk = match c.first("counterbore_hole_bridging") {
+            // The lines of its second layer have to go across those of the first one.
+            "partiallybridge" if c.or("bridge_angle", 0.0, 360.0, 0.0)? > 0.0 => {
+                ignored.push("counterbore_hole_bridging");
+                None
+            }
+            "partiallybridge" => Some(Sunk::Steps),
+            "sacrificiallayer" => Some(Sunk::Closed),
+            _ => None,
+        };
         let set = Settings {
             first,
             layer: height,
@@ -729,11 +739,7 @@ impl Printer {
             } else {
                 None
             },
-            sunk: match c.first("counterbore_hole_bridging") {
-                "partiallybridge" => Some(Sunk::Steps),
-                "sacrificiallayer" => Some(Sunk::Closed),
-                _ => None,
-            },
+            sunk,
             lean: c.or("lightning_overhang_angle", 5.0, 80.0, 45.0)?.to_radians().tan(),
             sparse: match c.first("sparse_infill_pattern") {
                 "grid" => Pattern::Grid,
