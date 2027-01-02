@@ -356,28 +356,7 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
     if p.shell.single_top { out.before_top = before_each(out.groups[TOP], spacing(paces[TOP].width, h), cos, sin) }
     if p.shell.single_bottom { out.before_bottom = before_each(out.groups[BOTTOM], spacing(paces[BOTTOM].width, h), cos, sin) }
     if p.shell.infill > 0 && !places.sparse.rings.is_empty() {
-        let width = spacing(paces[SPARSE].width, h)
-        let middles = inset(places.sparse, 0.5 * width, mut w)
-        let step = width * 100.0 / p.shell.infill.to_f64()
-        match p.shell.pattern {
-            .Lines => draw_lines(middles, step, cos, sin, true, false, width, mut out.groups[SPARSE]),
-            .Grid => draw_grid(middles, square_sets(), 2.0 * step, width, mut out.groups[SPARSE], mut out.joints),
-            .Triangles | .Hexagons | .Cubic => {
-                let shift = match p.shell.pattern {
-                    .Cubic => height_at(p.shell, k) * LEAN,
-                    .Hexagons => 1.5 * step,
-                    _ => 0.0,
-                }
-                draw_crossed(middles, three_sets(stack.low, 3.0 * step, shift), 3.0 * step, width, mut out.groups[SPARSE])
-            },
-            // All of it comes from below.
-            .Branches => {},
-            .Loops => draw_loops(middles, step, width, mut w, mut out.groups[SPARSE]),
-            .Cells => draw_waves(new_cells(stack.low, k, step, width), middles, width, mut out.groups[SPARSE]),
-            // These are as dense as lines `step` apart, and nowhere closer than one.
-            .Gyroid => draw_waves(new_waves(stack.low, height_at(p.shell, k), GYROID * step, width), middles, width, mut out.groups[SPARSE]),
-            .Hatched => draw_waves(new_zigzags(stack.low, height_at(p.shell, k), ZIGZAG * step, width), middles, width, mut out.groups[SPARSE]),
-        }
+        draw_sparse(places.sparse, stack, k, p, mut w, mut out.groups[SPARSE], mut out.joints)
         if k < stack.branches.len() { add_paths(stack.branches[k], mut out.groups[SPARSE]) }
     }
     out
@@ -388,6 +367,32 @@ priv fn copy_of(c: Contours) -> Contours {
     append_curves(mut out, c)
     relink(mut out)
     out
+}
+
+// The sparse lines of layer `k` in `c`, without those from below.
+priv fn draw_sparse(c: Contours, stack: Stack, k: u64, p: Printer, mut w: Bench, mut out: Paths, mut joints: Joints) {
+    let width = spacing(paces_of(p, k)[SPARSE].width, height_of(p.shell, k))
+    let middles = inset(c, 0.5 * width, mut w)
+    let step = width * 100.0 / p.shell.infill.to_f64()
+    match p.shell.pattern {
+        .Lines => draw_lines(middles, step, HALF_ROOT, if k & 1 == 1 { -HALF_ROOT } else { HALF_ROOT }, true, false, width, mut out),
+        .Grid => draw_grid(middles, square_sets(), 2.0 * step, width, mut out, mut joints),
+        .Triangles | .Hexagons | .Cubic => {
+            let shift = match p.shell.pattern {
+                .Cubic => height_at(p.shell, k) * LEAN,
+                .Hexagons => 1.5 * step,
+                _ => 0.0,
+            }
+            draw_crossed(middles, three_sets(stack.low, 3.0 * step, shift), 3.0 * step, width, mut out)
+        },
+        // All of it comes from below.
+        .Branches => {},
+        .Loops => draw_loops(middles, step, width, mut w, mut out),
+        .Cells => draw_waves(new_cells(stack.low, k, step, width), middles, width, mut out),
+        // These are as dense as lines `step` apart, and nowhere closer than one.
+        .Gyroid => draw_waves(new_waves(stack.low, height_at(p.shell, k), GYROID * step, width), middles, width, mut out),
+        .Hatched => draw_waves(new_zigzags(stack.low, height_at(p.shell, k), ZIGZAG * step, width), middles, width, mut out),
+    }
 }
 
 // How far the walls of a layer reach inwards, less what the infill goes into
@@ -429,6 +434,7 @@ priv fn sparse_in(stack: Stack, j: u64, p: Printer, move inner: Contours, mut w:
 priv fn draw_over(stack: Stack, k: u64, p: Printer, mut places: Places, room: Contours, mut around: Outline, mut core: Core, cos: f64, sin: f64, mut w: Bench, mut out: Drawing) fails { Invalid } {
     let line = spacing(paces_of(p, k)[SOLID].width, height_of(p.shell, k))
     let step = if p.shell.infill > 0 { spacing(paces_of(p, k - 1)[SPARSE].width, height_of(p.shell, k - 1)) * 100.0 / p.shell.infill.to_f64() } else { 0.0 }
+    let mesh = if p.shell.pattern is .Branches { 0.0 } else { step }
     // Branches are only under a part of what lies on them, and ribs hold only
     // what goes across.
     if !stack.branches.is_empty() { step = 0.0 }
@@ -456,9 +462,7 @@ priv fn draw_over(stack: Stack, k: u64, p: Printer, mut places: Places, room: Co
         over = opened(more, 0.5 * line, mut w)?
         rest = without(places.solid, over, mut w)?
     }
-    places.solid = move rest
     let gap = p.over_step
-    let middles = inset(over, 0.5 * gap, mut w)
     let angle: Option<(f64, f64)> = match p.over_angle {
         .Some(a) => .Some((std.f64.cos(a), std.f64.sin(a))),
         // Across the lines below, which is how lines go on this layer.
@@ -474,6 +478,25 @@ priv fn draw_over(stack: Stack, k: u64, p: Printer, mut places: Places, room: Co
             .Some((HALF_ROOT, HALF_ROOT))
         } else { .Some((cos, sin)) },
     }
+    if angle is .Some(a) && mesh > 0.0 {
+        let free = together(places.sparse, rest, mut w)?
+        let more = reached_lines(over, free, below, stack, k - 1, p, Reaching { gap, most: 3.0 * mesh, span: if stack.branches.is_empty() { std.f64.INFINITY } else { p.shell.span }, cos: a.0, sin: a.1 }, mut w)?
+        if !more.rings.is_empty() {
+            over = together(over, more, mut w)?
+            let thread = 0.5 * spacing(paces_of(p, k)[SPARSE].width, height_of(p.shell, k))
+            places.sparse = opened(without(places.sparse, over, mut w)?, thread, mut w)?
+            let others = without(rest, over, mut w)?
+            rest = opened(others, 0.5 * line, mut w)?
+            // Strips that are too thin for a line go to the bridge here, too.
+            let scraps = without(others, rest, mut w)?
+            if !scraps.rings.is_empty() {
+                over = opened(together(over, scraps, mut w)?, 0.5 * line, mut w)?
+                rest = without(rest, over, mut w)?
+            }
+        }
+    }
+    places.solid = move rest
+    let middles = inset(over, 0.5 * gap, mut w)
     if angle is .Some(a) {
         draw_lines(middles, gap, a.0, a.1, true, true, 0.5 * gap, mut out.groups[OVER])
         return
@@ -485,6 +508,92 @@ priv fn draw_over(stack: Stack, k: u64, p: Printer, mut places: Places, room: Co
         let part = island(over, i)
         let (c, s) = bridge_angle(part, ground, gap, mut w)? ?? (cos, sin)
         draw_lines(inset(part, 0.5 * gap, mut w), gap, c, s, true, true, 0.5 * gap, mut out.groups[OVER])
+    }
+}
+
+// How bridges go that have to reach a line below: how far apart they are, how
+// far they may go on, and in which direction. With ribs, no way over nothing
+// gets longer than `span`.
+@derive(Copy)
+priv struct Reaching { gap: f64, most: f64, span: f64, cos: f64, sin: f64 }
+
+// What the lines of bridges over the places `over` need to have both ends on
+// something. Where they end in `free`, the places beside them, and over the
+// `sparse` places of layer `j`, they go on to the next line there.
+priv fn reached_lines(over: Contours, free: Contours, sparse: Contours, stack: Stack, j: u64, p: Printer, r: Reaching, mut w: Bench) -> Contours fails { Invalid } {
+    if free.rings.is_empty() || sparse.rings.is_empty() { return Contours {} }
+    let cuts = scan(over, r.gap, r.cos, r.sin)
+    if cuts.starts.is_empty() { return Contours {} }
+    let room = scan(free, r.gap, r.cos, r.sin)
+    let hollow = scan(sparse, r.gap, r.cos, r.sin)
+    let near = Contours {}
+    for i in 0..sparse.rings.len() {
+        if sparse.rings[i].hole { continue }
+        let close = for o in over.rings { if boxes_near(o, sparse.rings[i], r.most) { break true } } else { false }
+        if close { append_curves(mut near, island(sparse, i)) }
+    }
+    relink(mut near)
+    let lines = Paths {}
+    let joints = Joints {}
+    draw_sparse(near, stack, j, p, mut w, mut lines, mut joints)
+    let across: Vec<Vec<f64>> = []
+    for _ in 1..cuts.starts.len() { across.push([]) }
+    add_across(lines, p.shell.pattern is .Grid, cuts.first, r, mut across)
+    if j < stack.branches.len() { add_across(stack.branches[j], false, cuts.first, r, mut across) }
+    let c = Contours {}
+    let beside: Vec<f64> = []
+    let under: Vec<f64> = []
+    for k in 0..(cuts.starts.len() - 1) {
+        let number = cuts.first + k.to_i64()
+        line_of(room, number, mut beside)
+        line_of(hollow, number, mut under)
+        if beside.is_empty() || under.is_empty() { continue }
+        for i in cuts.starts[k]..cuts.starts[k + 1] {
+            let end = cuts.at[i]
+            let way: f64 = if (i - cuts.starts[k]) & 1 == 0 { -1.0 } else { 1.0 }
+            if !within_spans(beside, end + 0.06 * way) || !within_spans(under, end + 0.06 * way) { continue }
+            // Past the end of the room it is cut off later, along the wall.
+            let wall = least(first_after(beside, end, way, 0.06), first_after(under, end, way, 0.06)) + r.gap
+            let ahead = first_after(across[k], end, way, -0.5 * r.gap)
+            let far = least(ahead + r.gap, wall)
+            if far <= 0.0 || far > r.most { continue }
+            if r.span < std.f64.INFINITY && least(ahead, wall) + first_after(across[k], end, -way, 0.0) > r.span { continue }
+            // From well inside, for edges that are not square to the lines.
+            let x0 = end - 2.0 * r.gap * way
+            let x1 = end + far * way
+            let v = line_at(number, r.gap)
+            add_block(Reach { u0: least(x0, x1), v0: v - 0.5 * r.gap - 0.005, u1: most(x0, x1), v1: v + 0.5 * r.gap + 0.005 }, r.cos, r.sin, mut c)
+        }
+    }
+    if c.rings.is_empty() { return c }
+    // Only where there is room.
+    let wide = outset(free, 0.05, mut w)?
+    common(unite_all(c, mut w)?, together(wide, over, mut w)?, mut w)?
+}
+
+// How far it is from `end` on to the first of `all` that is further than `from`.
+priv fn first_after(all: [f64], end: f64, way: f64, from: f64) -> f64 {
+    let best = std.f64.INFINITY
+    for u in all { if (u - end) * way > from { best = least(best, (u - end) * way) } }
+    best
+}
+
+// Where paths cross the lines of bridges, the first of which is number `first`.
+priv fn add_across(paths: Paths, closed: bool, first: i64, r: Reaching, mut across: Vec<Vec<f64>>) {
+    for i in 0..paths.ends.len() {
+        let q = whole_of(paths, i.to_u32())
+        for m in (if closed { 0u64 } else { 1u64 })..q.len() {
+            let e = point_of(q[if m == 0 { q.len() - 1 } else { m - 1 }])
+            let f = point_of(q[m])
+            let a = Point { x: 0.001 * (e.x * r.cos + e.y * r.sin), y: 0.001 * (e.y * r.cos - e.x * r.sin) }
+            let b = Point { x: 0.001 * (f.x * r.cos + f.y * r.sin), y: 0.001 * (f.y * r.cos - f.x * r.sin) }
+            if a.y > b.y { let c = a; a = b; b = c }
+            let k = std.num.max((a.y / r.gap - 0.5).ceil().to_i64(), first)
+            while k < first + across.len().to_i64() && line_at(k, r.gap) <= b.y {
+                across[(k - first).to_u64()].push(a.x + (b.x - a.x) * (line_at(k, r.gap) - a.y) / most(b.y - a.y, 1.0e-9))
+                k += 1
+            }
+        }
     }
 }
 
