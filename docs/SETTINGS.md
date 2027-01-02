@@ -9,12 +9,12 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **473** | **398** | | |
-| ✅ працює | | | 231 | 252 |
+| ✅ працює | | | 231 | 255 |
 | ◐ працює частково | | | 15 | 16 |
 | 🔔 не працює, рушій про це каже | | | 115 | 116 |
 | ≈ рушій робить по-своєму | | | 1 | 1 |
 | 🔇 не працює, а рушій мовчить | | | 0 | 0 |
-| ↳ належить до функції, якої немає | | | 152 | 129 |
+| ↳ належить до функції, якої немає | | | 152 | 126 |
 | ⛔ рушій відмовляється різати | | | 3 | 3 |
 | — немає; у профілях Orca такого параметра теж немає | | | 44 | 44 |
 
@@ -64,12 +64,12 @@
 | `support_interface_spacing` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_interface_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_interface_top_layers` | ✅ | ✅ | ✅ | ✅ |  |
-| `support_ironing` | ✅ | ✅ | 🔔 | 🔔 | є лише `0`; у Bambu `enable_support_ironing` |
+| `support_ironing` | ✅ | ✅ | 🔔 | ✅ | є лише `0`; у Bambu `enable_support_ironing` |
 | `support_ironing_direction` | — | ✅ | ↳ | ↳ | прасування |
-| `support_ironing_flow` | ✅ | ✅ | ↳ | ↳ | прасування |
+| `support_ironing_flow` | ✅ | ✅ | ↳ | ✅ | прасування |
 | `support_ironing_inset` | — | ✅ | ↳ | ↳ | прасування |
-| `support_ironing_pattern` | ✅ | ✅ | ↳ | ↳ | прасування |
-| `support_ironing_spacing` | ✅ | ✅ | ↳ | ↳ | прасування |
+| `support_ironing_pattern` | ✅ | ✅ | ↳ | 🔔 | є лише `rectilinear`, `zig-zag` |
+| `support_ironing_spacing` | ✅ | ✅ | ↳ | ✅ | прасування |
 | `support_ironing_speed` | — | ✅ | ↳ | ↳ | прасування |
 | `support_line_width` | ✅ | ✅ | ✅ | ✅ |  |
 | `support_material_interface_fan_speed` | ✅ | — | 🔔 | 🔔 | є лише `-1` |
