@@ -5,4 +5,6 @@ export const NOT_YET = [
   "slice draws what the preview draws",
   // There two lines are almost on top of each other, as in OrcaSlicer.
   "slice draws one wide line in a long thin wall without any setting",
+  // It irons slower where a layer has to cool.
+  "slice irons at its own speed, and only what is closed",
 ];

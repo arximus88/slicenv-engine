@@ -673,7 +673,11 @@ impl Printer {
                 }
                 Some(Iron {
                     last: kind == "topmost",
-                    flow: or("filament_ironing_flow", "ironing_flow", 0.1)?.max(0.0).min(1.0),
+                    // It is always in percent, with the sign or without.
+                    flow: match or("filament_ironing_flow", "ironing_flow", 0.1)? {
+                        v if v > 1.0 => (v / 100.0).min(1.0),
+                        v => v.max(0.0),
+                    },
                     step: step * 1000.0,
                     // As in OrcaSlicer, 0 is half the nozzle.
                     inset: if inset <= 0.0 { c.within("nozzle_diameter", 0.1, 2.0)? * 500.0 } else { inset * 1000.0 },
@@ -1238,12 +1242,12 @@ impl Printer {
     fn pace(&self, feature: &str, first: bool) -> Pace {
         match feature {
             "Outer wall" | "Inner wall" | "Skirt" | "Brim" | "Support" if first => self.first_wall,
+            "Ironing" => Pace { speed: self.iron.as_ref().map(|i| i.speed).unwrap_or(self.top.speed), push: if first { self.first_fill.push } else { self.top.push } },
             _ if first => self.first_fill,
             "Outer wall" => self.outer,
             "Inner wall" => self.inner,
             "Sparse infill" => self.sparse,
             "Top surface" => self.top,
-            "Ironing" => Pace { speed: self.iron.as_ref().map(|i| i.speed).unwrap_or(self.top.speed), push: self.top.push },
             "Bridge" => self.bridge,
             "Internal Bridge" => self.inner_bridge,
             "Gap infill" => self.gap,
@@ -1995,7 +1999,8 @@ impl<'a> Pen<'a> {
                 Some((c, left)) => format!("{} {} I{} J{} E{}", if left { "G3" } else { "G2" }, self.xy(to), mm(c.0 - points[i].0), mm(c.1 - points[i].1), e),
                 None => format!("G1 {} E{}", self.xy(to), e),
             };
-            self.steps.push(Step::Move(text, long / 1000.0, speed, true));
+            // Ironing keeps its speed: slower it would only melt the top.
+            self.steps.push(Step::Move(text, long / 1000.0, speed, feature != "Ironing"));
             self.drawn = speed;
             before = es[end - 1];
             i = end;
@@ -3213,7 +3218,7 @@ impl Ready {
         let mut all = Vec::new();
         for (i, d) in islands {
             let irons = match (&p.iron, layers.shapes[layers.of[k]].get(i)) {
-                (Some(iron), Some(part)) => ironed(k, part, labels.get(i).copied(), layers, iron, w.of("Top surface") as f64).ok_or_else(|| format!("the top of layer {} could not be ironed", k + 1))?,
+                (Some(iron), Some(part)) if p.set.top > 0 => ironed(k, part, labels.get(i).copied(), layers, iron, if k == 0 { p.set.foot as f64 } else { 0.0 }, w.of("Top surface") as f64).ok_or_else(|| format!("the top of layer {} could not be ironed", k + 1))?,
                 _ => Vec::new(),
             };
             all.push(Island { label: if i < labels.len() { labels[i] } else { 0 }, rings: rings(&d), lines: d, irons });
@@ -3223,8 +3228,9 @@ impl Ready {
     }
 }
 
-/// Lines over what is seen from above of `part`, in layer `k`, if that is wider than a `line`.
-fn ironed(k: usize, part: &Part, label: Option<u16>, layers: &Layers, iron: &Iron, line: f64) -> Option<Vec<Path>> {
+/// Lines over what is seen from above of `part`, in layer `k`, if that is wider than a `line`. The walls are `foot` further inside
+/// than the part.
+fn ironed(k: usize, part: &Part, label: Option<u16>, layers: &Layers, iron: &Iron, foot: f64, line: f64) -> Option<Vec<Path>> {
     let none: &[Part] = &[];
     let next = layers.of.get(k + 1).copied();
     if next == Some(layers.of[k]) {
@@ -3241,7 +3247,7 @@ fn ironed(k: usize, part: &Part, label: Option<u16>, layers: &Layers, iron: &Iro
         }
     }
     let above = next.map(|s| layers.shapes[s].as_slice()).unwrap_or(none);
-    let seen = contours::opened(&contours::without(&contours::inset(part, iron.inset)?, above)?, line / 2.0)?;
+    let seen = contours::opened(&contours::without(&contours::inset(part, iron.inset + foot)?, above)?, line / 2.0)?;
     let angle = iron.angle + if iron.fixed { 0.0 } else if k % 2 == 1 { 135.0 } else { 45.0 };
     infill::even(&seen, iron.step, angle)
 }

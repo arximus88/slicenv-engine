@@ -20,6 +20,13 @@ test("slice irons what is seen from above", () => {
   check(sum(irons({ filament_ironing_flow: "20%" }).map(l => l.feed)) > 1.9 * sum(irons().map(l => l.feed)));
 });
 
+test("slice irons at its own speed, and only what is closed", () => {
+  // Its own speed on the first layer and where the layer has to cool, and nothing over an open top.
+  const sheet = new Print(gcode(stl(box(100, 100, 0, 104, 104, 0.2)), { ...IRON, slow_down_for_layer_cooling: "1", slow_down_layer_time: "30", elefant_foot_compensation: "0.5" })).lines.filter(l => l.feature === "Ironing");
+  check(sheet.length > 0 && sheet.every(l => Math.abs(l.speed - 30) < 0.01) && min(sheet.map(l => l.a[0]!)) > 100.6, sheet[0]);
+  check(irons({ top_shell_layers: "0", top_shell_thickness: "0" }).length === 0);
+});
+
 test("slice says what it does not know of ironing", () => {
   check(same(report(step, IRON).ignored, []));
   check(same(report(step, { ...IRON, ironing_pattern: "concentric", ironing_fan_speed: "50" }).ignored.toSorted(), ["ironing_fan_speed", "ironing_pattern"]));
