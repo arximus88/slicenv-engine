@@ -342,6 +342,13 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
                 .Some(a) => (std.f64.cos(a), std.f64.sin(a)),
                 .None => bridge_angle(part, rough_shape(stack, k - 1), gap, mut w)? ?? (cos, sin),
             }
+            if p.bridge_angle is .None && k < stack.sunk.places.len() && !stack.sunk.places[k].rings.is_empty() {
+                let ways = corner_ways(part, rough_shape(stack, k - 1), stack.sunk.places[k], (c, s), gap, mut w)?
+                if !ways.is_empty() {
+                    for way in ways { draw_lines(inset(way.part, 0.5 * gap, mut w), gap, way.cos, way.sin, true, true, 0.5 * gap, mut out.groups[BRIDGE]) }
+                    continue
+                }
+            }
             let middles = inset(part, 0.5 * gap, mut w)
             draw_lines(middles, gap, c, s, true, true, 0.5 * gap, mut out.groups[BRIDGE])
         }
