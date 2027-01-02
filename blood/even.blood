@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// Visible walls that change their speed slowly from layer to layer. Plastic
+// that goes faster comes out colder and shines less. Where a part suddenly
+// gets narrower, its layers have to cool and so are slower, and the wall has a
+// stripe there. Here the walls of the layers above and below that are slower
+// as well, each one a little faster than the last.
+namespace slicenv
+
+// The speed of the visible walls of a layer, infinite if it has none. What
+// hangs over may be slower. The first layer never counts.
+priv fn wall_speed(n: Pen, p: Printer) -> f64 {
+    let fastest = 0.0
+    if n.layer > 0 { for s in n.steps { if s.seen { fastest = most(fastest, s.speed) } } }
+    if fastest == 0.0 { return std.f64.INFINITY }
+    least(fastest, cool(n, p).0)
+}
+
+// How fast the walls may be if their speed changes by no more than `change`
+// from each layer to the next one.
+priv fn even_speeds(own: [f64], change: f64) -> Vec<f64> {
+    let out = Vec.with_capacity<f64>(own.len())
+    for v in own { out.push(if out.is_empty() { v } else { least(v, out[out.len() - 1] * (1.0 + change)) }) }
+    for i in 1..out.len() {
+        let k = out.len() - 1 - i
+        out[k] = least(out[k], out[k + 1] * (1.0 + change))
+    }
+    out
+}
+
+priv fn hold_walls(mut n: Pen, speed: f64) { for s in mut n.steps { if s.seen && s.speed > speed { s.speed = speed } } }

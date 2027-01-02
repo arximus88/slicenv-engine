@@ -113,7 +113,7 @@ To use a compiler of your own, set `RATTLE` to the `rattle` folder of an Open Ra
 
 [`blood`](blood) has no proofs, only tests. What both engines have, they do by the same rules. What is new in it gets a setting of its own and is off by default, because its `preview` has to show what the Rattle engine will print.
 
-So far there are four such things. One was the scarf seam, which `slicenv-engine` has now, too: with `seam_slope_type` a wall starts low and thin, gets up to its height on the way, and at the end goes on over that part with what is missing there, so there is no step where it closes. The `seam_slope_*` and `scarf_*` settings are OrcaSlicer's. The other is ironing of the top: with `ironing_type` `top` or `topmost` the nozzle goes over what is seen from above once more, with hardly any plastic. Lines and plastic are as in OrcaSlicer 2.5.5. With `support_ironing` it does the same on the highest layer of each support, so that the part above lies on something smoother; its lines go across those of the support, where OrcaSlicer's go along them and half of them would be over the gaps. No printer has tried any of this yet.
+So far there are five such things. One was the scarf seam, which `slicenv-engine` has now, too: with `seam_slope_type` a wall starts low and thin, gets up to its height on the way, and at the end goes on over that part with what is missing there, so there is no step where it closes. The `seam_slope_*` and `scarf_*` settings are OrcaSlicer's. The other is ironing of the top: with `ironing_type` `top` or `topmost` the nozzle goes over what is seen from above once more, with hardly any plastic. Lines and plastic are as in OrcaSlicer 2.5.5. With `support_ironing` it does the same on the highest layer of each support, so that the part above lies on something smoother; its lines go across those of the support, where OrcaSlicer's go along them and half of them would be over the gaps. No printer has tried any of this yet.
 
 The third is **ribs under a roof**, for a smooth top on very little infill. `roof_span` is the engine's own setting: how far, in millimetres, the first solid lines over `grid` infill may go over nothing. 0 turns it off. Under each roof more lines grow between those of the grid, from both sides and by no more than `lightning_overhang_angle` allows, until they meet right under it, and the solid lines go across them. On 38 real models with the settings of the A1, by the engine's own estimate:
 
@@ -132,6 +132,16 @@ The fourth is **ways round other parts**, so that the nozzle does not hit a tall
 | `travel_around = 1.5` | **0** | **81 m** | 101.7 h |
 
 Inside one part the ways are as before. No printer has tried this yet.
+
+The fifth is **even walls**, against stripes where a part suddenly gets narrower. Its layers there have less time to cool, so they are printed slower, and a wall that is printed slower shines in another way. `wall_speed_change` is the engine's own setting: by how many percent the speed of the visible wall may change from one layer to the next. 0 turns it off. The walls of the layers below and above get slower step by step; the lines inside are as fast as ever. On 38 real models with the settings of the A1, by the G-code and the engine's own estimate:
+
+| | Layers where the visible wall is over 25 % faster or slower than below | Time |
+|---|---|---|
+| as ever | 98 | 99.5 h |
+| `wall_speed_change = 10` | 11 | 99.7 h |
+| `wall_speed_change = 5` | 11 | 99.9 h |
+
+In what is left, most of the wall hangs over and is slow for that. No printer has tried this yet.
 
 Its `preview` is there for speed: on 56 real models it takes 6 ms (median) where the other one takes 25 ms, and 12 ms instead of 100 ms with two walls and solid layers. A release has it next to the engine as `slicenv-preview`.
 

@@ -551,6 +551,12 @@ priv fn resize(mut stack: Stack, s: Shell) -> [i64; 4] needs { std.tasks.Tasks }
     [whole(b[0] * 1000.0), whole(b[1] * 1000.0), whole(b[2] * 1000.0), whole(b[3] * 1000.0)]
 }
 
+priv fn write_all(plans: [Pen], from: [XY], p: Printer, mut out: Vec<Written>) needs { std.tasks.Tasks } {
+    let numbers: Vec<u64> = []
+    for i in 0..plans.len() { numbers.push(i) }
+    for w in move std.tasks.par_map_dynamic(numbers, 1, { i => write_layer(plans[i], from[i], p) }) { out.push(move w) }
+}
+
 // How many layers are planned before their text is written.
 priv const AHEAD: u64 = 512
 
@@ -625,6 +631,11 @@ priv fn slice(input: str, output: str, settings: str, tells: bool) -> str
     let end_of_last = Pen { top: 0, layer: 0 }
     let used: i64 = 0
     let k: u64 = 0
+    // With even walls the layers wait for those above them, and how fast the
+    // walls of all layers so far are.
+    let waiting: Vec<Pen> = []
+    let waiting_from: Vec<XY> = []
+    let walls: Vec<f64> = []
     while k < count {
         let numbers: Vec<u64> = []
         let starts: Vec<Vec<Start>> = []
@@ -644,8 +655,21 @@ priv fn slice(input: str, output: str, settings: str, tells: bool) -> str
             end_of_last = Pen { top: n.top, layer: n.layer, at: n.at, known: n.known, z: n.z, back: n.back, drawn: n.drawn, way: n.way.clone() }
             used += n.used
         }
-        let written = std.tasks.par_map_dynamic(numbers, 1, { i => write_layer(plans[i - first], from[i - first], job.printer) })
-        for w in move written { parts.push(move w) }
+        if job.printer.even > 0.0 {
+            for v in std.tasks.par_map_dynamic(numbers, 1, { i => wall_speed(plans[i - first], job.printer) }) { walls.push(v) }
+            let speeds = even_speeds(walls, job.printer.even)
+            for n in mut waiting { hold_walls(mut n, speeds[n.layer]) }
+            write_all(waiting, waiting_from, job.printer, mut parts)
+            if k == count {
+                for n in mut plans { hold_walls(mut n, speeds[n.layer]) }
+            } else {
+                waiting = move plans
+                waiting_from = move from
+                tell_done(tells, 35 + 60 * first / count)
+                continue
+            }
+        }
+        write_all(plans, from, job.printer, mut parts)
         tell_done(tells, 35 + 60 * k / count)
     }
     parts.push(write_own(end_text(end, job.printer), end_of_last.at, job.printer, false))
