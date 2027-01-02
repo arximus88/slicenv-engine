@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: Apache-2.0
+// Ways round the other parts on the plate, so that the nozzle does not go
+// over what it neither leaves nor comes to. There it could hit an edge that
+// curled up, and knock a tall part over. Each part and each support has a
+// fence round it, a shape with few sides and no dents, and the way is the
+// shortest one that goes through no fence. The part that the nozzle leaves
+// has a gate on each side, and so has the one that it comes to.
+namespace slicenv
+
+// The sides of a fence look in these many directions.
+priv const SIDES: u64 = 16
+
+// How far it is to each side from 0, in micrometres along its direction.
+priv struct Fence { far: [f64; 16] }
+
+priv fn directions() -> [Heading; 16] {
+    let out: [Heading; 16] = [Heading { x: 1.0, y: 0.0 }; 16]
+    for i in 0..SIDES {
+        let t = 2.0 * std.f64.PI * i.to_f64() / SIDES.to_f64()
+        out[i] = Heading { x: std.f64.cos(t), y: std.f64.sin(t) }
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Heading { x: f64, y: f64 }
+
+// The most fences that one way may go round, and how often it is looked for.
+priv const IN_THE_WAY: u64 = 32
+
+// The fences of a layer: round its parts and round what holds them.
+priv fn fences_of(d: Drawing, place: Place, room: f64) -> Vec<Fence> {
+    let out: Vec<Fence> = []
+    if room <= 0.0 { return out }
+    let n = directions()
+    for isle in 0..d.order.shares[OUTER].lists.len() {
+        let f = Fence { far: [-std.f64.INFINITY; 16] }
+        for i in share(d.order.shares[OUTER], isle) { for p in whole_of(d.groups[OUTER], i) { widen(mut f, n, p.x.to_f64(), p.y.to_f64()) } }
+        for i in share(d.order.shares[LONE], isle) { for p in whole_of(d.single.lines, i) { widen(mut f, n, p.x.to_f64(), p.y.to_f64()) } }
+        put_up(mut out, move f, room)
+    }
+    let props: Vec<Fence> = []
+    fence_in(mut props, place.body, n, room)
+    fence_in(mut props, place.skin, n, room)
+    fence_in(mut props, place.floor, n, room)
+    // What is in the fence of another support needs none.
+    for i in 0..props.len() {
+        let spare = for j in 0..props.len() {
+            if j != i && is_in(props[i], props[j]) && (j < i || !is_in(props[j], props[i])) { break true }
+        } else { false }
+        if !spare { out.push(Fence { far: props[i].far }) }
+    }
+    out
+}
+
+priv fn fence_in(mut all: Vec<Fence>, c: Contours, n: [Heading; 16], room: f64) {
+    for r in c.rings {
+        if r.hole { continue }
+        let f = Fence { far: [-std.f64.INFINITY; 16] }
+        for p in c.points.view_of()[r.begin..r.end] { widen(mut f, n, p.x * 1000.0, p.y * 1000.0) }
+        put_up(mut all, move f, room)
+    }
+}
+
+priv fn is_in(a: Fence, b: Fence) -> bool {
+    for k in 0..SIDES { if a.far[k] > b.far[k] { return false } }
+    true
+}
+
+@inline
+priv fn widen(mut f: Fence, n: [Heading; 16], x: f64, y: f64) {
+    for k in 0..SIDES { f.far[k] = most(f.far[k], x * n[k].x + y * n[k].y) }
+}
+
+priv fn put_up(mut all: Vec<Fence>, move f: Fence, room: f64) {
+    if f.far[0] == -std.f64.INFINITY { return }
+    for k in 0..SIDES { f.far[k] += room }
+    all.push(move f)
+}
+
+// Whether a point is inside a fence, and not only on it.
+priv fn fenced(f: Fence, n: [Heading; 16], p: XY) -> bool {
+    for k in 0..SIDES { if p.x.to_f64() * n[k].x + p.y.to_f64() * n[k].y > f.far[k] - 1.0 { return false } }
+    true
+}
+
+// Whether the way from `a` to `b` goes through a fence, and not only along it.
+priv fn blocked(f: Fence, n: [Heading; 16], a: XY, b: XY) -> bool {
+    let from: f64 = 0.0
+    let to: f64 = 1.0
+    for k in 0..SIDES {
+        let u = a.x.to_f64() * n[k].x + a.y.to_f64() * n[k].y - f.far[k] + 1.0
+        let v = b.x.to_f64() * n[k].x + b.y.to_f64() * n[k].y - f.far[k] + 1.0
+        if u >= 0.0 && v >= 0.0 { return false }
+        if u > 0.0 { from = most(from, u / (u - v)) } else if v > 0.0 { to = least(to, u / (u - v)) }
+        if from >= to { return false }
+    }
+    true
+}
+
+// The corners of a fence, a little outside because of the rounding.
+priv fn posts(f: Fence, n: [Heading; 16], mut out: Vec<XY>) {
+    let turn = 2.0 * std.f64.PI / SIDES.to_f64()
+    for k in 0..SIDES {
+        let h = f.far[k] + 1.0
+        let s = (f.far[(k + 1) % SIDES] + 1.0 - h * std.f64.cos(turn)) / std.f64.sin(turn)
+        out.push(XY { x: whole(h * n[k].x - s * n[k].y), y: whole(h * n[k].y + s * n[k].x) })
+    }
+}
+
+// Whether the nozzle may be there.
+priv fn is_free(q: XY, p: Printer) -> bool {
+    if q.x < p.plate[0] || q.y < p.plate[1] || q.x > p.plate[2] || q.y > p.plate[3] { return false }
+    if p.exclude is .Some(e) { return q.x <= e[0] || q.x >= e[2] || q.y <= e[1] || q.y >= e[3] }
+    true
+}
+
+// A way over the part that the nozzle leaves or comes to is worth this much
+// longer a way past it.
+priv const OVER_PART: f64 = 3.0
+
+// The fences that are round `a` and not round `b`.
+priv fn own_fences(a: XY, b: XY, fences: [Fence], n: [Heading; 16]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..fences.len() { if fenced(fences[i], n, a) && !fenced(fences[i], n, b) { out.push(i) } }
+    out
+}
+
+// The corners of the way from `a` to `b` round the fences. None if the
+// straight way is free, or if there is no other.
+priv fn ways_past(a: XY, b: XY, fences: [Fence], p: Printer) -> Vec<XY> {
+    let n = directions()
+    let from = own_fences(a, b, fences, n)
+    let to = own_fences(b, a, fences, n)
+    if !from.is_empty() || !to.is_empty() {
+        let way = past(a, b, from, to, fences, n, p)
+        if way.len() > 2 { return corners_of(way) }
+    }
+    corners_of(past(a, b, [], [], fences, n, p))
+}
+
+priv fn corners_of(way: [XY]) -> Vec<XY> {
+    let out: Vec<XY> = []
+    for k in 1..way.len() { if k + 1 < way.len() { out.push(way[k]) } }
+    out
+}
+
+// The way with both ends, through the gates of the fences `from` and `to`.
+priv fn past(a: XY, b: XY, from: [u64], to: [u64], fences: [Fence], n: [Heading; 16], p: Printer) -> Vec<XY> {
+    let mine: Vec<Fence> = []
+    let taken = Vec.filled(fences.len(), false)
+    for i in from { mine.push(Fence { far: fences[i].far }); taken[i] = true }
+    for i in to { mine.push(Fence { far: fences[i].far }); taken[i] = true }
+    let leaves = from.len()
+    let enters = to.len()
+    let way: Vec<XY> = if mine.is_empty() { [a, b] } else { shortest(a, b, leaves, enters, mine, n, p) }
+    for _ in 0..=IN_THE_WAY {
+        if way.is_empty() { return way }
+        let more = false
+        for i in 0..fences.len() {
+            if taken[i] { continue }
+            let hit = for k in 1..way.len() { if blocked(fences[i], n, way[k - 1], way[k]) { break true } } else { false }
+            if !hit { continue }
+            taken[i] = true
+            // What an end is in the middle of cannot be gone round.
+            if fenced(fences[i], n, a) || fenced(fences[i], n, b) { continue }
+            mine.push(Fence { far: fences[i].far })
+            more = true
+        }
+        if !more { return way }
+        if mine.len() > IN_THE_WAY { return [] }
+        way = shortest(a, b, leaves, enters, mine, n, p)
+    }
+    []
+}
+
+// Where the nozzle is out of all of `fences` when it goes from `a` straight
+// to each side.
+priv fn gates(fences: [Fence], n: [Heading; 16], a: XY, mut out: Vec<XY>) {
+    for k in 0..SIDES {
+        let long: f64 = 0.0
+        for f in fences {
+            let d = std.f64.INFINITY
+            for j in 0..SIDES {
+                let c = n[j].x * n[k].x + n[j].y * n[k].y
+                if c > 0.01 { d = least(d, (f.far[j] + 2.0 - a.x.to_f64() * n[j].x - a.y.to_f64() * n[j].y) / c) }
+            }
+            long = most(long, d)
+        }
+        out.push(XY { x: a.x + whole(long * n[k].x), y: a.y + whole(long * n[k].y) })
+    }
+}
+
+// The shortest way from `a` to `b` from corner to corner of `fences`. The
+// first `leaves` of them are round `a`, so it goes through a gate there, and
+// so are the next `enters` round `b`.
+priv fn shortest(a: XY, b: XY, leaves: u64, enters: u64, fences: [Fence], n: [Heading; 16], p: Printer) -> Vec<XY> {
+    let homes = leaves + enters
+    let all: Vec<XY> = []
+    if leaves > 0 { gates(fences[0..leaves], n, a, mut all) }
+    let exits = all.len()
+    if enters > 0 { gates(fences[leaves..homes], n, b, mut all) }
+    let doors = all.len()
+    for f in fences { posts(f, n, mut all) }
+    let spots: Vec<XY> = [a, b]
+    // 1 for a gate to leave, 2 for one to enter.
+    let kind: Vec<u64> = [0, 0]
+    for i in 0..all.len() {
+        let q = all[i]
+        let good = is_free(q, p)
+        for f in fences { if good && fenced(f, n, q) { good = false } }
+        if good { spots.push(q); kind.push(if i < exits { 1 } else if i < doors { 2 } else { 0 }) }
+    }
+    let count = spots.len()
+    let far = Vec.filled(count, std.f64.INFINITY)
+    let from = Vec.filled(count, NONE)
+    let done = Vec.filled(count, false)
+    far[0] = 0.0
+    loop {
+        let at = NONE
+        let best = std.f64.INFINITY
+        for i in 0..count {
+            if done[i] || far[i] == std.f64.INFINITY { continue }
+            let s = far[i] + apart(spots[i], b)
+            if s < best { best = s; at = i }
+        }
+        if at == NONE { return [] }
+        if at == 1 { break }
+        done[at] = true
+        for i in 1..count {
+            if done[i] { continue }
+            let out = leaves > 0 && at == 0
+            let home = enters > 0 && i == 1
+            if (out && kind[i] != 1) || (home && kind[at] != 2) { continue }
+            let long = apart(spots[at], spots[i])
+            let s = far[at] + (if out || home { OVER_PART * long } else { long })
+            // A longer way than one to the end that is known is no use.
+            if s >= far[i] || s + apart(spots[i], b) >= far[1] { continue }
+            let hit = for j in 0..fences.len() {
+                if (out && j < leaves) || (home && j >= leaves && j < homes) { continue }
+                if blocked(fences[j], n, spots[at], spots[i]) { break true }
+            } else { false }
+            if !hit { far[i] = s; from[i] = at }
+        }
+    }
+    let back: Vec<XY> = []
+    let i: u64 = 1
+    while i != NONE { back.push(spots[i]); i = from[i] }
+    let out = Vec.with_capacity<XY>(back.len())
+    for k in 0..back.len() { out.push(back[back.len() - 1 - k]) }
+    out
+}

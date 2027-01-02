@@ -105,7 +105,7 @@ To use a compiler of your own, set `RATTLE` to the `rattle` folder of an Open Ra
 
 [`blood`](blood) has no proofs, only tests. What both engines have, they do by the same rules. What is new in it gets a setting of its own and is off by default, because its `preview` has to show what the Rattle engine will print.
 
-So far there are three such things. One is the scarf seam: with `seam_slope_type` a wall starts low and thin, gets up to its height on the way, and at the end goes on over that part with what is missing there, so there is no step where it closes. The `seam_slope_*` and `scarf_*` settings are OrcaSlicer's. The other is ironing of the top: with `ironing_type` `top` or `topmost` the nozzle goes over what is seen from above once more, with hardly any plastic. Lines and plastic are as in OrcaSlicer 2.5.5. No printer has tried either of them yet.
+So far there are four such things. One is the scarf seam: with `seam_slope_type` a wall starts low and thin, gets up to its height on the way, and at the end goes on over that part with what is missing there, so there is no step where it closes. The `seam_slope_*` and `scarf_*` settings are OrcaSlicer's. The other is ironing of the top: with `ironing_type` `top` or `topmost` the nozzle goes over what is seen from above once more, with hardly any plastic. Lines and plastic are as in OrcaSlicer 2.5.5. No printer has tried either of them yet.
 
 The third is **ribs under a roof**, for a smooth top on very little infill. `roof_span` is the engine's own setting: how far, in millimetres, the first solid lines over `grid` infill may go over nothing. 0 turns it off. Under each roof more lines grow between those of the grid, from both sides and by no more than `lightning_overhang_angle` allows, until they meet right under it, and the solid lines go across them. On 38 real models with the settings of the A1, by the engine's own estimate:
 
@@ -115,6 +115,15 @@ The third is **ribs under a roof**, for a smooth top on very little infill. `roo
 | `grid`, 5 %, `roof_span = 5` | **86.0 h** | **1080 m** | 0.0 m |
 
 Parts with so little infill are weaker inside. No printer has tried this yet.
+
+The fourth is **ways round other parts**, so that the nozzle does not hit a tall part or an edge that curled up. `travel_around` is the engine's own setting, too: how far, in millimetres, the nozzle stays away from the parts and supports that it only passes; 0 turns it off. It leaves a part on a side that is near, goes between the others, and comes to the next one in the same way. Only where there is no room does it go straight over them. On 11 plates with copies of real models, without supports and with `travel_around = 1.5`, by the G-code and the engine's own estimate:
+
+| | Ways over a part that is only passed | Over any part, between two parts | Time |
+|---|---|---|---|
+| straight | 192 | 374 m | 101.1 h |
+| `travel_around = 1.5` | **0** | **81 m** | 101.7 h |
+
+Inside one part the ways are as before. No printer has tried this yet.
 
 Its `preview` is there for speed: on 56 real models it takes 6 ms (median) where the other one takes 25 ms, and 12 ms instead of 100 ms with two walls and solid layers. A release has it next to the engine as `slicenv-preview`.
 
