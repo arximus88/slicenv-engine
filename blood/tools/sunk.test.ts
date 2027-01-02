@@ -39,3 +39,23 @@ test("each corner at a screw hole has its own bridge", () => {
   expect(bridges).toBeGreaterThan(100);
   expect(loose).toBeLessThan(0.1 * bridges);
 });
+
+test("the lines beside a slot begin at its edge", () => {
+  let loose = 0;
+  let bridges = 0;
+  for (const turn of [0.05, 0.2, 0.37, 0.64, 0.93]) {
+    const model = stl([...box(100, 100, 0, 124, 124, 8), ...hole(4, 8, 0, 4, 112, 112, turn), ...hole(64, 1.9, 4, 8, 112.6, 112, 0)]);
+    const p = new Print(gcode(model, { wall_loops: "1", sparse_infill_density: "100%", counterbore_hole_bridging: "partiallybridge" }));
+    for (const k of [20, 21]) {
+      const below = p.lines.filter(l => l.layer === k - 1);
+      for (const l of p.lines) {
+        if (l.layer !== k || l.feature !== "Bridge" || dist(l.a, l.b) < 1) continue;
+        bridges += dist(l.a, l.b);
+        // A line that is half on another one has a bend where they meet, over nothing.
+        if ([l.a, l.b].some(q => !below.some(o => away(q, o) < 0.6))) loose += dist(l.a, l.b);
+      }
+    }
+  }
+  expect(bridges).toBeGreaterThan(1000);
+  expect(loose).toBeLessThan(0.002 * bridges);
+});
