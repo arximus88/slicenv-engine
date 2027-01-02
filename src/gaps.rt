@@ -386,7 +386,7 @@ fn trace(net: &Net, inside: &[bool], ways: &mut Vec<[usize; 3]>, least: f64, nar
                     ways[from][i] = NONE;
                 }
                 let (points, widths) = even(&points, &widths);
-                let mut strip = smooth(&points, &widths, 40.0);
+                let mut strip = smooth(&points, &widths, 40.0, 12.0);
                 for w in strip.1.iter_mut() {
                     *w = w.max(narrow);
                 }
@@ -429,8 +429,8 @@ fn even(points: &[Point], widths: &[f64]) -> (Path, Vec<f64>) {
     (out, wide)
 }
 
-/// Joins pieces that go on almost straight and are as wide but for `step`.
-fn smooth(points: &[Point], widths: &[f64], step: f64) -> Strip {
+/// Joins pieces that go on straight but for `off` and are as wide but for `step`.
+pub fn smooth(points: &[Point], widths: &[f64], step: f64, off: f64) -> Strip {
     let mut out: Path = vec![points[0]];
     let mut wide: Vec<f64> = Vec::new();
     let mut from = 0;
@@ -439,7 +439,7 @@ fn smooth(points: &[Point], widths: &[f64], step: f64) -> Strip {
         let (mut least, mut most) = (widths[from], widths[from]);
         while to + 1 < points.len() && to - from < 200 {
             let (l, m) = (least.min(widths[to]), most.max(widths[to]));
-            if m - l > step || (from + 1..to + 1).any(|i| !contours::beside(points[i], points[from], points[to + 1], 12.0)) {
+            if m - l > step || (from + 1..to + 1).any(|i| !contours::beside(points[i], points[from], points[to + 1], off)) {
                 break;
             }
             (least, most) = (l, m);
@@ -606,7 +606,7 @@ fn two(points: &[(f64, f64)], widths: &[f64], line: f64, ring: bool, out: &mut V
         }
         let path: Path = line.iter().map(|p| round(p.0)).collect();
         let wide: Vec<f64> = (1..line.len()).map(|i| (line[i - 1].1 + line[i].1) / 2.0).collect();
-        let s = smooth(&path, &wide, 30.0);
+        let s = smooth(&path, &wide, 30.0, 12.0);
         if s.0.len() > 1 {
             out.push(s);
         }

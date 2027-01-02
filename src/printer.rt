@@ -9,6 +9,7 @@ use crate::edge::{self, Outline};
 use crate::gaps::Strip;
 use crate::infill::Path;
 use crate::order::{plan, Cost, Line};
+use crate::spread::{self, Wide};
 use crate::support::{self, Joints, Need};
 use crate::tree::Growth;
 use crate::template::{self, Names, Value};
@@ -675,14 +676,15 @@ impl Printer {
                 least: (if c.first("min_feature_size").is_empty() { 0.25 } else { c.part("min_feature_size", nozzle_width)? / nozzle_width } * nozzle_width * 1000.0).max(50.0).min(nozzle_width * 1000.0),
                 narrow,
                 first_narrow: narrowest("initial_layer_min_bead_width")? * nozzle_width * 1000.0,
+                spread: narrow,
             }
         } else if c.on("detect_thin_wall") {
             let narrow = nozzle_width * 1000.0 / 3.0;
-            Beads { outer: 1.7, most: 1.7, least: narrow, narrow, first_narrow: narrow }
+            Beads { outer: 1.7, most: 1.7, least: narrow, narrow, first_narrow: narrow, spread: 0.0 }
         } else {
             // Details thinner than a line.
             let narrow = nozzle_width * 1000.0 / 3.0;
-            Beads { outer: 1.0, most: 1.7, least: 100.0, narrow, first_narrow: narrow }
+            Beads { outer: 1.0, most: 1.7, least: 100.0, narrow, first_narrow: narrow, spread: 0.0 }
         };
         let set = Settings {
             first,
@@ -1904,6 +1906,7 @@ impl<'a> Pen<'a> {
         let mut done = vec![false; paths.len()];
         let all = left.clone();
         let mut drawn: Vec<usize> = Vec::with_capacity(left.len());
+        let mut before = width;
         while !left.is_empty() {
             let (mut best, mut start, mut least) = (0, 0, f64::MAX);
             if let Some(&(line, first)) = way.get(drawn.len()) {
@@ -2003,8 +2006,26 @@ impl<'a> Pen<'a> {
             self.on_support = support;
             let long = if closed { far(points[points.len() - 1], points[0]) } else { 0.0 } + (1..points.len()).map(|i| far(points[i - 1], points[i])).sum::<f64>();
             let usual = self.p.speed(feature, self.first, long);
-            let (points, paces) = self.cut(points, usual, width, below);
-            self.draw(&points, &paces, feature, width, height)?;
+            if feature == "Inner wall" && !now.wide.is_empty() {
+                let widths = widths_of(&points, &paths[line], &now.wide, width);
+                let mut i = 0;
+                while i < widths.len() {
+                    let mut end = i + 1;
+                    while end < widths.len() && widths[end] == widths[i] {
+                        end += 1;
+                    }
+                    if widths[i] != before {
+                        before = widths[i];
+                        self.steps.push(Step::Text(format!("; LINE_WIDTH: {}\n", mm(before as i64))));
+                    }
+                    let (some, paces) = self.cut(points[i..end + 1].to_vec(), usual, before, below);
+                    self.draw(&some, &paces, feature, before, height)?;
+                    i = end;
+                }
+            } else {
+                let (some, paces) = self.cut(points.clone(), usual, width, below);
+                self.draw(&some, &paces, feature, width, height)?;
+            }
             self.way = if closed { points } else { points.into_iter().rev().collect() };
         }
         if bridge {
@@ -2012,6 +2033,32 @@ impl<'a> Pen<'a> {
         }
         whole(&all, &drawn)
     }
+}
+
+/// How wide each piece of `points` is, which go round the wall `p`, maybe with one piece of it cut in two.
+fn widths_of(points: &[Point], p: &[Point], wide: &[Wide], usual: u64) -> Vec<u64> {
+    (1..points.len())
+        .map(|i| {
+            let (a, b) = (points[i - 1], points[i]);
+            if let Some(w) = spread::width(wide, a, b) {
+                return w;
+            }
+            // Most pieces are as they were.
+            let m = part_way(a, b, 0.5);
+            let (mut best, mut least) = (usual, f64::MAX);
+            for k in 0..p.len() {
+                let (c, d) = (p[k], p[if k + 1 == p.len() { 0 } else { k + 1 }]);
+                if c == a && d == b || c == b && d == a {
+                    return usual;
+                }
+                let off = off(m, c, d);
+                if off < least {
+                    (best, least) = (spread::width(wide, c, d).unwrap_or(usual), off);
+                }
+            }
+            best
+        })
+        .collect()
 }
 
 /// A proved check that `order` has each of `all`, which are sorted, and has it once: no line is lost or printed twice.
@@ -2441,7 +2488,7 @@ fn free(now: &Drawing, round: &[Loop], body: &[Vec<Point>], skin: &[Vec<Point>])
     let mut fill: Vec<(&'static str, Vec<Loop>)> = now.fill.iter().map(|f| (f.0, all(&f.1))).collect();
     fill.push(("Support", all(body)));
     fill.push(("Support interface", all(skin)));
-    uncrossed(&Drawing { outer: all(&now.outer).into_iter().chain(all(round)).collect(), inner: all(&now.inner), fill, gaps: now.gaps.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), thin: now.thin.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), sets: now.sets })
+    uncrossed(&Drawing { outer: all(&now.outer).into_iter().chain(all(round)).collect(), inner: all(&now.inner), fill, gaps: now.gaps.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), thin: now.thin.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), sets: now.sets, wide: Arc::default() })
 }
 
 /// The box round some points.
@@ -2518,7 +2565,7 @@ fn divide(now: &Drawing, parts: &[Part]) -> Vec<(usize, Drawing)> {
         let within = (0..parts.len()).find(|&i| beside(p, frames[i]) == 0.0 && contours::holds(&parts[i], p));
         within.unwrap_or_else(|| (0..parts.len()).min_by(|&i, &j| beside(p, frames[i]).total_cmp(&beside(p, frames[j]))).unwrap_or(0))
     };
-    let mut out: Vec<Drawing> = parts.iter().map(|_| Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: now.sets }).collect();
+    let mut out: Vec<Drawing> = parts.iter().map(|_| Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: now.sets, wide: now.wide.clone() }).collect();
     for l in now.outer.iter().filter(|l| !l.is_empty()) {
         out[of(l[0])].outer.push(l.clone());
     }
@@ -2738,7 +2785,7 @@ fn apart(brim: &[Loop], skirt: &[Loop]) -> Result<(), String> {
     let all = |loops: &[Loop], low: i64| -> Vec<Loop> { loops.iter().map(|l| l.iter().map(|p| (p.0 - low, p.1 - low)).collect()).collect() };
     // They may go below 0, where the check cannot follow.
     let low = brim.iter().chain(skirt.iter()).flatten().map(|p| p.0.min(p.1)).min().unwrap_or(0);
-    if uncrossed(&Drawing { outer: all(brim, low), inner: all(skirt, low), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: 1 }) {
+    if uncrossed(&Drawing { outer: all(brim, low), inner: all(skirt, low), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: 1, wide: Arc::default() }) {
         Ok(())
     } else {
         Err("the lines of the skirt or the brim cross".to_string())

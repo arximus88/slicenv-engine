@@ -1,0 +1,348 @@
+// Copyright 2026 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! Wider inner walls instead of a thin line between them.
+//!
+//! Where a gap is narrow and has an inner wall on both sides, each of them takes half of it: it gets that much wider
+//! and moves to the middle of the gap by half of that. The plastic stays the same, and the nozzle has one line less to
+//! go to.
+
+use std::collections::HashMap;
+
+use crate::contours::{self, Loop, Point};
+use crate::gaps::{self, Strip};
+use crate::infill::Path;
+
+/// A piece of a wall that is not as wide as the others, and its width in micrometres.
+pub type Wide = (Point, Point, u64);
+
+/// How far apart the places are that are looked at, in micrometres.
+const STEP: f64 = 100.0;
+
+/// The gap takes part only if it is that long, in places.
+const LEAST: usize = 8;
+
+/// The sides of the squares in which the places of the gaps are looked up.
+const CELL: i64 = 1000;
+
+/// How far a wall may be from where it belongs beside a gap, in lines.
+const OFF: f64 = 0.2;
+
+/// A way of the nozzle through the part that is longer needs a retraction, in micrometres.
+const LONG: f64 = 20000.0;
+
+/// How near to infill a gap ends that leads there.
+const NEAR: f64 = 4000.0;
+
+/// A place in the middle of a gap.
+struct Spot {
+    at: (f64, f64),
+    /// Where the gap goes here.
+    way: (f64, f64),
+    wide: f64,
+    strip: usize,
+    /// Whether there is a wall to the left and to the right.
+    beside: [bool; 2],
+    taken: bool,
+}
+
+/// A place on a wall.
+struct Place {
+    at: (f64, f64),
+    /// To the inside, as far as a corner needs to move for its sides to move by 1.
+    inward: (f64, f64),
+    /// The spot that it is beside.
+    spot: Option<usize>,
+    /// What it gets of the gap.
+    more: f64,
+}
+
+/// Gives the gaps up to `most` wide to the walls `inner`, whose middles are `line` apart. What is left of the gaps, and
+/// the pieces of walls that are wider than `width` now, sorted.
+pub fn spread(inner: &mut [Loop], strips: Vec<Strip>, line: f64, width: u64, most: f64) -> (Vec<Strip>, Vec<Wide>) {
+    let mut spots: Vec<Spot> = Vec::new();
+    let mut ranges: Vec<(usize, usize)> = Vec::new();
+    for (n, s) in strips.iter().enumerate() {
+        let first = spots.len();
+        if s.1.iter().any(|&w| w <= most) {
+            divide(s, n, &mut spots);
+        }
+        ranges.push((first, spots.len()));
+    }
+    if spots.is_empty() {
+        return (strips, Vec::new());
+    }
+    let mut near: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    for (i, s) in spots.iter().enumerate() {
+        near.entry(cell(s.at)).or_default().push(i);
+    }
+    let mut walls: Vec<Vec<Place>> = Vec::with_capacity(inner.len());
+    for p in inner.iter() {
+        let places = along(p, &spots, &near, line);
+        for q in &places {
+            if let Some(i) = q.spot {
+                let s = &spots[i];
+                let left = s.way.0 * (q.at.1 - s.at.1) - s.way.1 * (q.at.0 - s.at.0) > 0.0;
+                let strip = s.strip;
+                // The places on the wall are not across from those in the gap.
+                for k in i.saturating_sub(2)..(i + 3).min(spots.len()) {
+                    if spots[k].strip == strip {
+                        spots[k].beside[left as usize] = true;
+                    }
+                }
+            }
+        }
+        walls.push(places);
+    }
+    for &(from, to) in &ranges {
+        take(&mut spots[from..to], most);
+    }
+    let mut wide: Vec<Wide> = Vec::new();
+    for (p, places) in inner.iter_mut().zip(walls.iter_mut()) {
+        if let Some((moved, mut some)) = shift(places, &spots, width) {
+            *p = moved;
+            wide.append(&mut some);
+        }
+    }
+    wide.sort_unstable();
+    let mut rest = Vec::new();
+    for (s, &(from, to)) in strips.into_iter().zip(ranges.iter()) {
+        if spots[from..to].iter().any(|s| s.taken) {
+            remain(&spots[from..to], &mut rest);
+        } else {
+            rest.push(s);
+        }
+    }
+    (rest, wide)
+}
+
+/// Whether a gap is long and goes from one place with infill to another.
+pub fn leads(s: &Strip, fill: &[(&'static str, Vec<Path>)]) -> bool {
+    let (a, b) = (s.0[0], s.0[s.0.len() - 1]);
+    if gaps::far(a, b) < LONG {
+        return false;
+    }
+    [a, b].iter().all(|&p| fill.iter().flat_map(|f| f.1.iter()).any(|q| (1..q.len()).any(|i| contours::beside(p, q[i - 1], q[i], NEAR))))
+}
+
+/// The width of the piece from `a` to `b`, either way round, if it has its own.
+pub fn width(wide: &[Wide], a: Point, b: Point) -> Option<u64> {
+    let find = |a: Point, b: Point| {
+        let i = wide.partition_point(|w| (w.0, w.1) < (a, b));
+        wide.get(i).filter(|w| w.0 == a && w.1 == b).map(|w| w.2)
+    };
+    find(a, b).or_else(|| find(b, a))
+}
+
+fn cell(p: (f64, f64)) -> (i64, i64) {
+    ((p.0 / CELL as f64).floor() as i64, (p.1 / CELL as f64).floor() as i64)
+}
+
+fn divide(s: &Strip, strip: usize, out: &mut Vec<Spot>) {
+    for i in 0..s.1.len() {
+        let (a, b) = (s.0[i], s.0[i + 1]);
+        let long = gaps::far(a, b);
+        if long < 1.0 {
+            continue;
+        }
+        let way = ((b.0 - a.0) as f64 / long, (b.1 - a.1) as f64 / long);
+        let count = (long / STEP).ceil().max(1.0) as usize;
+        for k in 0..count {
+            // The last piece ends with a place of its own.
+            let d = if i + 1 == s.1.len() && count > 1 { long * k as f64 / (count - 1) as f64 } else { long * k as f64 / count as f64 };
+            out.push(Spot { at: (a.0 as f64 + way.0 * d, a.1 as f64 + way.1 * d), way, wide: s.1[i], strip, beside: [false; 2], taken: false });
+        }
+    }
+}
+
+/// Places along the wall `p`: its corners, and others between them where a gap is near.
+fn along(p: &Loop, spots: &[Spot], near: &HashMap<(i64, i64), Vec<usize>>, line: f64) -> Vec<Place> {
+    let n = p.len();
+    let mut out = Vec::with_capacity(n);
+    let normal = |i: usize| {
+        let (a, b) = (p[i % n], p[(i + 1) % n]);
+        let long = gaps::far(a, b).max(1e-9);
+        (-(b.1 - a.1) as f64 / long, (b.0 - a.0) as f64 / long)
+    };
+    for i in 0..n {
+        let (a, b) = (p[i], p[(i + 1) % n]);
+        let (before, own) = (normal(i + n - 1), normal(i));
+        // A sharp corner would go too far.
+        let part = 1.0 / (1.0 + before.0 * own.0 + before.1 * own.1).max(0.5);
+        let corner = ((before.0 + own.0) * part, (before.1 + own.1) * part);
+        let long = gaps::far(a, b);
+        let count = (long / STEP).ceil().max(1.0) as usize;
+        for k in 0..count {
+            let t = k as f64 / count as f64;
+            let at = (a.0 as f64 + (b.0 - a.0) as f64 * t, a.1 as f64 + (b.1 - a.1) as f64 * t);
+            let inward = if k == 0 { corner } else { own };
+            let spot = beside(at, inward, spots, near, line);
+            out.push(Place { at, inward, spot, more: 0.0 });
+        }
+    }
+    out
+}
+
+/// The spot in the middle of the gap that the wall at `at` is beside.
+fn beside(at: (f64, f64), inward: (f64, f64), spots: &[Spot], near: &HashMap<(i64, i64), Vec<usize>>, line: f64) -> Option<usize> {
+    let (x, y) = cell(at);
+    let (mut best, mut least) = (None, f64::MAX);
+    for cx in x - 1..x + 2 {
+        for cy in y - 1..y + 2 {
+            if let Some(some) = near.get(&(cx, cy)) {
+                for &i in some {
+                    let d = (spots[i].at.0 - at.0).hypot(spots[i].at.1 - at.1);
+                    if d < least {
+                        (best, least) = (Some(i), d);
+                    }
+                }
+            }
+        }
+    }
+    let s = &spots[best?];
+    let (dx, dy) = (s.at.0 - at.0, s.at.1 - at.1);
+    let stretch = inward.0.hypot(inward.1).max(1e-9);
+    // Across the gap, and as far from its middle as a wall beside it is.
+    let across = (dx * inward.0 + dy * inward.1) / stretch;
+    if across < 0.8 * least || (least - (s.wide + line) / 2.0 * stretch).abs() > OFF * line { None } else { best }
+}
+
+/// Marks the spots that the walls take.
+fn take(spots: &mut [Spot], most: f64) {
+    let n = spots.len();
+    let mut fits: Vec<bool> = spots.iter().map(|s| s.wide <= most && s.beside[0] && s.beside[1]).collect();
+    // What does not fit for a moment goes with the rest, unless a wall is missing there.
+    for (what, least) in [(false, 5), (true, LEAST), (false, LEAST)] {
+        let mut from = 0;
+        while from < n {
+            let mut to = from;
+            while to < n && fits[to] == fits[from] {
+                to += 1;
+            }
+            if fits[from] == what && to - from < least {
+                let inner = from > 0 && to < n;
+                // A short end would be a dot on its own.
+                let whole = spots[from..to].iter().all(|s| s.wide <= 1.3 * most);
+                if what || whole && (inner || fits.iter().any(|&f| f)) {
+                    for f in &mut fits[from..to] {
+                        *f = !what;
+                    }
+                }
+            }
+            from = to;
+        }
+    }
+    for (s, f) in spots.iter_mut().zip(fits) {
+        s.taken = f;
+    }
+}
+
+/// The wall through `places` after it has got its part of the gaps, and its wider pieces. None if it stays as it is.
+fn shift(places: &mut [Place], spots: &[Spot], width: u64) -> Option<(Loop, Vec<Wide>)> {
+    let n = places.len();
+    let found: Vec<Option<f64>> = places.iter().map(|q| q.spot.filter(|&i| spots[i].taken).map(|i| spots[i].wide / 2.0)).collect();
+    if n < 3 || found.iter().all(|f| f.is_none()) {
+        return None;
+    }
+    // At a corner the gap is not straight across, so it is as between its neighbours.
+    let filled: Vec<f64> = (0..n)
+        .map(|i| {
+            let around = |reach: usize| (1..reach + 1).find_map(|k| found[(i + k) % n]).zip((1..reach + 1).find_map(|k| found[(i + n - k % n) % n]));
+            found[i].or_else(|| around(4).map(|(a, b)| (a + b) / 2.0)).unwrap_or(0.0)
+        })
+        .collect();
+    for i in 0..n {
+        let reach = 2.min((n - 1) / 2);
+        let sum: f64 = (0..2 * reach + 1).map(|k| filled[(i + n + k - reach) % n]).sum();
+        places[i].more = sum / (2 * reach + 1) as f64;
+    }
+    // From the place that changes least, so that the start is not in the middle of a wider piece.
+    let start = (0..n).min_by(|&a, &b| places[a].more.total_cmp(&places[b].more)).unwrap_or(0);
+    let at = |i: usize| &places[(start + i) % n];
+    let points: Vec<Point> = (0..n + 1)
+        .map(|i| {
+            let q = at(i);
+            ((q.at.0 + q.inward.0 * q.more / 2.0).round() as i64, (q.at.1 + q.inward.1 * q.more / 2.0).round() as i64)
+        })
+        .collect();
+    let widths: Vec<f64> = (0..n).map(|i| (at(i).more + at(i + 1).more) / 2.0).collect();
+    let (points, widths) = unloop(&points, &widths);
+    let (mut line, wide) = gaps::smooth(&points, &widths, 25.0, 4.0);
+    if line.len() < 4 {
+        return None;
+    }
+    let pieces = (0..wide.len())
+        .filter(|&i| wide[i] >= 5.0)
+        .map(|i| (line[i], line[i + 1], ((width as f64 + wide[i]) / 10.0).round() as u64 * 10))
+        .collect();
+    line.pop();
+    Some((line, pieces))
+}
+
+/// Cuts off the small loops that a line gets where it turns and its pieces are shorter than they moved.
+fn unloop(points: &[Point], widths: &[f64]) -> Strip {
+    let mut out: Vec<Point> = vec![points[0]];
+    let mut wide: Vec<f64> = Vec::with_capacity(widths.len());
+    for i in 0..widths.len() {
+        let (mut a, b) = (out[out.len() - 1], points[i + 1]);
+        if a == b {
+            continue;
+        }
+        let (mut back, mut long) = (out.len() - 1, 0.0);
+        while back > 1 && long < 1000.0 {
+            back -= 1;
+            long += gaps::far(out[back], out[back + 1]);
+            if let Some(x) = crossing(out[back - 1], out[back], a, b) {
+                out.truncate(back);
+                wide.truncate(back - 1);
+                if x != out[back - 1] {
+                    wide.push(widths[i]);
+                    out.push(x);
+                }
+                a = x;
+                back = out.len() - 1;
+                long = 0.0;
+            }
+        }
+        if a != b {
+            out.push(b);
+            wide.push(widths[i]);
+        }
+    }
+    (out, wide)
+}
+
+/// Where the lines from `a` to `b` and from `c` to `d` cross.
+fn crossing(a: Point, b: Point, c: Point, d: Point) -> Option<Point> {
+    let (ux, uy, vx, vy) = ((b.0 - a.0) as f64, (b.1 - a.1) as f64, (d.0 - c.0) as f64, (d.1 - c.1) as f64);
+    let turn = ux * vy - uy * vx;
+    if turn == 0.0 {
+        return None;
+    }
+    let (x, y) = ((c.0 - a.0) as f64, (c.1 - a.1) as f64);
+    let (s, t) = ((x * vy - y * vx) / turn, (x * uy - y * ux) / turn);
+    if s < 0.0 || s > 1.0 || t < 0.0 || t > 1.0 {
+        return None;
+    }
+    Some((a.0 + (ux * s).round() as i64, a.1 + (uy * s).round() as i64))
+}
+
+/// The parts of a gap that no wall took.
+fn remain(spots: &[Spot], out: &mut Vec<Strip>) {
+    let mut from = 0;
+    while from < spots.len() {
+        let mut to = from;
+        while to < spots.len() && spots[to].taken == spots[from].taken {
+            to += 1;
+        }
+        if !spots[from].taken && to - from >= LEAST {
+            let points: Vec<Point> = spots[from..to].iter().map(|s| (s.at.0.round() as i64, s.at.1.round() as i64)).collect();
+            let widths: Vec<f64> = spots[from..to - 1].iter().map(|s| s.wide).collect();
+            let s = gaps::smooth(&points, &widths, 30.0, 12.0);
+            if s.0.len() > 1 {
+                out.push(s);
+            }
+        }
+        from = to;
+    }
+}

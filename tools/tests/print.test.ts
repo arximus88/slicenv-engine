@@ -74,6 +74,27 @@ test("slice draws one line in thin places", () => {
   check(same(report(sheet, { wall_generator: "arachne", wall_distribution_count: "2" }).ignored, ["wall_distribution_count"]));
 });
 
+test("slice widens the inner walls instead of a thin line", () => {
+  // Walls 1.6 to 2 mm thick have room for two lines on both sides and a little more.
+  for (const [thick, solid] of [[1.75, false], [1.85, false], [1.95, false], [1.85, true]] as [number, boolean][]) {
+    const outline: Point[] = [[100, 100], [130, 100], [130, 130], [100, 130]];
+    const t = thick;
+    const hole: Point[] = [[100 + t, 100 + t], [130 - t, 100 + t], [130 - t, 130 - t], [100 + t, 130 - t]];
+    const data = stl(solid ? prism([[100, 100], [130, 100], [130, 100 + t], [100, 100 + t]], 1) : [...prism(outline, 1), ...prism(hole.toReversed(), 1)]);
+    const plain: Settings = { elefant_foot_compensation: "0", wall_loops: "2" };
+    const used = (text: string) => sum(new Print(text).lines.filter(l => l.layer === 2).map(l => l.feed));
+    const wide = gcode(data, { ...plain, wall_generator: "arachne" });
+    const usual = gcode(data, plain);
+    check(usual.includes("; FEATURE: Gap infill") && !wide.includes("; FEATURE: Gap infill"), thick);
+    // The plastic is the same, the visible walls stay, and no line gets much wider than the nozzle can press.
+    check(Math.abs(used(wide) / used(usual) - 1) < 0.01, thick, used(wide), used(usual));
+    const outer = (text: string) => new Print(text).lines.filter(l => l.layer === 2 && l.feature === "Outer wall").map(l => [...l.a, ...l.b].join()).sort();
+    check(same(outer(wide), outer(usual)));
+    const widths = [...wide.matchAll(/; LINE_WIDTH: ([\d.]+)/g)].map(m => +m[1]!);
+    check(max(widths) > 0.47 && max(widths) < 0.65, thick, max(widths));
+  }
+});
+
 test("slice goes up where the last layer ended", () => {
   // A line there and one back over it: no way between them, but the nozzle has to go up. `Print` finds it if not.
   for (const walls of [1, 2]) {
