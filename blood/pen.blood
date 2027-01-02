@@ -89,6 +89,10 @@ priv struct Pen {
     edges: Vec<Vec<XY>> = []
     edges_of: u64 = NONE
     reversed: bool = false
+    // What the nozzle goes round on its ways, and where it will be if the
+    // printer leaves nothing out, when that is not sure.
+    fences: Vec<Fence> = []
+    maybe: Option<XY> = .None
 }
 
 // The most steps on the way to the next layer, if the filament is back.
@@ -251,6 +255,7 @@ priv fn cross_border(mut n: Pen, text: str, p: Printer) {
     n.steps.push(Act { kind: .Blow, a: 0 })
     n.push = 0.0
     n.jerk = 0.0
+    if n.known { n.maybe = .Some(n.at) }
     n.known = false
     n.way.clear()
     n.beside_inner = false
@@ -371,11 +376,21 @@ priv fn travel(mut n: Pen, to: XY, free: bool, p: Printer) {
     if d == 0.0 && !pulls && !n.back { lift(mut n, n.top, p); return }
     if pulls {
         pull(mut n, p)
+        let way: Vec<XY> = []
+        if !n.fences.is_empty() {
+            if n.known { way = ways_past(n.at, to, n.fences, p) } else if n.maybe is .Some(from) { way = ways_past(from, to, n.fences, p) }
+        }
+        let next = if way.is_empty() { to } else { way[0] }
         // Nobody knows where the start G-code leaves the nozzle. The plate is
         // empty, so it comes down only over the part. Later it must be above
         // the part before it goes back there.
         let hop = if !n.known { std.num.max(p.hop, 400) } else if n.z >= p.hop_from && n.z <= p.hop_to { p.hop } else { 0u64 }
-        if n.layer > 0 || n.known { rise(mut n, std.num.max(n.z, std.num.min(n.top + hop, p.tall)), to, pace, p) }
+        if n.layer > 0 || n.known { rise(mut n, std.num.max(n.z, std.num.min(n.top + hop, p.tall)), next, pace, p) }
+        if !way.is_empty() {
+            accelerate(mut n, pace.push)
+            shake(mut n, travel_jerk(p, n.layer))
+            for q in way { go(mut n, q, pace) }
+        }
     // Straight up to a new layer, not through what is there.
     } else { lift(mut n, n.top, p) }
     // For a hop to the next line another acceleration is not worth it.
@@ -385,11 +400,7 @@ priv fn travel(mut n: Pen, to: XY, free: bool, p: Printer) {
     }
     n.begun = true
     // A short way may end where the nozzle got up.
-    if d == 0.0 || !n.known || n.at != to {
-        n.steps.push(Act { kind: .Travel, to, length: if n.known { apart(n.at, to) } else { 0.0 }, speed: pace.speed })
-    }
-    n.at = to
-    n.known = true
+    if d == 0.0 || !n.known || n.at != to { go(mut n, to, pace) }
     n.way.clear()
     lift(mut n, n.top - n.dip, p)
     if n.back {
@@ -397,6 +408,12 @@ priv fn travel(mut n: Pen, to: XY, free: bool, p: Printer) {
         let e = p.retract + p.extra
         n.steps.push(Act { kind: .Feed, e, length: e.to_f64() / 100000.0, speed: p.return_speed })
     }
+}
+
+priv fn go(mut n: Pen, to: XY, pace: Pace) {
+    n.steps.push(Act { kind: .Travel, to, length: if n.known { apart(n.at, to) } else { 0.0 }, speed: pace.speed })
+    n.at = to
+    n.known = true
 }
 
 priv fn start_feature(mut n: Pen, f: u64, pace: Pace) {
@@ -1225,6 +1242,10 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
             n.at = d.single.lines.points[0]
             n.known = true
         }
+    }
+    if p.around > 0.0 {
+        let held = k < job.support.of.len() && job.support.of[k] != NONE
+        n.fences = if held { fences_of(d, job.support.places[job.support.of[k]], p.around) } else { fences_of(d, Place {}, p.around) }
     }
     if p.side_fan is .Some(fan) {
         // Only when it changes, and before the layer change G-code: some
