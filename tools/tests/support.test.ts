@@ -341,8 +341,8 @@ test("slice refuses what it cannot do", () => {
     const [r, text] = sliced(data);
     check(r.code === 1 && r.err.trim() && text === undefined, r);
   }
-  const [r] = sliced(cube, { fuzzy_skin: "all", brim_type: "brim_ears" });
-  check(same(JSON.parse(r.out).ignored, ["fuzzy_skin", "brim_type"]));
+  const [r] = sliced(cube, { draft_shield: "enabled", brim_type: "brim_ears" });
+  check(same(JSON.parse(r.out).ignored, ["draft_shield", "brim_type"]));
 });
 
 test("slice names what it leaves out", () => {

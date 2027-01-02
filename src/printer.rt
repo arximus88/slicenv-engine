@@ -16,7 +16,7 @@ use crate::ground::Ground;
 use crate::sunk::Sunk;
 use crate::waves::Shore;
 use crate::template::{self, Names, Value};
-use crate::{infill, route, threads, uncrossed, gap_width, heights, mm, Beads, InnerBridge, plastic, spacing, survey, Drawing, Layers, Model, Painter, Pattern, Settings, Widths, AHEAD, LIMIT};
+use crate::{fuzzy, infill, route, threads, uncrossed, gap_width, heights, mm, Beads, InnerBridge, plastic, spacing, survey, Drawing, Layers, Model, Painter, Pattern, Settings, Widths, AHEAD, LIMIT};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -621,7 +621,7 @@ impl Printer {
         }
         let mut ignored = Vec::new();
         for (name, plain) in [
-            ("draft_shield", "disabled"), ("fuzzy_skin", "none"),
+            ("draft_shield", "disabled"),
             ("slow_down_layers", "0"),
             ("use_firmware_retraction", "0"), ("thick_bridges", "0"),
         ] {
@@ -821,6 +821,45 @@ impl Printer {
                 None
             },
             sunk,
+            fuzzy: match c.first("fuzzy_skin") {
+                "" | "none" | "disabled_fuzzy" => None,
+                kind if !matches!(kind, "external" | "hole" | "all" | "allwalls") => {
+                    ignored.push("fuzzy_skin");
+                    None
+                }
+                kind => {
+                    if c.asks("fuzzy_skin_mode", "displacement") {
+                        ignored.push("fuzzy_skin_mode");
+                    }
+                    let thick = c.or("fuzzy_skin_thickness", 0.0, 2.0, 0.2)? * 1000.0;
+                    Some(fuzzy::Fuzzy {
+                        outside: kind != "hole",
+                        holes: kind != "external",
+                        inner: kind == "allwalls",
+                        first: c.on("fuzzy_skin_first_layer"),
+                        thick,
+                        step: c.or("fuzzy_skin_point_distance", 0.01, 5.0, 0.3)?.max(0.1) * 1000.0,
+                        noise: match c.first("fuzzy_skin_noise_type") {
+                            "" | "classic" => fuzzy::Noise::Classic,
+                            "perlin" => fuzzy::Noise::Perlin,
+                            "billow" => fuzzy::Noise::Billow,
+                            "ridgedmulti" => fuzzy::Noise::Ridged,
+                            "ripple" => fuzzy::Noise::Ripple,
+                            _ => {
+                                ignored.push("fuzzy_skin_noise_type");
+                                fuzzy::Noise::Classic
+                            }
+                        },
+                        scale: c.or("fuzzy_skin_scale", 0.1, 500.0, 1.0)? * 1000.0,
+                        octaves: c.or("fuzzy_skin_octaves", 1.0, 10.0, 4.0)?.round() as u64,
+                        fade: c.or("fuzzy_skin_persistence", 0.0, 1.0, 0.5)?,
+                        ripples: c.or("fuzzy_skin_ripples_per_layer", 1.0, 100000.0, 15.0)?,
+                        // Always a percentage, with the sign or without it.
+                        offset: if c.first("fuzzy_skin_ripple_offset").is_empty() { 0.5 } else { c.part("fuzzy_skin_ripple_offset", 100.0)? / 100.0 },
+                        period: c.or("fuzzy_skin_layers_between_ripple_offset", 1.0, 100000.0, 1.0)?.round() as u64,
+                    }).filter(|f| f.thick > 0.0)
+                }
+            },
             lean: c.or("lightning_overhang_angle", 5.0, 80.0, 45.0)?.to_radians().tan(),
             sparse: match c.first("sparse_infill_pattern") {
                 "grid" => Pattern::Grid,
@@ -2996,7 +3035,20 @@ fn divide(now: &Drawing, parts: &[Part]) -> Vec<(usize, Drawing)> {
     let of = |p: Point| -> usize {
         // A line in a thin place may lie on the edge, and rounding puts it outside.
         let within = (0..parts.len()).find(|&i| beside(p, frames[i]) == 0.0 && contours::holds(&parts[i], p));
-        within.unwrap_or_else(|| (0..parts.len()).min_by(|&i, &j| beside(p, frames[i]).total_cmp(&beside(p, frames[j]))).unwrap_or(0))
+        if let Some(i) = within {
+            return i;
+        }
+        // A part may be inside another one, so its box says only how far it is at least.
+        let (mut best, mut least) = (0, f64::MAX);
+        for (i, part) in parts.iter().enumerate() {
+            if beside(p, frames[i]) < least {
+                let d = part.iter().flat_map(|r| (0..r.len()).map(move |j| off(p, r[j], r[(j + 1) % r.len()]))).fold(f64::MAX, f64::min);
+                if d < least {
+                    (best, least) = (i, d);
+                }
+            }
+        }
+        best
     };
     let mut out: Vec<Drawing> = parts.iter().map(|_| Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: now.sets, wide: now.wide.clone(), waves: Vec::new() }).collect();
     for l in now.outer.iter().filter(|l| !l.is_empty()) {

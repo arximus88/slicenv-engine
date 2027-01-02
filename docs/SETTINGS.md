@@ -9,12 +9,12 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **473** | **398** | | |
-| ✅ працює | | | 257 | 260 |
+| ✅ працює | | | 269 | 260 |
 | ◐ працює частково | | | 16 | 16 |
-| 🔔 не працює, рушій про це каже | | | 112 | 112 |
+| 🔔 не працює, рушій про це каже | | | 111 | 112 |
 | ≈ рушій робить по-своєму | | | 1 | 1 |
 | 🔇 не працює, а рушій мовчить | | | 0 | 0 |
-| ↳ належить до функції, якої немає | | | 128 | 125 |
+| ↳ належить до функції, якої немає | | | 117 | 125 |
 | ⛔ рушій відмовляється різати | | | 3 | 3 |
 | — немає; у профілях Orca такого параметра теж немає | | | 44 | 44 |
 
@@ -493,18 +493,18 @@
 
 | Параметр | Orca | Bambu | Rattle | Blood | Примітка |
 |---|:-:|:-:|:-:|:-:|---|
-| `fuzzy_skin` | ✅ | ✅ | 🔔 | 🔔 | є лише `none` |
-| `fuzzy_skin_first_layer` | ✅ | ✅ | ↳ | ↳ | ворсиста поверхня |
-| `fuzzy_skin_layers_between_ripple_offset` | ✅ | — | ↳ | ↳ | ворсиста поверхня |
-| `fuzzy_skin_mode` | ✅ | ✅ | ↳ | ↳ | ворсиста поверхня |
-| `fuzzy_skin_noise_type` | ✅ | ✅ | ↳ | ↳ | ворсиста поверхня |
-| `fuzzy_skin_octaves` | ✅ | ✅ | ↳ | ↳ | ворсиста поверхня |
-| `fuzzy_skin_persistence` | ✅ | ✅ | ↳ | ↳ | ворсиста поверхня |
-| `fuzzy_skin_point_distance` | ✅ | ✅ | ↳ | ↳ | ворсиста поверхня |
-| `fuzzy_skin_ripple_offset` | ✅ | — | ↳ | ↳ | ворсиста поверхня |
-| `fuzzy_skin_ripples_per_layer` | ✅ | — | ↳ | ↳ | ворсиста поверхня |
-| `fuzzy_skin_scale` | ✅ | ✅ | ↳ | ↳ | ворсиста поверхня |
-| `fuzzy_skin_thickness` | ✅ | ✅ | ↳ | ↳ | ворсиста поверхня |
+| `fuzzy_skin` | ✅ | ✅ | ✅ | 🔔 | є лише `none` |
+| `fuzzy_skin_first_layer` | ✅ | ✅ | ✅ | ↳ | ворсиста поверхня |
+| `fuzzy_skin_layers_between_ripple_offset` | ✅ | — | ✅ | ↳ | ворсиста поверхня |
+| `fuzzy_skin_mode` | ✅ | ✅ | ✅ | ↳ | ворсиста поверхня |
+| `fuzzy_skin_noise_type` | ✅ | ✅ | ✅ | ↳ | ворсиста поверхня |
+| `fuzzy_skin_octaves` | ✅ | ✅ | ✅ | ↳ | ворсиста поверхня |
+| `fuzzy_skin_persistence` | ✅ | ✅ | ✅ | ↳ | ворсиста поверхня |
+| `fuzzy_skin_point_distance` | ✅ | ✅ | ✅ | ↳ | ворсиста поверхня |
+| `fuzzy_skin_ripple_offset` | ✅ | — | ✅ | ↳ | ворсиста поверхня |
+| `fuzzy_skin_ripples_per_layer` | ✅ | — | ✅ | ↳ | ворсиста поверхня |
+| `fuzzy_skin_scale` | ✅ | ✅ | ✅ | ↳ | ворсиста поверхня |
+| `fuzzy_skin_thickness` | ✅ | ✅ | ✅ | ↳ | ворсиста поверхня |
 | `ironing_angle` | ✅ | ✅ | ✅ | ✅ | у Bambu `ironing_direction` |
 | `ironing_angle_fixed` | ✅ | — | ✅ | ✅ |  |
 | `ironing_expansion` | ✅ | — | 🔔 | 🔔 | є лише `0` |
