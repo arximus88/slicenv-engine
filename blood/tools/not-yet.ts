@@ -20,4 +20,6 @@ export const NOT_YET = [
   "slice makes a smooth vase without a step to the side",
   "slice fills what is inside a vase only at the bottom",
   "slice refuses what is no vase",
+  // It has no ears at corners.
+  "slice brim only at sharp corners",
 ];

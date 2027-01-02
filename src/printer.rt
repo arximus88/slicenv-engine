@@ -50,7 +50,7 @@ const UNKNOWN: &[(&str, &str)] = &[
     ("relative_bridge_angle", "0"), ("infill_complete_top", "0"), ("separated_infills", "0"), ("align_infill_direction_to_model", "0"),
     ("center_of_surface_pattern", "each_surface"), ("top_surface_fill_order", "default"), ("bottom_surface_fill_order", "default"),
     ("elefant_foot_layers_density", "100%"), ("adaptive_layer_height", "0"), ("farthest_point_timelapse", "0"),
-    ("extra_brim_width", "0"), ("leading_brim_length", "0"), ("combine_brims", "0"), ("brim_use_efc_outline", "0"), ("skirt_start_angle", "-135"),
+    ("extra_brim_width", "0"), ("brim_ears", "0"), ("leading_brim_length", "0"), ("combine_brims", "0"), ("brim_use_efc_outline", "0"), ("skirt_start_angle", "-135"),
 ];
 const UNKNOWN_SUPPORT: &[(&str, &str)] = &[
     ("support_style", "default|organic"), ("support_base_pattern", "default|rectilinear"), ("support_interface_pattern", "auto|rectilinear"),
@@ -352,6 +352,8 @@ struct Brim {
     inner: bool,
     /// Whether only what could come off the plate gets it, as wide as it needs.
     auto: bool,
+    /// Only at sharp corners.
+    ears: Option<edge::Ears>,
 }
 
 pub struct Printer {
@@ -749,10 +751,19 @@ impl Printer {
                 outer: c.first("brim_type") != "inner_only",
                 inner: c.first("brim_type") != "outer_only",
                 auto: false,
+                ears: None,
             }),
-            "auto_brim" => Some(Brim { width: 0.0, gap: c.or("brim_object_gap", 0.0, 10.0, 0.0)? * 1000.0, outer: true, inner: false, auto: true }),
+            "brim_ears" => Some(Brim {
+                width: c.within("brim_width", 0.0, 100.0)? * 1000.0,
+                gap: c.or("brim_object_gap", 0.0, 10.0, 0.0)? * 1000.0,
+                outer: true,
+                inner: true,
+                auto: false,
+                ears: Some(edge::Ears { angle: c.or("brim_ears_max_angle", 0.0, 180.0, 125.0)?, least: c.or("brim_ears_detection_length", 0.0, 100.0, 1.0)? * 1000.0, outside: c.on("brim_ears_outer_only") }),
+            }),
+            "auto_brim" => Some(Brim { width: 0.0, gap: c.or("brim_object_gap", 0.0, 10.0, 0.0)? * 1000.0, outer: true, inner: false, auto: true, ears: None }),
             _ => {
-                // Ears at the corners and places painted by hand.
+                // Places painted by hand, and what is not known here.
                 ignored.push("brim_type");
                 None
             }
@@ -3714,6 +3725,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     // The parts with a brim, and how far it goes.
     let mut own: Vec<Part> = Vec::new();
     let mut reach = 0.0;
+    let mut ears: Vec<Part> = Vec::new();
     if let Some(b) = &p.brim {
         let width;
         (own, width) = if b.auto {
@@ -3728,8 +3740,12 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         // An even number of loops, as in OrcaSlicer.
         let count = if b.auto { (width / line / 2.0).ceil() as usize * 2 } else { (width / line / 2.0) as usize * 2 };
         reach = b.gap + line * (count as f64 + 1.0);
-        brim = match edge::brim(&own, b.gap, line, count, b.outer, b.inner) {
-            Some(loops) => loops,
+        let found = match &b.ears {
+            Some(kind) => edge::ears(ground, kind, b.width, b.gap, line),
+            None => edge::brim(&own, b.gap, line, count, b.outer, b.inner).map(|loops| (loops, Vec::new())),
+        };
+        (brim, ears) = match found {
+            Some(found) => found,
             None => return Err("the brim could not be drawn".to_string()),
         };
     }
@@ -3754,6 +3770,9 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         // On the plate the support makes room for the brim, and only where there is one.
         let first = found.of[0];
         let taken = || -> Option<Vec<Part>> {
+            if b.ears.is_some() {
+                return contours::without(&found.places[first].body, &contours::outset(&ears, line)?);
+            }
             let filled: Vec<Part> = own.iter().map(|p| vec![p[0].clone()]).collect();
             let near = contours::outset(&own, reach)?;
             let near = if b.inner { near } else { contours::without(&near, &contours::without(&filled, &own)?)? };
