@@ -1,0 +1,129 @@
+// Copyright 2027 Borys Kharchenko
+// SPDX-License-Identifier: Apache-2.0
+
+//! Ceilings with a hole, as over the head of a screw, without a support. The first layer leaves out a slot as wide as the
+//! hole from one side to the other, so that all its lines lie on something at both ends. The second one goes across the slot
+//! and leaves out a square, and from the third one on the hole has its shape.
+
+use crate::contours::{self, Loop, Part, Point};
+
+/// What to do with such a ceiling.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sunk {
+    /// In the two steps.
+    Steps,
+    /// The first layer closes the hole. It has to be cut out after the print.
+    Closed,
+}
+
+/// Smaller holes, in micrometres, need nothing.
+const SMALL: i64 = 1000;
+
+/// A ceiling, and its first two layers.
+pub struct Ceiling {
+    pub first: Vec<Part>,
+    pub second: Vec<Part>,
+    /// Where it is over nothing.
+    pub places: Vec<Part>,
+}
+
+/// The ceilings that begin in the layer `own` over `below`, with `next` and `then` above it. `line` is the width of a line,
+/// and `angle` the direction of bridges in degrees, if it is not up to them. None in the inner option if there are none.
+pub fn find(own: &[Part], below: &[Part], next: &[Part], then: &[Part], way: Sunk, line: f64, angle: Option<f64>) -> Option<Option<Ceiling>> {
+    if below.is_empty() || own.iter().all(|p| p.len() < 2) {
+        return Some(None);
+    }
+    let mut slots: Vec<Part> = Vec::new();
+    let mut squares: Vec<Part> = Vec::new();
+    let mut plugs: Vec<Part> = Vec::new();
+    let mut places: Vec<Part> = Vec::new();
+    for part in contours::opened(&contours::without(own, below)?, 10.0)? {
+        if part.len() < 2 {
+            continue;
+        }
+        let near: Vec<&Loop> = below.iter().filter(|p| contours::overlap(contours::frame(p), contours::frame(&part), 100)).flatten().collect();
+        // It lies on something all the way round.
+        if !sides(&part[0]).all(|q| beside(q, &near)) {
+            continue;
+        }
+        let holes: Vec<&Loop> = part[1..]
+            .iter()
+            .filter(|h| {
+                let f = frame(h);
+                f[2] - f[0] >= SMALL && f[3] - f[1] >= SMALL && !sides(h).any(|q| beside(q, &near))
+            })
+            .collect();
+        let one = std::slice::from_ref(&part);
+        // The layers above have to be there as well.
+        if holes.is_empty() || !contours::opened(&contours::without(one, next)?, 50.0)?.is_empty() || !contours::opened(&contours::without(one, then)?, 50.0)?.is_empty() {
+            continue;
+        }
+        if way == Sunk::Closed {
+            let plug: Vec<Part> = holes.iter().map(|h| vec![h.iter().rev().copied().collect()]).collect();
+            places.extend(contours::joined(&[plug.as_slice(), one].concat())?);
+            plugs.extend(plug);
+            continue;
+        }
+        let (s, c) = angle.unwrap_or_else(|| shortest(&part[0])).to_radians().sin_cos();
+        let turn = |p: &Point| (p.0 as f64 * c + p.1 as f64 * s, p.1 as f64 * c - p.0 as f64 * s);
+        let ends = |ring: &Loop| {
+            ring.iter().map(turn).fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)])
+        };
+        let block = |b: [f64; 4]| -> Part {
+            let p = |u: f64, v: f64| ((u * c - v * s).round() as i64, (u * s + v * c).round() as i64);
+            vec![vec![p(b[0], b[1]), p(b[2], b[1]), p(b[2], b[3]), p(b[0], b[3])]]
+        };
+        let all = ends(&part[0]);
+        let slot: Vec<Part> = holes.iter().map(|h| ends(h)).map(|b| block([all[0] - 1000.0, b[1], all[2] + 1000.0, b[3]])).collect();
+        let slot = contours::covered(one, &[contours::joined(&slot)?.as_slice()])?;
+        // Beside the slot there has to be room for two lines.
+        if contours::opened(&contours::without(one, &slot)?, line)?.is_empty() {
+            continue;
+        }
+        let square: Vec<Part> = holes.iter().map(|h| block(ends(h))).collect();
+        squares.append(&mut contours::covered(&slot, &[contours::joined(&square)?.as_slice()])?);
+        slots.extend(slot);
+        places.push(part);
+    }
+    if places.is_empty() {
+        return Some(None);
+    }
+    let (first, second) = if way == Sunk::Closed {
+        plugs.extend(own.iter().cloned());
+        (contours::joined(&plugs)?, next.to_vec())
+    } else {
+        // What is thinner than a hair is only rounding.
+        (contours::opened(&contours::without(own, &slots)?, 10.0)?, contours::opened(&contours::without(next, &squares)?, 10.0)?)
+    };
+    Some(Some(Ceiling { first, second, places }))
+}
+
+fn frame(ring: &Loop) -> [i64; 4] {
+    ring.iter().fold([i64::MAX, i64::MAX, i64::MIN, i64::MIN], |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)])
+}
+
+/// The corners of a ring and the middles of its sides.
+fn sides(ring: &Loop) -> impl Iterator<Item = Point> + '_ {
+    (0..ring.len()).flat_map(move |i| {
+        let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+        [a, ((a.0 + b.0) / 2, (a.1 + b.1) / 2)]
+    })
+}
+
+fn beside(q: Point, rings: &[&Loop]) -> bool {
+    rings.iter().any(|r| (0..r.len()).any(|k| contours::beside(q, r[k], r[(k + 1) % r.len()], 30.0)))
+}
+
+/// The direction in degrees in which a ring is shortest. Of two that are nearly the same it is the one with less degrees.
+fn shortest(ring: &Loop) -> f64 {
+    let mut best = (0.0, f64::MAX);
+    for i in 0..36 {
+        let angle = i as f64 * 5.0;
+        let (s, c) = angle.to_radians().sin_cos();
+        let (low, high) = ring.iter().map(|p| p.0 as f64 * c + p.1 as f64 * s).fold((f64::MAX, f64::MIN), |b, u| (b.0.min(u), b.1.max(u)));
+        if high - low < best.1 * 0.98 {
+            best = (angle, high - low);
+        }
+    }
+    best.0
+}

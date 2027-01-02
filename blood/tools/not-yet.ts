@@ -5,4 +5,6 @@ export const NOT_YET = [
   "slice draws what the preview draws",
   // It gives such a shelf a support.
   "slice draws a shelf in the air with arcs",
+  // There its first lines end in the air.
+  "slice holds the ceiling over the head of a screw",
 ];

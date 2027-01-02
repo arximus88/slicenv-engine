@@ -13,6 +13,7 @@ use crate::spread::{self, Wide};
 use crate::support::{self, Joints, Need};
 use crate::tree::Growth;
 use crate::ground::Ground;
+use crate::sunk::Sunk;
 use crate::waves::Shore;
 use crate::template::{self, Names, Value};
 use crate::{infill, route, threads, uncrossed, gap_width, heights, mm, Beads, InnerBridge, plastic, spacing, survey, Drawing, Layers, Model, Painter, Pattern, Settings, Widths, AHEAD, LIMIT};
@@ -34,7 +35,7 @@ const UNKNOWN: &[(&str, &str)] = &[
     ("alternate_extra_wall", "0"), ("extra_perimeters_on_overhangs", "0"), ("overhang_reverse", "0"), ("unsupported_wall_last", "0"),
     ("slowdown_for_curled_perimeters", "0"), ("dont_slow_down_outer_wall", "0"), ("reduce_crossing_wall", "0"),
     ("staggered_inner_seams", "0"), ("wipe_on_loops", "0"), ("wipe_before_external_loop", "0"),
-    ("hole_to_polyhole", "0"), ("counterbore_hole_bridging", "none"), ("make_overhang_printable", "0"), ("elefant_foot_compensation_layers", "1"),
+    ("hole_to_polyhole", "0"), ("make_overhang_printable", "0"), ("elefant_foot_compensation_layers", "1"),
     ("interlocking_beam", "0"), ("interface_shells", "0"), ("precise_z_height", "0"), ("zaa_enabled", "0"),
     ("print_sequence", "by layer"), ("skirt_type", "combined"), ("post_process", ""),
     ("max_volumetric_extrusion_rate_slope", "0"), ("resonance_avoidance", "0"), ("input_shaping_emit", "0"),
@@ -727,6 +728,11 @@ impl Printer {
                 Some(Shore { line, step: 0.875 * line, reach: c.or("arc_overhang_reach", 2.0, 50.0, 10.0)? * 1000.0 })
             } else {
                 None
+            },
+            sunk: match c.first("counterbore_hole_bridging") {
+                "partiallybridge" => Some(Sunk::Steps),
+                "sacrificiallayer" => Some(Sunk::Closed),
+                _ => None,
             },
             lean: c.or("lightning_overhang_angle", 5.0, 80.0, 45.0)?.to_radians().tan(),
             sparse: match c.first("sparse_infill_pattern") {
@@ -3036,7 +3042,11 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let mut hold = None;
     if let Some(s) = &p.support {
         let closed = p.exclude.map(|e| box_of(e, -500)).unwrap_or(Vec::new());
-        match support::find(&layers.shapes, &layers.of, &layers.waves.iter().map(|w| w.as_ref().map(|w| w.shelves.as_slice()).unwrap_or(&[])).collect::<Vec<&[Part]>>(), &s.0, [p.plate[0] - left + 500, p.plate[1] - front + 500, p.plate[2] - left - 500, p.plate[3] - front - 500], &closed) {
+        // What holds itself: shelves, and ceilings with a hole.
+        let steady: Vec<Vec<Part>> = (0..layers.of.len())
+            .map(|k| layers.wave(k).map(|w| w.shelves.as_slice()).unwrap_or(&[]).iter().chain(layers.sunk.get(k).map(|s| s.0.as_slice()).unwrap_or(&[])).cloned().collect())
+            .collect();
+        match support::find(&layers.shapes, &layers.of, &steady.iter().map(|s| s.as_slice()).collect::<Vec<&[Part]>>(), &s.0, [p.plate[0] - left + 500, p.plate[1] - front + 500, p.plate[2] - left - 500, p.plate[3] - front - 500], &closed) {
             Some(found) => {
                 let high = if p.skirt.loops > 0 { p.skirt.layers.max(1).min(count) } else { 1 };
                 for k in 0..high {
@@ -3511,6 +3521,10 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         0 => String::new(),
         n => format!("\"arcs\":{},", n),
     };
-    println!("{{{}{}{}\"layers\":{},\"seconds\":{},\"filament_mm\":{:.2},\"ignored\":[{}],\"triangles\":{}}}", moved, air, arcs, count, total.round() as u64, used, ignored, model.tris.len());
+    let sunk = match layers.sunk.iter().map(|s| s.1).sum::<usize>() {
+        0 => String::new(),
+        n => format!("\"counterbores\":{},", n),
+    };
+    println!("{{{}{}{}{}\"layers\":{},\"seconds\":{},\"filament_mm\":{:.2},\"ignored\":[{}],\"triangles\":{}}}", moved, air, arcs, sunk, count, total.round() as u64, used, ignored, model.tris.len());
     Ok(())
 }
