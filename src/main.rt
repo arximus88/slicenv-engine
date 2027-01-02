@@ -1160,6 +1160,49 @@ impl Layers {
     fn wave(&self, k: usize) -> Option<&Waves> {
         self.waves.get(k).and_then(|w| w.as_ref())
     }
+
+    /// Leaves one part without holes on each layer from `k` on, for a vase. It ends where its top is too small for a wall `width` wide.
+    fn hollow(&mut self, k: usize, width: u64) -> Result<(), String> {
+        let wall = |parts: &[Part]| parts.iter().any(|p| contours::inset(&vec![p[0].clone()], width as f64 / 2.0).map(|q| !q.is_empty()).unwrap_or(true));
+        while self.of.len() > k && !wall(&self.shapes[self.of[self.of.len() - 1]]) {
+            self.of.pop();
+            self.like.pop();
+        }
+        let n = self.of.len();
+        if k >= n {
+            return Err("the model is too low for a vase".to_string());
+        }
+        let (old, of, like) = (std::mem::take(&mut self.shapes), std::mem::take(&mut self.of), std::mem::take(&mut self.like));
+        self.labels.clear();
+        for i in 0..n {
+            if i > 0 && i != k && of[i] == of[i - 1] {
+                self.of.push(self.of[i - 1]);
+                self.like.push(self.like[i - 1]);
+                continue;
+            }
+            let mut parts = old[of[i]].clone();
+            if i >= k {
+                for p in &mut parts {
+                    p.truncate(1);
+                }
+                parts.sort_by(|a, b| contours::area(b).total_cmp(&contours::area(a)));
+                if parts.is_empty() {
+                    return Err(format!("layer {} is empty, and the wall of a vase cannot go on over nothing", i + 1));
+                }
+                // Specks do not count.
+                if parts.len() > 1 && contours::area(&parts[1]) > 1.0e6 {
+                    return Err(format!("layer {} has several parts, and a vase has one wall", i + 1));
+                }
+                parts.truncate(1);
+            }
+            let same = i > 0 && i != k && like[i] == like[i - 1];
+            self.shapes.push(parts);
+            self.labels.push(Vec::new());
+            self.of.push(self.shapes.len() - 1);
+            self.like.push(if same { self.like[i - 1] } else { self.shapes.len() - 1 });
+        }
+        Ok(())
+    }
 }
 
 /// The contours of some layers that follow each other.

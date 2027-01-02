@@ -93,7 +93,7 @@ def rattle():
     told = dict(re.findall(r'\("(\w+)", "([^"]*)"\)', text[at:end]))
     loops = " ".join(re.findall(r"for \(name, plain\) in \[(.*?)\] \{", text, re.S))
     told.update((n, v) for n, v in re.findall(r'\("(\w+)", "([^"]*)"\)', loops) if n not in REFUSED)
-    return with_lists(set(re.findall(r'"(\w+)"', text[:at] + text[end:])), re.findall(r'axes\("(\w+)"', text)), told, set(REFUSED)
+    return with_lists(set(re.findall(r'"(\w+)"', text[:at] + text[end:])), re.findall(r'axes\("(\w+)"', text)), told, {n for n in REFUSED if f'("{n}", "0")' in text}
 
 
 def blood():

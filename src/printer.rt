@@ -158,6 +158,15 @@ struct Flows {
     brim: f64,
 }
 
+/// One wall that goes up all the time, above a bottom of some layers.
+struct Vase {
+    /// How far the wall may be moved towards the one below, so that there is no step to the side either.
+    smooth: f64,
+    /// How much of the plastic there is where the first round starts and the last one ends.
+    start: f64,
+    end: f64,
+}
+
 /// Settings as OrcaSlicer writes them into its G-code: `; name = value`, where text has `\n` for a new line.
 struct Config {
     all: Vec<(String, String)>,
@@ -402,6 +411,7 @@ pub struct Printer {
     inner_first: bool,
     seam_gap: f64,
     scarf: Option<Scarf>,
+    vase: Option<Vase>,
     iron: Option<Iron>,
     /// In hundredths of a micrometre of filament.
     retract: u64,
@@ -496,6 +506,14 @@ fn commands(text: &str) -> String {
 /// Whether the nozzle may be anywhere after `text`: moves and macros do that, other commands do not.
 fn moves(text: &str) -> bool {
     commands(text).lines().any(|l| !l.is_empty() && !l.starts_with('M'))
+}
+
+/// Whether it is not certain that the nozzle stays where it is during `text`.
+fn travels(text: &str) -> bool {
+    commands(text).lines().any(|l| {
+        let name = l.split(' ').next().unwrap_or("").to_ascii_uppercase();
+        !name.is_empty() && !name.starts_with('M') && !name.starts_with("SET_") && !matches!(name.as_str(), "G4" | "G17" | "G21" | "G90" | "G91" | "G92")
+    })
 }
 
 /// Whether one of the commands of `text` is `name`.
@@ -605,8 +623,20 @@ impl Printer {
     }
 
     pub fn read(text: &str) -> Result<Printer, String> {
-        let c = Config::read(text);
-        for (name, plain) in [("spiral_mode", "0"), ("raft_layers", "0"), ("z_offset", "0")] {
+        let mut c = Config::read(text);
+        let vase = c.on("spiral_mode");
+        if vase {
+            // One wall all the way up, and nothing that needs another one or that interrupts it.
+            let skirt = if c.first("skirt_height") == "0" { "0" } else { "1" };
+            for (name, v) in [
+                ("wall_loops", "1"), ("top_shell_layers", "0"), ("top_shell_thickness", "0"), ("sparse_infill_density", "0%"), ("enable_support", "0"), ("seam_slope_type", "none"), ("seam_gap", "0"),
+                ("ironing_type", "no ironing"), ("detect_thin_wall", "0"), ("arc_overhangs", "0"), ("counterbore_hole_bridging", "none"), ("skirt_height", skirt), ("wall_direction", "auto"), ("wall_generator", "classic"),
+            ] {
+                c.all.push((name.to_string(), v.to_string()));
+            }
+        }
+        let c = c;
+        for (name, plain) in [("raft_layers", "0"), ("z_offset", "0")] {
             let v = c.first(name);
             if !v.is_empty() && v != plain {
                 return Err(format!("{} = {} is not supported yet", name, v));
@@ -1166,6 +1196,15 @@ impl Printer {
                 other => return Err(format!("wall_sequence = {} is not supported yet", other)),
             },
             iron,
+            vase: if vase {
+                Some(Vase {
+                    smooth: if c.on("spiral_mode_smooth") { if c.first("spiral_mode_max_xy_smoothing").is_empty() { 2.0 * nozzle_width } else { c.part("spiral_mode_max_xy_smoothing", nozzle_width)? }.max(0.0) * 1000.0 } else { 0.0 },
+                    start: c.or("spiral_starting_flow_ratio", 0.0, 1.0, 0.0)?,
+                    end: c.or("spiral_finishing_flow_ratio", 0.0, 1.0, 0.0)?,
+                })
+            } else {
+                None
+            },
             scarf: match c.first("seam_slope_type") {
                 "" | "none" => None,
                 kind => Some(Scarf {
@@ -1947,6 +1986,115 @@ impl<'a> Pen<'a> {
         }
         // From here on round the loop again.
         Ok(all[many..].iter().chain(all[1..many + 1].iter()).copied().collect())
+    }
+
+    /// Goes once round the wall of a vase, from the height of the last layer to that of this one, and with `last` once more on top, until nothing
+    /// is missing. Of `round` there is each point, and where it would be on the wall below. The last round ended at `from`.
+    fn climb(&mut self, round: &[(Point, Point)], from: Option<Point>, vase: &Vase, begins: bool, last: bool, width: u64, height: u64, below: Option<&Overhang>) -> Result<(), String> {
+        let p = self.p;
+        let n = round.len();
+        // From where the nozzle is, or was before something moved it. That may be between two points.
+        let at = self.at.or(from).unwrap_or(round[0].1);
+        let (mut best, mut least) = (0, f64::MAX);
+        for i in 0..n {
+            let d = off(at, round[i].1, round[(i + 1) % n].1);
+            if d < least {
+                (best, least) = (i, d);
+            }
+        }
+        let (a, b) = (round[best], round[(best + 1) % n]);
+        let (u, v) = (((b.1.0 - a.1.0) as f64, (b.1.1 - a.1.1) as f64), ((at.0 - a.1.0) as f64, (at.1 - a.1.1) as f64));
+        let t = ((u.0 * v.0 + u.1 * v.1) / (u.0 * u.0 + u.1 * u.1).max(1.0)).max(0.0).min(1.0);
+        let first = (part_way(a.0, b.0, t), part_way(a.1, b.1, t));
+        let mut own = vec![first];
+        own.extend((1..n + 1).map(|i| round[(best + i) % n]).filter(|q| q.0 != first.0));
+        own.push(first);
+        let whole: f64 = own.windows(2).map(|w| far(w[0].0, w[1].0)).sum::<f64>().max(1.0);
+        let mut gone = 0.0;
+        let mut way: Vec<Point> = Vec::with_capacity(own.len());
+        for i in 0..own.len() {
+            if i > 0 {
+                gone += far(own[i - 1].0, own[i].0);
+            }
+            let q = part_way(own[i].1, own[i].0, gone / whole);
+            if way.last() != Some(&q) {
+                way.push(q);
+            }
+        }
+        if way.len() < 3 {
+            return Err("the wall of the vase is too small".to_string());
+        }
+        let feature = "Outer wall";
+        let low = self.top - height;
+        self.steps.push(Step::Text(format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(width as i64))));
+        if begins || self.at.is_none() || self.back || far(at, way[0]) > 2.0 * width as f64 {
+            // The plastic is only as high as the last layer there.
+            let top = std::mem::replace(&mut self.top, low);
+            self.travel(way[0], false);
+            self.top = top;
+        } else if at != way[0] {
+            way.insert(0, at);
+        }
+        let usual = p.speed(feature, false, whole);
+        let usual_cross = plastic(width, height) as f64 * p.share(feature, false);
+        let most = p.melt / (spacing(width, height) * height as f64 * p.share(feature, false) / 1.0e6);
+        self.accelerate(p.pace(feature, false).push);
+        self.shake(Some(feature));
+        for down in [false, true] {
+            if down && !last {
+                break;
+            }
+            let (way, paces) = if down { (own.iter().map(|q| q.0).collect::<Vec<Point>>(), Vec::new()) } else { self.cut(std::mem::take(&mut way), usual, width, below) };
+            let whole: f64 = way.windows(2).map(|w| far(w[0], w[1])).sum::<f64>().max(1.0);
+            let (mut gone, mut blown) = (0.0, false);
+            for (i, w) in way.windows(2).enumerate() {
+                let d = far(w[0], w[1]);
+                let (pace, blow) = if down { (usual, false) } else { paces[i] };
+                if blow != blown {
+                    blown = blow;
+                    self.steps.push(Step::Fan(blow));
+                }
+                // Where the plastic gets more or less, a long side is several lines.
+                let pieces = if down || begins { (d / 2000.0).ceil().max(1.0) as usize } else { 1 };
+                let mut from = w[0];
+                for j in 1..pieces + 1 {
+                    let to = part_way(w[0], w[1], j as f64 / pieces as f64);
+                    let long = far(from, to);
+                    if long == 0.0 {
+                        continue;
+                    }
+                    let middle = (gone + long / 2.0) / whole;
+                    gone += long;
+                    let part = if down { 1.0 - (1.0 - vase.end) * middle } else if begins { vase.start + (1.0 - vase.start) * middle } else { 1.0 };
+                    let cross = (usual_cross * part).round() as u64;
+                    let (x, y) = (from.0.abs_diff(to.0), from.1.abs_diff(to.1));
+                    if x >= LIMIT || y >= LIMIT {
+                        return Err("a move leaves the range".to_string());
+                    }
+                    let lens = [slicing::distance(0, 0, x, y)];
+                    if p.filament == 0 || !slicing::fits(0, &lens, cross) {
+                        return Err("the extrusion does not fit in 64 bits".to_string());
+                    }
+                    let e = slicing::extrusions(0, &lens, cross, p.filament)[0].max(1);
+                    let mut text = format!("G1 {}", self.xy(to));
+                    let z = if down { self.top } else { low + (height as f64 * gone / whole).round().min(height as f64) as u64 };
+                    if z != self.z {
+                        self.z = z;
+                        text.push_str(&format!(" Z{}", mm(z as i64)));
+                    }
+                    self.steps.push(Step::Move(format!("{} E{}", text, feed(e)), long / 1000.0, pace.min(most), true));
+                    self.drawn = pace.min(most);
+                    self.used += e;
+                    from = to;
+                }
+                self.at = Some(w[1]);
+            }
+            if blown {
+                self.steps.push(Step::Fan(false));
+            }
+        }
+        self.way.clear();
+        Ok(())
     }
 
     /// Prints a line `width` wide and `height` high through `points`, with a speed for each piece.
@@ -3222,6 +3370,45 @@ struct Ready {
     ground: Option<Ground>,
     /// The lines of the support, those of its roof, and how wide they are.
     support: Option<(Vec<Vec<Point>>, Vec<Vec<Point>>, u64)>,
+    /// The wall of a vase: each point, and where it would be on the wall below.
+    round: Vec<(Point, Point)>,
+}
+
+/// The wall of a vase, with a point at least every millimetre where it is not above the one `below`. It may be moved by `most`.
+fn rounded(wall: &[Point], below: &[Loop], most: f64) -> Vec<(Point, Point)> {
+    let n = wall.len();
+    let below: Vec<&Loop> = below.iter().filter(|l| contours::turns(l) > 0.0).collect();
+    let same = below.iter().any(|b| b.as_slice() == wall);
+    if most <= 0.0 || same {
+        return wall.iter().map(|&p| (p, p)).collect();
+    }
+    let mut out = Vec::with_capacity(2 * n);
+    for i in 0..n {
+        let (a, b) = (wall[i], wall[(i + 1) % n]);
+        let pieces = (far(a, b) / 1000.0).ceil().max(1.0) as usize;
+        for j in 0..pieces {
+            let p = part_way(a, b, j as f64 / pieces as f64);
+            let (mut best, mut least) = (p, f64::MAX);
+            for l in &below {
+                let mut d = l[l.len() - 1];
+                for k in 0..l.len() {
+                    let c = d;
+                    d = l[k];
+                    if beside(p, [c.0.min(d.0), c.1.min(d.1), c.0.max(d.0), c.1.max(d.1)]) >= least {
+                        continue;
+                    }
+                    let far = off(p, c, d);
+                    if far < least {
+                        let (u, v) = (((d.0 - c.0) as f64, (d.1 - c.1) as f64), ((p.0 - c.0) as f64, (p.1 - c.1) as f64));
+                        (best, least) = (part_way(c, d, ((u.0 * v.0 + u.1 * v.1) / (u.0 * u.0 + u.1 * u.1).max(1.0)).max(0.0).min(1.0)), far);
+                    }
+                }
+            }
+            let away = least.sqrt();
+            out.push((p, if least == f64::MAX { p } else if away > most { part_way(p, best, most / away) } else { best }));
+        }
+    }
+    out
 }
 
 impl Ready {
@@ -3276,7 +3463,11 @@ impl Ready {
             all.push(Island { label: if i < labels.len() { labels[i] } else { 0 }, rings: rings(&d), lines: d, irons });
         }
         let islands = all;
-        Ok(Ready { lines, islands, below, ground, support })
+        let round = match (&p.vase, last) {
+            (Some(v), Some(last)) if k >= p.set.bottom.max(1) as usize && !lines.outer.is_empty() => rounded(&lines.outer[0], &last.outer, v.smooth),
+            _ => Vec::new(),
+        };
+        Ok(Ready { lines, islands, below, ground, support, round })
     }
 }
 
@@ -3402,7 +3593,14 @@ fn floating(layers: &Layers, hold: Option<&support::Support>, above: usize, leas
 pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let set = &p.set;
     p.done(5);
-    let layers = survey(model, set)?;
+    let mut layers = survey(model, set)?;
+    if p.vase.is_some() {
+        if !model.labels.is_empty() {
+            return Err("vase mode prints only one object at a time".to_string());
+        }
+        layers.hollow(set.bottom as usize, set.widths.outer)?;
+    }
+    let layers = layers;
     p.done(20);
     let count = layers.of.len();
     if count == 0 {
@@ -3635,6 +3833,13 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
                 let mut drawn: Vec<Arc<Drawing>> = Vec::new();
                 for i in from..(from + AHEAD).min(count) {
                     match painter.draw(i) {
+                        Ok(lines) if p.vase.is_some() && i >= set.bottom.max(1) as usize => {
+                            if lines.outer.len() != 1 {
+                                let _ = send.send(Err(format!("layer {} has no wall for a vase", i + 1)));
+                                return;
+                            }
+                            drawn.push(Arc::new(Drawing { outer: lines.outer.clone(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: lines.sets, wide: Arc::default(), waves: Vec::new() }));
+                        }
                         Ok(lines) => drawn.push(lines),
                         Err(e) => {
                             let _ = send.send(Err(e));
@@ -3682,7 +3887,11 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             let lapse = known.expand("the timelapse G-code", &p.lapse)?;
             let change = known.expand("the layer change G-code", &p.change)?;
             // What is left of the last layer: the filament is pulled back before the nozzle goes up or away.
-            if p.pull_up || moves(&change) {
+            let rising = &ready.round;
+            let was = (pen.at, pen.z);
+            // Most printers only count or tell something here, and a vase goes on meanwhile.
+            let goes_on = k > set.bottom.max(1) as usize && !rising.is_empty() && !travels(&change);
+            if (p.pull_up && rising.is_empty() || moves(&change)) && !goes_on {
                 pen.pull();
             }
             pen.curled.clear();
@@ -3696,6 +3905,9 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             }
             pen.steps.push(Step::Text(format!("; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\n", mm(top as i64), mm(h as i64))));
             pen.custom(change);
+            if goes_on {
+                (pen.at, pen.z) = was;
+            }
             pen.steps.push(Step::Fan(false));
             if k == 1 && p.nozzle.0 != p.nozzle.1 {
                 pen.steps.push(Step::Text(format!("M104 S{}\n", p.nozzle.1)));
@@ -3753,7 +3965,16 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
                 .flat_map(|(label, all)| (0..all.len().max(1)).map(move |n| (*label, if n < all.len() { all[n] } else { usize::MAX }, n == 0, n + 1 >= all.len())))
                 .collect();
             let mut printed = 0;
-            for (label, i, opens, closes) in steps {
+            if let (Some(vase), false) = (&p.vase, rising.is_empty()) {
+                pen.climb(rising, was.0, vase, k == set.bottom.max(1) as usize, k + 1 == count, w.outer, h, ready.below.as_ref())?;
+                // No photo is worth a stop.
+                if !travels(&lapse) {
+                    let was = (pen.at, pen.z);
+                    pen.custom(lapse.clone());
+                    (pen.at, pen.z) = was;
+                }
+            }
+            for (label, i, opens, closes) in steps.into_iter().filter(|_| rising.is_empty()) {
                 if label != 0 && opens {
                     pen.border(format!("; start printing object, unique label id: {}\nM624 {}\n", label, mask(&names, label)));
                     for (_, body, skin, wide) in props.iter().filter(|s| s.0 == label) {

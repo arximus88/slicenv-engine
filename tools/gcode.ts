@@ -123,7 +123,7 @@ function crosses(a: Point, b: Point, c: Point, d: Point): boolean {
 }
 
 /// A printed line: the millimetres of filament in it, mm/s, mm/s² and the fan from 0 to 255.
-export type Line = { layer: number; feature: string; a: Point; b: Point; feed: number; speed: number; push: number | undefined; fan: number };
+export type Line = { layer: number; feature: string; a: Point; b: Point; feed: number; speed: number; push: number | undefined; fan: number; z: number };
 /// A way without pulling the filament back: the line of G-code, and how many lines are printed before it.
 export type Way = { layer: number; a: Point; b: Point; line: string; before: number };
 
@@ -145,7 +145,7 @@ export class Print {
 
   /// With `skip` the printer leaves out what is between M622 and M623. With `lazy` the filament may stay where it is on ways
   /// that nobody sees.
-  constructor(text: string, { plate = [0, 0, 256, 256], hop = 0.4, least = 1, lazy = false, skip = false } = {}) {
+  constructor(text: string, { plate = [0, 0, 256, 256], hop = 0.4, least = 1, lazy = false, skip = false, rising = Infinity } = {}) {
     const [left, front, right, back_] = plate as [number, number, number, number];
     let x: number | undefined;
     let y: number | undefined;
@@ -210,10 +210,11 @@ export class Print {
         if (word.X !== undefined) check(left <= end[0] && end[0] <= right && front <= end[1] && end[1] <= back_, line);
         if (feed > 0 && word.X !== undefined) {
           check((this.heat.M109 ?? 0) >= 150, "cold extrusion");
-          check(back === 0 && Math.abs(z - top) < 1e-9, line);
+          // The wall of a vase goes up from layer `rising` on.
+          check(back === 0 && (layer >= rising ? [z, to[2]].every(v => v > top - 0.41 && v < top + 1e-9) && to[2] >= z : Math.abs(z - top) < 1e-9), line);
           last = feature;
           done = Math.max(done, z);
-          for (const [a, b] of pairs(way)) this.lines.push({ layer, feature, a, b, feed: feed / (way.length - 1), speed: speed / 60, push, fan });
+          for (const [a, b] of pairs(way)) this.lines.push({ layer, feature, a, b, feed: feed / (way.length - 1), speed: speed / 60, push, fan, z: to[2] });
         } else if (feed > 0) {
           check(round(back - feed, 5) <= 0, line);
           back = 0;
@@ -222,7 +223,7 @@ export class Print {
           const unseen = (feature === "Outer wall" && last === "Inner wall" && far < 3) || (lazy && (HIDDEN.includes(feature) || feature === "Inner wall"));
           if (back === 0 && z === to[2] && unseen) this.low.push({ layer, a: from, b: end, line, before: this.lines.length });
           // A long way over the part is made with the filament pulled back, and high or on the way up from above everything that is printed.
-          else check(back > 0 && (z >= Math.min(top + hop, top + 100) - 1e-9 || (to[2] > z && z >= done - 1e-9)), line);
+          else check(back > 0 && (z >= Math.min(top + hop, top + 100) - 1e-9 || (to[2] > z && z >= done - 1e-9) || (layer >= rising && z >= done + hop - 1e-9)), line);
         }
         [x, y, z] = to;
       }

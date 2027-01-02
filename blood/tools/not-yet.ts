@@ -14,4 +14,10 @@ export const NOT_YET = [
   "slice keeps rough walls apart in a thin place",
   "slice keeps the corners of rough walls, and parts apart",
   "slice says what it does not know of fuzzy skin",
+  // It has no vase mode.
+  "slice prints a vase in one go",
+  "slice does not stop a vase when the layer changes",
+  "slice makes a smooth vase without a step to the side",
+  "slice fills what is inside a vase only at the bottom",
+  "slice refuses what is no vase",
 ];

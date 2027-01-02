@@ -321,7 +321,7 @@ test("slice branch is one path", () => {
 test("slice refuses what it cannot do", () => {
   const cube = stl(box(100, 100, 0, 120, 120, 2));
   const bad: [string, string | undefined][] = [
-    ["spiral_mode", "1"], ["raft_layers", "2"], ["z_offset", "0.1"], ["gcode_flavor", "reprapfirmware"],
+    ["raft_layers", "2"], ["z_offset", "0.1"], ["gcode_flavor", "reprapfirmware"],
     ["nozzle_diameter", "0.4,0.4"], ["nozzle_temperature", "20"], ["nozzle_temperature", undefined], ["nozzle_temperature", "nan"],
     ["outer_wall_speed", "0"], ["layer_height", "0.5"], ["printable_area", undefined], ["printable_height", "1"],
     ["curr_bed_type", "Glass"], ["bed_exclude_area", "0x0,110x0,110x110,0x110"], ["textured_plate_temp", "500"],
