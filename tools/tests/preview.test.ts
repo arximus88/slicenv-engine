@@ -125,6 +125,18 @@ test("slice three directions", () => {
   }
 });
 
+test("slice three directions fill a narrow strip too", () => {
+  // One set of lines goes along it. Joined only into loops, the others would leave it half empty.
+  for (const pattern of ["triangles", "tri-hexagon"])
+    for (const wide of [3.5, 4.5]) {
+      const strip = stl(turned(box(0, 0, 0, wide, 80, 9), 45));
+      const lines = new Print(gcode(strip, { sparse_infill_pattern: pattern })).lines.filter(l => l.feature === "Sparse infill");
+      const layers = new Set(lines.map(l => l.layer)).size;
+      const share = sum(lines.map(l => dist(l.a, l.b))) / ((((wide - 1.6) * 78.4 * 0.15) / 0.407) * layers);
+      check(layers > 20 && share > 1 && share < 2, [pattern, wide, layers, share]);
+    }
+});
+
 test("slice concentric", () => {
   for (const density of [15, 40]) {
     const [r, text] = sliced(stl(box(100, 100, 0, 130, 120, 4)), { sparse_infill_pattern: "concentric", sparse_infill_density: `${density}%` });

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The curves in which a layer cuts a gyroid:
 // sin x cos y + sin y cos z + sin z cos x = 0.
-// And the zigzags of a crosshatch, which are drawn in the same way.
+// And the zigzags of a crosshatch and the cells of a honeycomb, which are drawn
+// in the same way.
 namespace slicenv
 
 // How long they are on an area of 1 if the period is 1, on average over the
@@ -15,10 +16,15 @@ priv struct Waves {
     flat: bool
     // Whether all of this is turned by 45 degrees.
     turned: bool = false
+    // The cosine and the sine of another turn.
+    spin: Option<(f64, f64)> = .None
     // The corner of the model, from where they are counted, so that they stay
     // the same wherever it is on the plate.
     low: Point
+    // How long a curve goes on until it repeats, and how far it is to the next
+    // one of its kind.
     period: f64
+    next: f64
     // The rows of a period, and where on each of them its two curves are.
     rows: i64
     curves: [Vec<f64>; 2] = [[], []]
@@ -43,7 +49,7 @@ priv fn new_waves(low: Point, height: f64, period: f64, line: f64) -> Waves {
     let rows = 4.0 * std.num.clamp(((250.0 * period).sqrt() / 4.0).ceil(), 3.0, 100.0)
     // At some heights the two curves would touch.
     let limit = most(std.f64.HALF_PI - std.f64.PI * line / period, 0.0)
-    let out = Waves { flat, low, period, rows: rows.to_i64() }
+    let out = Waves { flat, low, period, next: period, rows: rows.to_i64() }
     for i in 0..rows.to_u64() {
         let (s, c) = std.f64.sin_cos(i.to_f64() / rows * turn)
         // p sin v + q cos v = r
@@ -62,12 +68,14 @@ priv fn new_waves(low: Point, height: f64, period: f64, line: f64) -> Waves {
 priv fn to_waves(w: Waves, p: Point) -> Point {
     let q = sub(p, w.low)
     if w.turned { q = Point { x: (q.x + q.y) * HALF_ROOT, y: (q.y - q.x) * HALF_ROOT } }
+    if w.spin is .Some(s) { q = Point { x: q.x * s.0 + q.y * s.1, y: q.y * s.0 - q.x * s.1 } }
     if w.flat { Point { x: q.y, y: q.x } } else { q }
 }
 
 @inline
 priv fn from_waves(w: Waves, p: Point) -> Point {
     let q = if w.flat { Point { x: p.y, y: p.x } } else { p }
+    if w.spin is .Some(s) { q = Point { x: q.x * s.0 - q.y * s.1, y: q.x * s.1 + q.y * s.0 } }
     if w.turned { q = Point { x: (q.x - q.y) * HALF_ROOT, y: (q.x + q.y) * HALF_ROOT } }
     Point { x: q.x + w.low.x, y: q.y + w.low.y }
 }
@@ -108,10 +116,10 @@ priv fn cut_waves(w: Waves, c: Contours, r: u64, mut hits: Vec<Hit>) {
                 }
                 // An end belongs to the piece that goes on from it, so each
                 // curve meets a loop an even number of times.
-                let k = (least(from, to) / w.period).ceil().to_i64()
-                let end = (most(from, to) / w.period).ceil().to_i64()
+                let k = (least(from, to) / w.next).ceil().to_i64()
+                let end = (most(from, to) / w.next).ceil().to_i64()
                 while k < end {
-                    let t = t0 + (t1 - t0) * (k.to_f64() * w.period - from) / (to - from)
+                    let t = t0 + (t1 - t0) * (k.to_f64() * w.next - from) / (to - from)
                     let at = Point { x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t }
                     mine.push(Hit { line: 2 * k + curve.to_i64(), u: at.y, t, at: from_waves(w, at), ring: r.to_u32(), edge: (e - ring.begin).to_u32() })
                     k += 1
@@ -133,7 +141,7 @@ priv fn follow_wave(w: Waves, a: Hit, b: Hit, mut out: Paths) {
     let low_row = (least(a.u, b.u) / high).floor().to_i64() + 1
     let count = (most(a.u, b.u) / high).ceil().to_i64() - low_row
     let curve = (a.line & 1).to_u64()
-    let far = (a.line >> 1).to_f64() * w.period
+    let far = (a.line >> 1).to_f64() * w.next
     for i in 0..count {
         let row = if a.u < b.u { low_row + i } else { low_row + count - 1 - i }
         add_printed(mut out, from_waves(w, Point { x: on_row(w, curve, row) + far, y: row.to_f64() * high }))
@@ -167,7 +175,29 @@ priv fn new_zigzags(low: Point, height: f64, gap: f64, line: f64) -> Waves {
     // Half a line to the side the squares of both directions are the same.
     let one = 0.5 * gap
     let two = 1.5 * gap
-    Waves { flat: !other, turned: true, low, period: 2.0 * gap, rows: 2, curves: [[one + far, one - far], [two - far, two + far]] }
+    Waves { flat: !other, turned: true, low, period: 2.0 * gap, next: 2.0 * gap, rows: 2, curves: [[one + far, one - far], [two - far, two + far]] }
+}
+
+// Six-sided cells. Each line goes along one side of a cell, over to the other
+// side of the next one and back, so every third side has two lines next to each
+// other. From layer to layer all is turned by 60 degrees round the middle of a
+// cell, and it is another third. The lines are as dense as straight ones `step`
+// apart.
+priv fn new_cells(low: Point, k: u64, step: f64, line: f64) -> Waves {
+    let root: f64 = 1.7320508075688772
+    // In three sides of length 1 there are four lines of that length, on an
+    // area of 1.5 times the root of 3.
+    let side = step * 4.0 / (1.5 * root)
+    let quarter = 0.25 * side * root
+    let far = most(quarter - 0.5 * line, 0.0)
+    let (a, b) = (-3.0 * quarter - far, far - 3.0 * quarter)
+    let (c, d) = (far - quarter, -quarter - far)
+    let spin: Option<(f64, f64)> = match k % 3 {
+        0 => .None,
+        1 => .Some((0.5, 0.5 * root)),
+        _ => .Some((-0.5, 0.5 * root)),
+    }
+    Waves { flat: false, spin, low, period: 3.0 * side, next: 4.0 * quarter, rows: 6, curves: [[b, b, a, a, a, b], [d, d, c, c, c, d]] }
 }
 
 // The curves `w` on `c`, where their middles may be. The end of one goes on
@@ -205,7 +235,7 @@ priv fn draw_waves(w: Waves, c: Contours, line: f64, mut out: Paths) {
             follow_wave(w, hits[from], hits[to], mut out)
             add_printed(mut out, hits[to].at)
             from = NONE
-            let nearest = w.period
+            let nearest = w.next
             let ahead = false
             for turn in 0..2u64 {
                 let other = if turn == 0 { next_hit[to] } else { last_hit[to] }

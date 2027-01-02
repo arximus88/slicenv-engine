@@ -9,7 +9,7 @@ priv fn plain_values() -> Vec<(str, str)> {
         ("draft_shield", "disabled"), ("ironing_type", "no ironing|top|topmost"), ("fuzzy_skin", "none"),
         
         ("slow_down_layers", "0"), ("use_firmware_retraction", "0"), ("thick_bridges", "0"),
-        ("sparse_infill_pattern", "grid|gyroid|crosshatch|line|zig-zag|rectilinear|alignedrectilinear"),
+        ("sparse_infill_pattern", "grid|gyroid|crosshatch|triangles|tri-hexagon|cubic|concentric|honeycomb|line|zig-zag|rectilinear|alignedrectilinear"),
         ("top_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
         ("bottom_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
         ("internal_solid_infill_pattern", "monotonic|zig-zag|rectilinear"),
@@ -99,7 +99,7 @@ priv enum Seam { Aligned, Back, Nearest, Random }
 // directions on each layer, or curves that are different on each.
 @derive(Copy, Eq)
 // A crosshatch goes one way for some layers, then bends into the other one.
-priv enum Infill { Lines, Grid, Gyroid, Hatched }
+priv enum Infill { Lines, Grid, Triangles, Hexagons, Cubic, Gyroid, Hatched, Loops, Cells }
 
 // How the nozzle goes up before a way without printing: on the spot, on the
 // way, in a circle, or on the way but in a circle where the edge below may
@@ -496,6 +496,11 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
             "grid" => .Grid,
             "gyroid" => .Gyroid,
             "crosshatch" => .Hatched,
+            "triangles" => .Triangles,
+            "tri-hexagon" => .Hexagons,
+            "cubic" => .Cubic,
+            "concentric" => .Loops,
+            "honeycomb" => .Cells,
             _ => .Lines,
         }
         top: shell_layers(c, "top_shell_layers", "top_shell_thickness", step)?
