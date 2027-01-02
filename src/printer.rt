@@ -2037,6 +2037,9 @@ impl<'a> Pen<'a> {
 
 /// How wide each piece of `points` is, which go round the wall `p`, maybe with one piece of it cut in two.
 fn widths_of(points: &[Point], p: &[Point], wide: &[Wide], usual: u64) -> Vec<u64> {
+    if (0..p.len()).all(|k| spread::width(wide, p[k], p[if k + 1 == p.len() { 0 } else { k + 1 }]).is_none()) {
+        return vec![usual; points.len().max(1) - 1];
+    }
     (1..points.len())
         .map(|i| {
             let (a, b) = (points[i - 1], points[i]);
