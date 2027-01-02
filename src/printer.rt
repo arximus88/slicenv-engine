@@ -2040,23 +2040,31 @@ fn widths_of(points: &[Point], p: &[Point], wide: &[Wide], usual: u64) -> Vec<u6
     if (0..p.len()).all(|k| spread::width(wide, p[k], p[if k + 1 == p.len() { 0 } else { k + 1 }]).is_none()) {
         return vec![usual; points.len().max(1) - 1];
     }
+    let same = |c: Point, d: Point, a: Point, b: Point| c == a && d == b || c == b && d == a;
+    let mut last = 0;
     (1..points.len())
         .map(|i| {
             let (a, b) = (points[i - 1], points[i]);
             if let Some(w) = spread::width(wide, a, b) {
                 return w;
             }
-            // Most pieces are as they were.
+            // Most pieces are as they were, and the next one is beside the last.
+            let n = p.len();
+            if let Some(k) = [last, last + 1, last + n - 1].iter().map(|k| k % n).find(|&k| same(p[k], p[(k + 1) % n], a, b)) {
+                last = k;
+                return usual;
+            }
             let m = part_way(a, b, 0.5);
             let (mut best, mut least) = (usual, f64::MAX);
             for k in 0..p.len() {
                 let (c, d) = (p[k], p[if k + 1 == p.len() { 0 } else { k + 1 }]);
-                if c == a && d == b || c == b && d == a {
+                if same(c, d, a, b) {
+                    last = k;
                     return usual;
                 }
                 let off = off(m, c, d);
                 if off < least {
-                    (best, least) = (spread::width(wide, c, d).unwrap_or(usual), off);
+                    (best, least, last) = (spread::width(wide, c, d).unwrap_or(usual), off, k);
                 }
             }
             best

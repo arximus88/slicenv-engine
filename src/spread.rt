@@ -26,7 +26,7 @@ const LEAST: usize = 8;
 const SHORT: usize = 4;
 
 /// The sides of the squares in which the places of the gaps are looked up.
-const CELL: i64 = 1000;
+const CELL: i64 = 2500;
 
 /// How far a wall may be from where it belongs beside a gap, in lines.
 const OFF: f64 = 0.2;
@@ -189,25 +189,24 @@ fn along(p: &Loop, spots: &[Spot], near: &HashMap<(i64, i64), Vec<usize>>, line:
 /// The spot in the middle of the gap that the wall at `at` is beside.
 fn beside(at: (f64, f64), inward: (f64, f64), spots: &[Spot], near: &HashMap<(i64, i64), Vec<usize>>, line: f64) -> Option<usize> {
     let (x, y) = cell(at);
+    let stretch = inward.0.hypot(inward.1).max(1e-9);
     let (mut best, mut least) = (None, f64::MAX);
     for cx in x - 1..x + 2 {
         for cy in y - 1..y + 2 {
             if let Some(some) = near.get(&(cx, cy)) {
                 for &i in some {
-                    let d = (spots[i].at.0 - at.0).hypot(spots[i].at.1 - at.1);
-                    if d < least {
+                    let s = &spots[i];
+                    let (dx, dy) = (s.at.0 - at.0, s.at.1 - at.1);
+                    let d = dx.hypot(dy);
+                    // Across the gap, and as far from its middle as a wall beside it is.
+                    if d < least && (dx * inward.0 + dy * inward.1) / stretch >= 0.8 * d && (d - (s.wide + line) / 2.0 * stretch).abs() <= OFF * line {
                         (best, least) = (Some(i), d);
                     }
                 }
             }
         }
     }
-    let s = &spots[best?];
-    let (dx, dy) = (s.at.0 - at.0, s.at.1 - at.1);
-    let stretch = inward.0.hypot(inward.1).max(1e-9);
-    // Across the gap, and as far from its middle as a wall beside it is.
-    let across = (dx * inward.0 + dy * inward.1) / stretch;
-    if across < 0.8 * least || (least - (s.wide + line) / 2.0 * stretch).abs() > OFF * line { None } else { best }
+    best
 }
 
 /// Marks the spots that the walls take.
@@ -295,7 +294,8 @@ fn unloop(points: &[Point], widths: &[f64]) -> Strip {
         while back > 1 && long < 1000.0 {
             back -= 1;
             long += gaps::far(out[back], out[back + 1]);
-            if let Some(x) = crossing(out[back - 1], out[back], a, b) {
+            // The end of a ring is at its start.
+            if let Some(x) = crossing(out[back - 1], out[back], a, b).filter(|&x| x != b || b != out[0]) {
                 out.truncate(back);
                 wide.truncate(back - 1);
                 if x != out[back - 1] {
