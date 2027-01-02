@@ -67,14 +67,14 @@ priv fn follow_outline(c: Contours, a: Hit, b: Hit, forward: bool, mut out: Path
 }
 
 // Adds where the lines `step` apart in the direction (cos, sin) meet a loop,
-// in the order of that.
-priv fn cut_ring(c: Contours, r: u64, step: f64, cos: f64, sin: f64, mut hits: Vec<Hit>) {
+// in the order of that. They are moved by `off` across.
+priv fn cut_ring(c: Contours, r: u64, step: f64, cos: f64, sin: f64, off: f64, mut hits: Vec<Hit>) {
     let ring = c.rings[r]
     for e in ring.begin..ring.end {
         let a = c.points[e]
         let b = c.points[if e + 1 == ring.end { ring.begin } else { e + 1 }]
-        let av = a.y * cos - a.x * sin
-        let bv = b.y * cos - b.x * sin
+        let av = a.y * cos - a.x * sin - off
+        let bv = b.y * cos - b.x * sin - off
         let up = av < bv
         let from = line_from(if up { av } else { bv }, step)
         let to = line_from(if up { bv } else { av }, step)
@@ -130,7 +130,7 @@ priv fn draw_lines(c: Contours, step: f64, cos: f64, sin: f64, joined: bool, ful
     let next_hit: Vec<u64> = []
     for r in 0..c.rings.len() {
         let first = hits.len()
-        cut_ring(c, r, step, cos, sin, mut hits)
+        cut_ring(c, r, step, cos, sin, 0.0, mut hits)
         if full && first == hits.len() && !c.rings[r].hole { draw_between(c, r, cos, sin, least, mut out) }
         for i in first..hits.len() { next_hit.push(if i + 1 == hits.len() { first } else { i + 1 }) }
     }
@@ -218,19 +218,57 @@ priv fn draw_lines(c: Contours, step: f64, cos: f64, sin: f64, joined: bool, ful
     }
 }
 
-// Two sets of lines like those of `draw_lines` that cross, both `step`
+// One of several sets of lines that cross: their direction, and how far they
+// are moved.
+@derive(Copy)
+priv struct Across { cos: f64, sin: f64, off: f64 = 0.0 }
+
+priv fn square_sets() -> Vec<Across> { [Across { cos: HALF_ROOT, sin: HALF_ROOT }, Across { cos: HALF_ROOT, sin: -HALF_ROOT }] }
+
+// Three sets of lines, 60 degrees between each two of them, `step` apart,
+// counted from `low` and moved by `shift`. With no shift three lines meet in
+// each point, and with half a step there are hexagons between the triangles.
+// With one that grows with the height by `LEAN` the lines of all layers are the
+// faces of cubes that stand on a corner.
+priv fn three_sets(low: Point, step: f64, shift: f64) -> Vec<Across> {
+    let out: Vec<Across> = []
+    for i in 0..3u64 {
+        // Across the lines.
+        let (s, c) = std.f64.sin_cos((45.0 + 120.0 * i.to_f64()) * std.f64.PI / 180.0)
+        let off = low.x * c + low.y * s + shift - 0.5 * step
+        out.push(Across { cos: s, sin: -c, off })
+    }
+    out
+}
+
+priv const LEAN: f64 = 0.7071067811865476
+
+// Loops along the outline, `step` apart, down to the middle.
+priv fn draw_loops(c: Contours, step: f64, least: f64, mut w: Bench, mut out: Paths) {
+    let rest = copy_of(c)
+    while !rest.rings.is_empty() {
+        for ring in rest.rings {
+            for p in rest.points.view_of()[ring.begin..ring.end] { add_printed(mut out, p) }
+            add_printed(mut out, rest.points[ring.begin])
+            end_path(mut out, least)
+        }
+        rest = inset(rest, step, mut w)
+    }
+}
+
+// Sets of lines like those of `draw_lines` that cross, each of them `step`
 // apart. Joined ends go along the outline from one set to the other as well,
 // and nowhere twice. All that comes out are loops that are not closed yet.
-priv fn draw_grid(c: Contours, step: f64, least: f64, mut out: Paths, mut joints: Joints) {
+priv fn draw_grid(c: Contours, sets: [Across], step: f64, least: f64, mut out: Paths, mut joints: Joints) {
     let hits: Vec<Hit> = []
     let ends: Vec<u64> = []
     for r in 0..c.rings.len() {
-        cut_ring(c, r, step, HALF_ROOT, HALF_ROOT, mut hits)
-        let middle = hits.len()
-        cut_ring(c, r, step, HALF_ROOT, -HALF_ROOT, mut hits)
-        // The lines of the second set are the odd ones.
-        let first = if ends.is_empty() { 0 } else { ends[ends.len() - 1] }
-        for i in first..hits.len() { hits[i].line = 2 * hits[i].line + (if i < middle { 0i64 } else { 1i64 }) }
+        for k in 0..sets.len() {
+            let first = hits.len()
+            cut_ring(c, r, step, sets[k].cos, sets[k].sin, sets[k].off, mut hits)
+            // So that no two lines of different sets have the same number.
+            for i in first..hits.len() { hits[i].line = sets.len().to_i64() * hits[i].line + k.to_i64() }
+        }
         ends.push(hits.len())
     }
     let n = hits.len()
@@ -316,6 +354,97 @@ priv fn draw_grid(c: Contours, step: f64, least: f64, mut out: Paths, mut joints
         if out.ends.len() == paths { joints.all.truncate(known) } else { joints.ends.push(joints.all.len()) }
     }
 }
+
+// The same as paths with two ends. In a narrow strip the lines of three sets
+// are far apart, and loops would leave it half empty. So every end goes on
+// along the outline to the next one, in turn first where that is shorter, as
+// long as no loop comes out.
+priv fn draw_crossed(c: Contours, sets: [Across], step: f64, least: f64, mut out: Paths) {
+    let hits: Vec<Hit> = []
+    // The ends loop by loop, and the next one of each.
+    let next_hit: Vec<u64> = []
+    let order: Vec<Seat> = []
+    let scrap = Paths {}
+    for r in 0..c.rings.len() {
+        let first = hits.len()
+        for k in 0..sets.len() {
+            let from = hits.len()
+            cut_ring(c, r, step, sets[k].cos, sets[k].sin, sets[k].off, mut hits)
+            for i in from..hits.len() {
+                hits[i].line = sets.len().to_i64() * hits[i].line + k.to_i64()
+                next_hit.push(NONE)
+            }
+        }
+        let some: Vec<u64> = []
+        for i in first..hits.len() { some.push(i) }
+        some.sort_unstable_by { a, b => hits[a].edge.cmp(hits[b].edge).then(hits[a].t.cmp(hits[b].t)).then(a.cmp(b)) }
+        let begin = order.len()
+        let sums: [f64; 2] = [0.0, 0.0]
+        for i in 0..some.len() {
+            let a = some[i]
+            let b = some[next(i, some.len())]
+            next_hit[a] = b
+            scrap.points.clear()
+            add_printed(mut scrap, hits[a].at)
+            follow_outline(c, hits[a], hits[b], true, mut scrap)
+            add_printed(mut scrap, hits[b].at)
+            let long = 0.0
+            for j in 1..scrap.points.len() { long += apart(scrap.points[j - 1], scrap.points[j]) }
+            sums[i & 1] += long
+            // What differs by little goes on along the loop.
+            order.push(Seat { late: i & 1 == 1, size: (long * 5.0).to_u64(), turn: order.len(), from: a })
+        }
+        if sums[1] < sums[0] { for i in begin..order.len() { order[i].late = !order[i].late } }
+    }
+    let n = hits.len()
+    if n == 0 { return }
+    let sorted = Vec.with_capacity<u64>(n)
+    for i in 0..n { sorted.push(i) }
+    sorted.sort_unstable_by { a, b => hits[a].line.cmp(hits[b].line).then(hits[a].u.cmp(hits[b].u)) }
+    let place = Vec.filled(n, 0u64)
+    for i in 0..n { place[sorted[i]] = i }
+    order.sort_unstable_by { a, b => a.late.cmp(b.late).then(a.size.cmp(b.size)).then(a.turn.cmp(b.turn)) }
+    // The path that each line belongs to.
+    let parent: Vec<u64> = []
+    for i in 0..n / 2 { parent.push(i) }
+    let link = Vec.filled(n, NONE)
+    let ahead = Vec.filled(n, false)
+    for o in order {
+        let a = o.from
+        let b = next_hit[a]
+        if a == b || link[a] != NONE || link[b] != NONE { continue }
+        let one = root_of(parent, place[a] / 2)
+        let two = root_of(parent, place[b] / 2)
+        // Shorter ways for the next time.
+        parent[place[a] / 2] = one
+        parent[place[b] / 2] = two
+        if one == two { continue }
+        parent[one] = two
+        link[a] = b
+        link[b] = a
+        ahead[a] = true
+    }
+    for first in sorted {
+        let from = first
+        // Each path starts at an end that nothing joins.
+        if link[from] != NONE || place[from] == NONE { continue }
+        while true {
+            let to = sorted[place[from] ^ 1]
+            add_printed(mut out, hits[from].at)
+            add_printed(mut out, hits[to].at)
+            place[from] = NONE
+            place[to] = NONE
+            if link[to] == NONE { break }
+            from = link[to]
+            follow_outline(c, hits[to], hits[from], ahead[to], mut out)
+        }
+        end_path(mut out, least)
+    }
+}
+
+// A piece of the outline between two ends.
+@derive(Copy)
+priv struct Seat { late: bool, size: u64, turn: u64, from: u64 }
 
 // A piece of the outline in a loop of sparse infill, from point `a` to point
 // `b`. The loop is open at one of them, and the nozzle comes and goes there.

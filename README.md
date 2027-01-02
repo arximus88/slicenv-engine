@@ -111,7 +111,7 @@ Its `preview` is there for speed: on 56 real models it takes 6 ms (median) where
 
 By default it draws the outer wall only. `--walls`, `--inner-width`, `--infill`, `--top` and `--bottom` mean the same as for the engine, but `--top` and `--bottom` also work without `--infill`. The lines of the infill are not joined along the walls, and there are no bridges and no gap infill.
 
-Its `slice` takes the same settings file, gives the same report and follows the same settings. On 46 real models without supports it is 5 times as fast as the engine (median), and no slower on any. With tree supports, on 26 of them, it was 9 times as fast. No printer has tried it yet. With `BLOOD=1` the engine's own tests of `slice` run on it.
+Its `slice` takes the same settings file, gives the same report and follows the same settings. The infill pattern `lightning` is not there yet; it says so and draws straight lines. On 46 real models without supports it is 5 times as fast as the engine (median), and no slower on any. With tree supports, on 26 of them, it was 9 times as fast. No printer has tried it yet. With `BLOOD=1` the engine's own tests of `slice` run on it.
 
 ```sh
 ./blood/build.sh           # downloads Blood 0.0.30, tests and builds build/slicenv-engine-blood

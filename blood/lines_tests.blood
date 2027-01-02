@@ -9,7 +9,7 @@ test "a grid in a frame is one loop, open next to the nozzle" {
     relink(mut c)
     let out = Paths {}
     let joints = Joints {}
-    draw_grid(c, 5.4277, 0.45, mut out, mut joints)
+    draw_grid(c, square_sets(), 5.4277, 0.45, mut out, mut joints)
     // Joined the other way these would be 72.
     assert out.ends.len() == 1
     assert joints.ends.len() == 1

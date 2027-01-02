@@ -318,7 +318,17 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
         let step = width * 100.0 / p.shell.infill.to_f64()
         match p.shell.pattern {
             .Lines => draw_lines(middles, step, cos, sin, true, false, width, mut out.groups[SPARSE]),
-            .Grid => draw_grid(middles, 2.0 * step, width, mut out.groups[SPARSE], mut out.joints),
+            .Grid => draw_grid(middles, square_sets(), 2.0 * step, width, mut out.groups[SPARSE], mut out.joints),
+            .Triangles | .Hexagons | .Cubic => {
+                let shift = match p.shell.pattern {
+                    .Cubic => height_at(p.shell, k) * LEAN,
+                    .Hexagons => 1.5 * step,
+                    _ => 0.0,
+                }
+                draw_crossed(middles, three_sets(stack.low, 3.0 * step, shift), 3.0 * step, width, mut out.groups[SPARSE])
+            },
+            .Loops => draw_loops(middles, step, width, mut w, mut out.groups[SPARSE]),
+            .Cells => draw_waves(new_cells(stack.low, k, step, width), middles, width, mut out.groups[SPARSE]),
             // These are as dense as lines `step` apart, and nowhere closer than one.
             .Gyroid => draw_waves(new_waves(stack.low, height_at(p.shell, k), GYROID * step, width), middles, width, mut out.groups[SPARSE]),
             .Hatched => draw_waves(new_zigzags(stack.low, height_at(p.shell, k), ZIGZAG * step, width), middles, width, mut out.groups[SPARSE]),
@@ -402,6 +412,9 @@ priv fn draw_over(stack: Stack, k: u64, p: Printer, mut places: Places, room: Co
             if waves_are_flat(height_at(p.shell, k - 1), GYROID * step) { .Some((0.0, 1.0)) } else { .Some((1.0, 0.0)) }
         } else if p.shell.pattern is .Hatched {
             .Some((HALF_ROOT, if bend_of(height_at(p.shell, k - 1), ZIGZAG * step).0 { HALF_ROOT } else { -HALF_ROOT }))
+        } else if p.shell.pattern is .Triangles || p.shell.pattern is .Hexagons || p.shell.pattern is .Cubic {
+            // Across one of the three sets.
+            .Some((HALF_ROOT, HALF_ROOT))
         } else { .Some((cos, sin)) },
     }
     if angle is .Some(a) {
@@ -666,7 +679,7 @@ priv fn shape_at(stack: Stack, i: u64, below: u64) -> u64 {
 // Whether everything that the lines of layer `k` depend on is as two layers
 // below, where they go in the same direction.
 priv fn repeats(stack: Stack, k: u64, s: Shell) -> bool {
-    if k < 3 || ((s.pattern is .Gyroid || s.pattern is .Hatched) && s.infill > 0 && s.infill < 100) { return false }
+    if k < 3 || ((s.pattern is .Gyroid || s.pattern is .Hatched || s.pattern is .Cubic || s.pattern is .Cells) && s.infill > 0 && s.infill < 100) { return false }
     // Whether the layer below is sparse depends on one more.
     let below = std.num.max(s.bottom, 1) + (if s.infill < 100 { 1 } else { 0 })
     let above = std.num.max(s.top, 1)
