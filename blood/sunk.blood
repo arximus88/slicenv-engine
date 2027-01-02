@@ -249,3 +249,43 @@ priv fn bridge_plugs(stack: Stack, k: u64, ceilings: Contours, half: f64, mut p:
     p.top = opened(without(p.top, bare, mut w)?, half, mut w)?
     p.bottom = together(p.bottom, bare, mut w)?
 }
+
+// A part of a bridge, and which way its lines go.
+priv struct Way { part: Contours, cos: f64, sin: f64 }
+
+priv fn middle_of(c: Contours, r: Ring) -> Point {
+    let b = reach_along(c, r, 1.0, 0.0)
+    Point { x: 0.5 * (b.u0 + b.u1), y: 0.5 * (b.v0 + b.v1) }
+}
+
+// Where the hole gets its shape, there is a corner over nothing on each side
+// of it. If one bridge goes over several of them, each needs lines of its own
+// direction, or some would end in the air at the hole. Nothing if `usual` is
+// right for all.
+priv fn corner_ways(part: Contours, below: Contours, ceilings: Contours, usual: (f64, f64), line: f64, mut w: Bench) -> Vec<Way> fails { Invalid } {
+    let out: Vec<Way> = []
+    let bare = opened(common(without(part, below, mut w)?, ceilings, mut w)?, 0.25 * line, mut w)?
+    let middles: Vec<Point> = []
+    for r in bare.rings { if !r.hole { middles.push(middle_of(bare, r)) } }
+    if middles.len() < 2 { return out }
+    let turned = false
+    for i in 0..middles.len() {
+        // What is nearer to this corner than to the others.
+        let others = Contours {}
+        for j in 0..middles.len() {
+            let to = sub(middles[j], middles[i])
+            let far = std.f64.sqrt(dot(to, to))
+            if j == i || far < 0.001 { continue }
+            let (cos, sin) = (to.x / far, to.y / far)
+            let u = 0.5 * ((middles[i].x + middles[j].x) * cos + (middles[i].y + middles[j].y) * sin)
+            let v = middles[i].y * cos - middles[i].x * sin
+            add_block(Reach { u0: u, v0: v - 1000.0, u1: u + 1000.0, v1: v + 1000.0 }, cos, sin, mut others)
+        }
+        let own = opened(without(part, unite_all(others, mut w)?, mut w)?, 0.01, mut w)?
+        if own.rings.is_empty() { continue }
+        let (cos, sin) = bridge_angle(own, below, line, mut w)? ?? usual
+        if (cos * usual.1 - sin * usual.0).abs() > 0.05 { turned = true }
+        out.push(Way { part: move own, cos, sin })
+    }
+    if turned { out } else { [] }
+}
