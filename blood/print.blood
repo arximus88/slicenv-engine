@@ -633,7 +633,7 @@ priv fn slice(input: str, output: str, settings: str, tells: bool) -> str
             k += 1
         }
         let plans: Vec<Pen> = []
-        let planned = std.tasks.par_map_dynamic(numbers, 1, { i => try { plan_layer(drawings[sketch[i]], starts[i - first], i, stack, job)? } })
+        let planned = std.tasks.par_map_dynamic(numbers, 1, { i => try { plan_layer(drawings[sketch[i]], drawings[sketch[if i > 0 { i - 1 } else { 0u64 }]], starts[i - first], i, stack, job)? } })
         for plan in move planned { plans.push(move plan?) }
         let from: Vec<XY> = []
         for n in mut plans {

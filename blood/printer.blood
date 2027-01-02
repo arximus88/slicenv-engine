@@ -51,7 +51,7 @@ priv fn plain_support_values() -> Vec<(str, str)> {
         ("support_angle", "0"), ("support_interface_loop_pattern", "0"),
         ("support_object_first_layer_gap", "0.2"), ("tree_support_angle_slow", "25"),
         ("tree_support_with_infill", "0"), ("enforce_support_layers", "0"), ("tree_support_wall_count", "0|1"),
-        ("support_material_interface_fan_speed", "-1"), ("bridge_no_support", "0"),
+        ("support_material_interface_fan_speed", "-1"),
         ("support_critical_regions_only", "0"), ("support_expansion", "0"),
     ]
 }
@@ -931,7 +931,12 @@ priv fn read_need(c: Config, s: Shell, width: u64, wall: u64, first_width: u64) 
     let lies = 0.5
     let overlap = first_value(c, "support_threshold_overlap")
     if !overlap.is_empty() { lies = least(most(part_of(c, "support_threshold_overlap", 1.0)? / (if overlap.ends_with("%") { 1.0 } else { wall.to_f64() / 1000.0 }), 0.0), 0.95) }
+    let free = is_on(c, "bridge_no_support")
+    let along = within_or(c, "bridge_angle", 0.0, 360.0, 0.0)?
+    let longest = within_or(c, "max_bridge_length", 0.0, 1000.0, 0.0)?
     Need {
+        bridge: if longest > 0.0 && (free || tree.is_some()) { longest } else if free { std.f64.INFINITY } else { 0.0 }
+        bridge_angle: if along > 0.0 { .Some(along * std.f64.PI / 180.0) } else { .None }
         reach: if angle > 0.0 { high / std.f64.tan(most(angle, 1.0) * std.f64.PI / 180.0) } else { 0.001 * wall.to_f64() * (1.0 - lies) }
         beside
         above
