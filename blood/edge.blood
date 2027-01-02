@@ -193,8 +193,8 @@ priv fn root_of(parent: [u64], i: u64) -> u64 {
 
 // Marks the islands of the first layer that need a brim, and says how wide
 // it has to be. A thing that is over 6 times as high as its foot is wide, or
-// stands on less than 50 square millimetres, could come off the plate. With
-// the brim, the foot is as wide as a fifth of the height, if that takes no
+// stands on less than 50 square millimetres, could come off the plate. Feet far
+// apart do not tip over, but each one still holds only by itself. With the brim, the foot is as wide as a fifth of the height, if that takes no
 // more than 15 mm.
 priv fn find_weak(stack: Stack, s: Shell, gap: f64, mut chosen: Vec<bool>) -> f64 needs { std.tasks.Tasks } fails { Invalid } {
     let ground = layer_shape(stack, 0)
@@ -234,6 +234,8 @@ priv fn find_weak(stack: Stack, s: Shell, gap: f64, mut chosen: Vec<bool>) -> f6
         let height = 0.0
         let area = 0.0
         let points: Vec<XY> = []
+        // The widest of its feet.
+        let widest = 0.0
         for i in 0..count {
             if ground.rings[i].hole || root_of(parent, i) != r { continue }
             height = most(height, high[i])
@@ -243,10 +245,13 @@ priv fn find_weak(stack: Stack, s: Shell, gap: f64, mut chosen: Vec<bool>) -> f6
                 area += if j == i { own } else { -own }
                 j = ground.rings[j].link
             }
-            for p in ground.points.view_of()[ground.rings[i].begin..ground.rings[i].end] { points.push(printed(p)) }
+            let own: Vec<XY> = []
+            for p in ground.points.view_of()[ground.rings[i].begin..ground.rings[i].end] { own.push(printed(p)) }
+            points.append_copy(own)
+            widest = most(widest, narrowest(hull(mut own)))
         }
         let foot = narrowest(hull(mut points))
-        let small = area < 50.0 && height > foot
+        let small = area < 50.0 && height > widest
         if !small && height <= 6.0 * foot { continue }
         width = most(width, std.num.clamp(0.5 * (height / 5.0 - foot), if small { least(foot, 4.0) } else { 3.0 }, 15.0))
         for i in 0..count { if !ground.rings[i].hole && root_of(parent, i) == r { chosen[i] = true } }
