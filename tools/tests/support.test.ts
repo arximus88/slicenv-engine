@@ -643,3 +643,21 @@ test("slice goes from the inner wall to the seam beside it", () => {
     }
   }
 });
+
+test("slice holds no bridge that is short enough", () => {
+  // The top goes 8 mm from one foot to the other.
+  const held = (tris: Triangle[], c: Settings) => gcode(stl(tris), { ...SUPPORT, ...c }).includes("; FEATURE: Support");
+  const foot = (x: number) => box(x, 100, 0, x + 8, 120, 4);
+  const legs = [...foot(100), ...foot(116), ...box(100, 100, 4, 124, 120, 8)];
+  // This one reaches out on one side as well, and the other only there.
+  const more = [...foot(100), ...foot(116), ...box(100, 100, 4, 132, 120, 8)];
+  const arm = [...foot(100), ...box(100, 100, 4, 108, 128, 8)];
+  for (const support_type of ["tree(auto)", "normal(auto)"]) {
+    const c = { support_type, bridge_no_support: "1" };
+    check(held(legs, { support_type }) && held(legs, { ...c, max_bridge_length: "7" }), support_type);
+    check(!held(legs, { ...c, max_bridge_length: "9" }) && !held(legs, c), support_type);
+    check(held(more, c) && held(arm, c), support_type);
+    // In OrcaSlicer the length alone is enough for a tree.
+    check(held(legs, { support_type, max_bridge_length: "9" }) === (support_type === "normal(auto)"), support_type);
+  }
+});

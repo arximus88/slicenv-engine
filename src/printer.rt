@@ -783,7 +783,7 @@ impl Printer {
                 // Only where it is painted, and an STL has no paint.
                 ignored.push("support_type");
             } else {
-                for (name, plain) in [("bridge_no_support", "0"), ("support_critical_regions_only", "0"), ("support_expansion", "0")] {
+                for (name, plain) in [("support_critical_regions_only", "0"), ("support_expansion", "0")] {
                     let v = c.first(name);
                     if !v.is_empty() && v != plain {
                         ignored.push(name);
@@ -837,6 +837,11 @@ impl Printer {
                     // Without an angle it counts how much of a wall lies on the layer below.
                     reach: if angle > 0.0 { height as f64 / angle.max(1.0).to_radians().tan() } else { set.widths.outer as f64 * (1.0 - if c.first("support_threshold_overlap").is_empty() { 0.5 } else { (c.part("support_threshold_overlap", nozzle_width)? / if c.first("support_threshold_overlap").ends_with('%') { nozzle_width } else { set.widths.outer as f64 / 1000.0 }).max(0.0).min(0.95) }) },
                     spare: c.first("support_remove_small_overhang") != "0",
+                    bridge: match c.or("max_bridge_length", 0.0, 1000.0, 0.0)? {
+                        most if most > 0.0 && (c.on("bridge_no_support") || kind.starts_with("tree")) => most * 1000.0,
+                        _ if c.on("bridge_no_support") => f64::MAX,
+                        _ => 0.0,
+                    },
                     beside,
                     above: gap("support_top_z_distance")?,
                     below: gap("support_bottom_z_distance")?,
