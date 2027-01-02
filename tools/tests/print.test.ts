@@ -193,9 +193,9 @@ test("slice slows down lines inside that go over nothing", () => {
 });
 
 test("slice holds the ceiling over the head of a screw", () => {
-  const round = (r: number, z0: number, z1: number): Triangle[] => {
-    const at = (i: number, z: number): Corner => [110 + r * Math.cos((Math.PI * i) / 32), 110 + r * Math.sin((Math.PI * i) / 32), z];
-    return range(64).flatMap(i => [[at(i + 1, z0), at(i, z0), at(i, z1)], [at(i + 1, z0), at(i, z1), at(i + 1, z1)], [[110, 110, z0], at(i, z0), at(i + 1, z0)], [[110, 110, z1], at(i + 1, z1), at(i, z1)]] as Triangle[]);
+  const round = (r: number, z0: number, z1: number, x = 110, y = 110): Triangle[] => {
+    const at = (i: number, z: number): Corner => [x + r * Math.cos((Math.PI * i) / 32), y + r * Math.sin((Math.PI * i) / 32), z];
+    return range(64).flatMap(i => [[at(i + 1, z0), at(i, z0), at(i, z1)], [at(i + 1, z0), at(i, z1), at(i + 1, z1)], [[x, y, z0], at(i, z0), at(i + 1, z0)], [[x, y, z1], at(i + 1, z1), at(i, z1)]] as Triangle[]);
   };
   // A wide hole from below up to 4 mm, and a narrow one from there on.
   const deep = [...box(100, 100, 0, 120, 120, 8), ...round(5.5, 0, 4), ...round(2.2, 4, 8)];
@@ -244,6 +244,16 @@ const gap = (k: number, way: 0 | 1) => {
   const as = (tris: Triangle[]) => gcode(stl(tris), { ...c, counterbore_hole_bridging: "partiallybridge" }) === gcode(stl(tris), c);
   check(as([...box(108, 108, 0, 112, 112, 4), ...box(100, 100, 4, 120, 120, 8), ...box(114, 114, 4, 117, 117, 8, true)]));
   check(as([...box(100, 100, 0, 120, 120, 4.4), ...round(5.5, 0, 4), ...round(2.2, 4, 4.4)]));
+  // So do a wide lid with a window, a hole that gets narrower, and two holes that do not fit into one slot.
+  check(as([...box(100, 100, 0, 130, 130, 8), ...box(102, 102, 0, 128, 128, 4, true), ...box(110, 110, 4, 120, 120, 8, true)]));
+  check(as([...box(100, 100, 0, 120, 120, 8), ...round(5.5, 0, 4), ...round(3, 4, 4.2), ...round(2.6, 4.2, 8)]));
+  const long = (y: number) => [...box(100, 100, 0, 120, 120, 8), ...box(104, 102, 0, 116, 118, 4, true), ...round(2, 4, 8, 107.5, 107), ...round(2, 4, 8, 112.5, y)];
+  check(as(long(108.5)) && !as(long(107)) && !as(long(113.5)));
+  // Two that begin one layer after the other do not mind each other.
+  const two = [...box(100, 100, 0, 120, 120, 8), ...round(4, 0, 4, 105, 110), ...round(1.7, 4, 8, 105, 110), ...round(4, 0, 4.2, 115, 110), ...round(1.7, 4.2, 8, 115, 110)];
+  check(JSON.parse(sliced(stl(two), { ...c, counterbore_hole_bridging: "partiallybridge" })[0].out).counterbores === 2);
+  // The lines of the second layer could not go across.
+  check(same(JSON.parse(sliced(stl(deep), { ...c, counterbore_hole_bridging: "partiallybridge", bridge_angle: "45" })[0].out).ignored, ["counterbore_hole_bridging"]));
 });
 
 test("slice goes up where the last layer ended", () => {
