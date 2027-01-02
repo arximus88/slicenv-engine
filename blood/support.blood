@@ -394,6 +394,7 @@ priv fn find_support(stack: Stack, n: Need, yard: Yard) -> Support needs { std.t
     // With branches, what they hold gets a roof, and only the rest goes down
     // upright.
     let branches = blank(count)
+    let feet = Contours {}
     let roofs = blank(count)
     if n.tree is .Some(g) {
         which.clear()
@@ -412,7 +413,7 @@ priv fn find_support(stack: Stack, n: Need, yard: Yard) -> Support needs { std.t
             put(mut roofs, which[i], move c)
             i += 1
         }
-        held = grow_branches(stack, roofs, g, yard, high, mut branches)?
+        held = grow_branches(stack, roofs, g, yard, high, mut branches, mut feet)?
         if n.plate_only {
             // A roof far from any branch would hang in the air.
             let near = gather(std.tasks.par_map_dynamic(which, 1, { k =>
@@ -474,7 +475,7 @@ priv fn find_support(stack: Stack, n: Need, yard: Yard) -> Support needs { std.t
     }
     let found = std.tasks.par_map_dynamic(which, 1, { j =>
         let w = Bench {}
-        try { find_place(stack, j, n, yard, sheet(upright, j), branches, tops, sheet(barriers, j), least_area, mut w)? }
+        try { find_place(stack, j, n, yard, sheet(upright, j), branches, feet, tops, sheet(barriers, j), least_area, mut w)? }
     })
     for place in move found { out.places.push((move place)?) }
     drop_loose(stack, n, least_area, high, mut out)?
@@ -583,7 +584,7 @@ priv fn what_is_under(stack: Stack, high: u64, beside: f64) -> Sheets needs { st
     out
 }
 
-priv fn find_place(stack: Stack, j: u64, n: Need, yard: Yard, upright: Contours, branches: Sheets, tops: Sheets, barrier: Contours, least_area: f64, mut w: Bench)
+priv fn find_place(stack: Stack, j: u64, n: Need, yard: Yard, upright: Contours, branches: Sheets, feet: Contours, tops: Sheets, barrier: Contours, least_area: f64, mut w: Bench)
     -> Place fails { Invalid } {
     let out = Place {}
     let edges: Vec<Link> = []
@@ -601,7 +602,8 @@ priv fn find_place(stack: Stack, j: u64, n: Need, yard: Yard, upright: Contours,
     if now.rings.is_empty() { return out }
     if j == 0 {
         // All of it, and wider, so that it stays on the plate.
-        let wide = outset(now, FOOT, mut w)?
+        let wide = outset(if n.tree.is_some() { upright } else { now }, FOOT, mut w)?
+        if n.tree.is_some() { wide = together(together(now, wide, mut w)?, feet, mut w)? }
         let on = in_yard(wide, yard, mut w)?
         let left = without(on, barrier, mut w)?
         out.body = clean(left, n.first_line, least_area, mut w)?

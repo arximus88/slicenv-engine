@@ -4,7 +4,6 @@
 namespace slicenv
 
 // Lengths are in millimetres.
-@derive(Copy)
 priv struct Growth {
     // How far a branch may go sideways in one layer.
     lean: f32
@@ -26,7 +25,14 @@ priv struct Growth {
     below: u32
     roof: u64
     plate_only: bool
+    // How much wider a tree is on the plate, and how much more for each layer
+    // of its height.
+    foot: f64
+    rise: f64
 }
+
+// The widest that a foot gets round a tree because of its height.
+priv const WIDEST_FOOT: f64 = 6.0
 
 // A branch keeps away from the part as if it had the next of these radii.
 priv const SIZES: [f64; 4] = [0.5, 1.0, 2.0, 3.5]
@@ -340,7 +346,7 @@ priv fn go_away(shape: Contours, from: Point, wish: Point, room: f64, lean: f64)
 
 // Puts the branches in each layer under `held` into `out`, and gives back
 // what no branch can hold.
-priv fn grow_branches(stack: Stack, held: Sheets, g: Growth, yard: Yard, high: u64, mut out: Sheets) -> Sheets needs { std.tasks.Tasks } fails { Invalid } {
+priv fn grow_branches(stack: Stack, held: Sheets, g: Growth, yard: Yard, high: u64, mut out: Sheets, mut feet: Contours) -> Sheets needs { std.tasks.Tasks } fails { Invalid } {
     let lean = g.lean.to_f64()
     let rest = blank(stack.of.len())
     // Where each size of them may not be.
@@ -511,6 +517,15 @@ priv fn grow_branches(stack: Stack, held: Sheets, g: Growth, yard: Yard, high: u
         for b in now { add_circle(b, mut round) }
         put(mut out, j, move round)
     }
+    // A tall tree gets a wide foot, or it falls over.
+    for b in now {
+        let tall: u64 = 0
+        for h in holds[b.list] { tall = std.num.max(tall, h.layer) }
+        let foot = b
+        foot.radius = most(b.radius, b.head) + least(g.foot + g.rise * tall.to_f64(), most(WIDEST_FOOT, g.foot))
+        add_circle(foot, mut feet)
+    }
+    relink(mut feet)
     // Too low for a branch.
     for k in 0..std.num.min(g.roof, high) { if has(held, k) { put(mut rest, k, sheet(held, k).to_owned()) } }
     // What branches lost.

@@ -5,6 +5,4 @@ export const NOT_YET = [
   "slice draws what the preview draws",
   // Where a place is now and then just over 1.5 lines wide, it goes from one line to two and back.
   "slice does not part a line for a moment",
-  // There all trees have the same.
-  "slice gives a tall tree a wide foot",
 ];
