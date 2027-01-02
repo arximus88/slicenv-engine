@@ -72,6 +72,26 @@ const UNKNOWN_BEADS: &[(&str, &str)] = &[
 const THREADS_APART: f64 = 50.0;
 
 /// Where the outer walls start and end.
+/// Where a wall closes, it starts low and thin and gets up to its height on the way. At the end it goes on over that
+/// part, with the plastic that is missing there.
+struct Scarf {
+    /// Round holes as well, and in the inner walls.
+    holes: bool,
+    inner: bool,
+    /// Only where the wall bends by so little that the angle between its two sides is at least this, in degrees.
+    smooth: f64,
+    /// Not where the wall hangs over by more than this, in widths.
+    hangs: f64,
+    /// In mm/s, or a part of the speed of the wall.
+    speed: (f64, bool),
+    flow: f64,
+    /// How high it is at the start, and how long it takes to get up, in micrometres, or if that is all the way round.
+    start: f64,
+    around: bool,
+    length: f64,
+    steps: f64,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Seam {
     /// In a corner, and near the one of the layer below.
@@ -362,6 +382,7 @@ pub struct Printer {
     density: f64,
     inner_first: bool,
     seam_gap: f64,
+    scarf: Option<Scarf>,
     /// In hundredths of a micrometre of filament.
     retract: u64,
     extra: u64,
@@ -581,7 +602,6 @@ impl Printer {
         let mut ignored = Vec::new();
         for (name, plain) in [
             ("draft_shield", "disabled"), ("ironing_type", "no ironing"), ("fuzzy_skin", "none"),
-            ("seam_slope_type", "none"),
             ("slow_down_layers", "0"),
             ("use_firmware_retraction", "0"), ("thick_bridges", "0"),
         ] {
@@ -1045,6 +1065,30 @@ impl Printer {
                 "inner wall/outer wall" | "" => true,
                 "outer wall/inner wall" => false,
                 other => return Err(format!("wall_sequence = {} is not supported yet", other)),
+            },
+            scarf: match c.first("seam_slope_type") {
+                "" | "none" => None,
+                kind => Some(Scarf {
+                    holes: match kind {
+                        "external" => false,
+                        "all" => true,
+                        _ => return Err(format!("seam_slope_type = {} is not supported", kind)),
+                    },
+                    inner: c.on("seam_slope_inner_walls"),
+                    smooth: if c.on("seam_slope_conditional") { c.or("scarf_angle_threshold", 0.0, 180.0, 155.0)? } else { 0.0 },
+                    hangs: if c.first("scarf_overhang_threshold").is_empty() { 0.4 } else { c.part("scarf_overhang_threshold", 1.0)? },
+                    speed: {
+                        let text = c.first("scarf_joint_speed");
+                        let v = if text.is_empty() { 1.0 } else { c.part("scarf_joint_speed", 1.0)? };
+                        // Nothing means as fast as the wall.
+                        if v <= 0.0 { (1.0, true) } else { (v, text.is_empty() || text.ends_with('%')) }
+                    },
+                    flow: c.or("scarf_joint_flow_ratio", 0.01, 2.0, 1.0)?,
+                    start: if c.first("seam_slope_start_height").is_empty() { 0.0 } else { c.part("seam_slope_start_height", height as f64 / 1000.0)? * 1000.0 }.max(0.0),
+                    around: c.on("seam_slope_entire_loop"),
+                    length: c.or("seam_slope_min_length", 0.0, 10000.0, 20.0)? * 1000.0,
+                    steps: c.or("seam_slope_steps", 1.0, 1000.0, 10.0)?.round(),
+                }),
             },
             seam_gap: if c.first("seam_gap").is_empty() { 0.0 } else { (c.part("seam_gap", nozzle_width)? * 1000.0).max(0.0).min(1000.0) },
             retract: length("retraction_length", 20.0)?,
@@ -1667,6 +1711,140 @@ impl<'a> Pen<'a> {
         (out, all, from)
     }
 
+    /// How long the loop `p` takes to get up to its height if it starts at corner `start`, and 0 if it is there at once. `points`
+    /// is the way round it.
+    fn climbs(&self, feature: &str, p: &[Point], start: usize, points: &[Point], now: &Drawing, width: u64, below: Option<&Overhang>) -> f64 {
+        let s = match &self.p.scarf {
+            Some(s) if !self.first => s,
+            _ => return 0.0,
+        };
+        let some = match feature {
+            "Outer wall" => true,
+            "Inner wall" => s.inner && now.wide.is_empty(),
+            _ => false,
+        };
+        let o = p[0];
+        let hole = (0..p.len()).map(|i| (p[i], p[(i + 1) % p.len()])).map(|(a, b)| (a.0 - o.0) as f64 * (b.1 - o.1) as f64 - (a.1 - o.1) as f64 * (b.0 - o.0) as f64).sum::<f64>() < 0.0;
+        if !some || hole && !s.holes {
+            return 0.0;
+        }
+        let round: f64 = points.windows(2).map(|w| far(w[0], w[1])).sum();
+        // On a small loop a third of it has to do, and a dot has no room.
+        let long = if s.around { round } else { s.length.min(round / 3.0) };
+        if long < 2000.0 {
+            return 0.0;
+        }
+        if s.smooth > 0.0 {
+            let (a, b, c) = (walk(p, start, false), p[start], walk(p, start, true));
+            let (u, v) = (((b.0 - a.0) as f64, (b.1 - a.1) as f64), ((c.0 - b.0) as f64, (c.1 - b.1) as f64));
+            let turn = (u.0 * v.1 - u.1 * v.0).atan2(u.0 * v.0 + u.1 * v.1).abs().to_degrees();
+            if 180.0 - turn < s.smooth {
+                return 0.0;
+            }
+        }
+        if let Some(below) = below {
+            // Thin lines over the air would fall down.
+            let mut gone = 0.0;
+            for w in points.windows(2) {
+                if gone >= long {
+                    break;
+                }
+                let own;
+                let all = match below.known(w[0], w[1], width) {
+                    Some(found) => found,
+                    None => {
+                        own = below.along(w[0], w[1], width);
+                        &own
+                    }
+                };
+                if all.iter().any(|&h| h > s.hangs) {
+                    return 0.0;
+                }
+                gone += far(w[0], w[1]);
+            }
+        }
+        long
+    }
+
+    /// Prints the loop `points` with a start that gets up to its height on the way, `long` micrometres, and goes over that again at
+    /// the end. Gives the way on from there.
+    fn rise_slowly(&mut self, points: Vec<Point>, long: f64, usual: f64, feature: &str, width: u64, height: u64, below: Option<&Overhang>) -> Result<Vec<Point>, String> {
+        let p = self.p;
+        let (start, speed, flow, steps) = match &p.scarf {
+            Some(s) => ((s.start / height as f64).min(0.95), if s.speed.1 { s.speed.0 * usual } else { s.speed.0 }, s.flow, s.steps),
+            None => return Ok(points),
+        };
+        // A point at each step.
+        let mut all = vec![points[0]];
+        let (mut gone, mut step) = (0.0, 1.0);
+        for w in points.windows(2) {
+            let d = far(w[0], w[1]);
+            while step <= steps && long * step / steps < gone + d {
+                let q = along(w[0], w[1], long * step / steps - gone);
+                // Not beside a corner that is there already.
+                if far(q, all[all.len() - 1]) > 20.0 && far(q, w[1]) > 20.0 {
+                    all.push(q);
+                }
+                step += 1.0;
+            }
+            all.push(w[1]);
+            gone += d;
+        }
+        let (all, paces) = self.cut(all, usual, width, below);
+        let mut at = vec![0.0];
+        for w in all.windows(2) {
+            at.push(at[at.len() - 1] + far(w[0], w[1]));
+        }
+        let many = (1..at.len()).find(|&i| at[i] >= long - 25.0).unwrap_or(at.len() - 1);
+        let part = |i: usize| start + (1.0 - start) * at[i] / at[many];
+        let top = self.top;
+        let low = top - ((1.0 - start) * height as f64).round() as u64;
+        self.lift(low);
+        let usual_cross = plastic(width, height) as f64 * p.share(feature, self.first) * flow;
+        let most = (p.melt / (spacing(width, height) * height as f64 * p.share(feature, self.first) / 1.0e6)).min(speed);
+        for down in [false, true] {
+            if down && many + 1 < all.len() {
+                self.draw(&all[many..], &paces[many..], feature, width, height)?;
+            }
+            self.accelerate(p.pace(feature, self.first).push);
+            self.shake(Some(feature));
+            let mut blown = false;
+            for i in 1..many + 1 {
+                let middle = (part(i - 1) + part(i)) / 2.0;
+                let cross = (usual_cross * if down { 1.0 - middle } else { middle }).round() as u64;
+                let (a, b) = (all[i - 1], all[i]);
+                let (x, y) = (a.0.abs_diff(b.0), a.1.abs_diff(b.1));
+                if x >= LIMIT || y >= LIMIT {
+                    return Err("a move leaves the range".to_string());
+                }
+                let lens = [slicing::distance(0, 0, x, y)];
+                if p.filament == 0 || !slicing::fits(0, &lens, cross) {
+                    return Err("the extrusion does not fit in 64 bits".to_string());
+                }
+                // Hardly anything is missing at the very end.
+                let e = slicing::extrusions(0, &lens, cross, p.filament)[0].max(1);
+                let (pace, blow) = paces[i - 1];
+                if blow != blown {
+                    blown = blow;
+                    self.steps.push(Step::Fan(blow));
+                }
+                let mut text = format!("G1 {}", self.xy(b));
+                if !down {
+                    self.z = low + ((top - low) as f64 * at[i] / at[many]).round() as u64;
+                    text.push_str(&format!(" Z{}", mm(self.z as i64)));
+                }
+                self.steps.push(Step::Move(format!("{} E{}", text, feed(e)), far(a, b) / 1000.0, pace.min(most), true));
+                self.drawn = pace.min(most);
+                self.used += e;
+            }
+            if blown {
+                self.steps.push(Step::Fan(false));
+            }
+            self.at = Some(all[many]);
+        }
+        Ok(all[many..].to_vec())
+    }
+
     /// Prints a line `width` wide and `height` high through `points`, with a speed for each piece.
     fn draw(&mut self, points: &[Point], paces: &[(f64, bool)], feature: &str, width: u64, height: u64) -> Result<(), String> {
         let p = self.p;
@@ -2083,12 +2261,14 @@ impl<'a> Pen<'a> {
             }
             let mut points: Vec<Point> = Vec::with_capacity(p.len() + 1);
             let wall = feature == "Outer wall" || feature == "Inner wall";
+            let mut climb = 0.0;
             if closed {
                 for i in 0..p.len() + 1 {
                     points.push(p[if self.p.clockwise && wall { start + p.len() - i } else { start + i } % p.len()]);
                 }
+                climb = self.climbs(feature, p, start, &points, now, width, below);
                 // The end stops short of the start, where there is plastic already.
-                let mut gap = self.p.seam_gap;
+                let mut gap = if climb > 0.0 { 0.0 } else { self.p.seam_gap };
                 while gap >= 1.0 && points.len() > 2 {
                     let n = points.len();
                     let d = far(points[n - 2], points[n - 1]);
@@ -2131,6 +2311,10 @@ impl<'a> Pen<'a> {
             self.on_support = support;
             let long = if closed { far(points[points.len() - 1], points[0]) } else { 0.0 } + (1..points.len()).map(|i| far(points[i - 1], points[i])).sum::<f64>();
             let usual = self.p.speed(feature, self.first, long);
+            if climb > 0.0 {
+                self.way = self.rise_slowly(points, climb, usual, feature, width, height, below)?;
+                continue;
+            }
             if feature == "Inner wall" && !now.wide.is_empty() {
                 let widths = widths_of(&points, &paths[line], &now.wide, width);
                 let mut i = 0;
@@ -2893,7 +3077,7 @@ impl Ready {
         let w = p.set.widths(k);
         let (h, _) = heights(k as u64, &p.set);
         // Straight sides hang over nothing.
-        let below = if k > 0 && layers.like[k] != layers.like[k - 1] && p.watches() {
+        let below = if k > 0 && layers.like[k] != layers.like[k - 1] && (p.watches() || p.scarf.is_some()) {
             let far = w.outer.max(w.inner) as f64 * 2.0;
             let outline = |k: usize| Outline::new(&layers.shapes[layers.of[k]], far);
             Some(Overhang::new(outline(k), outline(k - 1), &[(&lines.outer, w.outer), (&lines.inner, w.inner)]))

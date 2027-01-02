@@ -83,6 +83,8 @@ A ceiling with a hole, as over the head of a screw that goes in from below, need
 
 With `auto_brim`, only things that are over 6 times as high as their foot is wide, or that stand on less than 50 mm², get a brim. This rule is ours, so its width is not the same as in OrcaSlicer.
 
+With `seam_slope_type`, a wall closes with a scarf seam: it starts low and thin, gets up to its height over `seam_slope_min_length`, and at the end goes on over that part with the plastic that is missing there, so there is no step. On a small loop a third of it is enough. The first layer, places that hang over by more than `scarf_overhang_threshold`, walls of changing width and, with `seam_slope_conditional`, sharp corners keep the usual seam.
+
 With `enable_arc_fitting`, at least four lines in a row that stay within 0.012 mm of a circle are written as one arc (`G2`, `G3`).
 
 The commands for a timelapse go after the walls of each layer, as in OrcaSlicer. The smooth one, which needs a wipe tower, is not there yet.
@@ -109,7 +111,7 @@ To use a compiler of your own, set `RATTLE` to the `rattle` folder of an Open Ra
 
 [`blood`](blood) has no proofs, only tests. What both engines have, they do by the same rules. What is new in it gets a setting of its own and is off by default, because its `preview` has to show what the Rattle engine will print.
 
-So far there are four such things. One is the scarf seam: with `seam_slope_type` a wall starts low and thin, gets up to its height on the way, and at the end goes on over that part with what is missing there, so there is no step where it closes. The `seam_slope_*` and `scarf_*` settings are OrcaSlicer's. The other is ironing of the top: with `ironing_type` `top` or `topmost` the nozzle goes over what is seen from above once more, with hardly any plastic. Lines and plastic are as in OrcaSlicer 2.5.5. With `support_ironing` it does the same on the highest layer of each support, so that the part above lies on something smoother; its lines go across those of the support, where OrcaSlicer's go along them and half of them would be over the gaps. No printer has tried any of this yet.
+So far there are four such things. One was the scarf seam, which `slicenv-engine` has now, too: with `seam_slope_type` a wall starts low and thin, gets up to its height on the way, and at the end goes on over that part with what is missing there, so there is no step where it closes. The `seam_slope_*` and `scarf_*` settings are OrcaSlicer's. The other is ironing of the top: with `ironing_type` `top` or `topmost` the nozzle goes over what is seen from above once more, with hardly any plastic. Lines and plastic are as in OrcaSlicer 2.5.5. With `support_ironing` it does the same on the highest layer of each support, so that the part above lies on something smoother; its lines go across those of the support, where OrcaSlicer's go along them and half of them would be over the gaps. No printer has tried any of this yet.
 
 The third is **ribs under a roof**, for a smooth top on very little infill. `roof_span` is the engine's own setting: how far, in millimetres, the first solid lines over `grid` infill may go over nothing. 0 turns it off. Under each roof more lines grow between those of the grid, from both sides and by no more than `lightning_overhang_angle` allows, until they meet right under it, and the solid lines go across them. On 38 real models with the settings of the A1, by the engine's own estimate:
 
