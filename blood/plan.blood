@@ -316,6 +316,7 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
     let above = if k + 1 < stack.of.len() { trimmed_shape(stack, k + 1, mut around) } else { Contours {} }
     let below = if k > 0 { trimmed_shape(stack, k - 1, mut around) } else { Contours {} }
     let places = sort_places(stack, k, p.shell, room, move covered, above, below, mut core, line, small, mut w)?
+    if k < stack.sunk.places.len() && p.sunk is .Some(.Closed) { bridge_plugs(stack, k, stack.sunk.places[k], 0.5 * line, mut places, mut w)? }
     if p.shell.infill == 100 {
         places.solid = together(places.solid, places.sparse, mut w)?
         places.sparse = Contours {}

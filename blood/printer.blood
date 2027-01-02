@@ -22,7 +22,7 @@ priv fn plain_values() -> Vec<(str, str)> {
         ("alternate_extra_wall", "0"), ("extra_perimeters_on_overhangs", "0"), ("overhang_reverse", "0"), ("unsupported_wall_last", "0"),
         ("slowdown_for_curled_perimeters", "0"), ("dont_slow_down_outer_wall", "0"), ("reduce_crossing_wall", "0"),
         ("staggered_inner_seams", "0"), ("wipe_on_loops", "0"), ("wipe_before_external_loop", "0"),
-        ("hole_to_polyhole", "0"), ("counterbore_hole_bridging", "none"), ("make_overhang_printable", "0"), ("elefant_foot_compensation_layers", "1"),
+        ("hole_to_polyhole", "0"), ("make_overhang_printable", "0"), ("elefant_foot_compensation_layers", "1"),
         ("interlocking_beam", "0"), ("interface_shells", "0"), ("precise_z_height", "0"), ("zaa_enabled", "0"),
         ("print_sequence", "by layer"), ("skirt_type", "combined"), ("post_process", ""),
         ("max_volumetric_extrusion_rate_slope", "0"), ("resonance_avoidance", "0"), ("input_shaping_emit", "0"),
@@ -203,6 +203,8 @@ priv struct Printer {
     seam: Seam
     // In radians, if it is not up to the engine.
     bridge_angle: Option<f64>
+    // What becomes of ceilings with a hole.
+    sunk: Option<Sunk>
     // The same for bridges over sparse infill, and how far apart they are.
     over_angle: Option<f64>
     over_step: f64
@@ -689,6 +691,16 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
     let gap = if first_value(c, "seam_gap").is_empty() { 0.0 } else { part_of(c, "seam_gap", nozzle)? }
 
     let angle = within_or(c, "bridge_angle", 0.0, 360.0, 0.0)?
+    let sunk: Option<Sunk> = match first_value(c, "counterbore_hole_bridging") {
+        "partiallybridge" => if angle > 0.0 {
+            // The lines of its second layer have to go across those of the
+            // first one.
+            ignored.push("counterbore_hole_bridging")
+            .None
+        } else { .Some(.Steps) },
+        "sacrificiallayer" => .Some(.Closed),
+        _ => .None,
+    }
     let over_angle = within_or(c, "internal_bridge_angle", 0.0, 360.0, 0.0)?
 
     let slow_loop = if first_value(c, "small_perimeter_speed").is_empty() { 0.0 } else { part_of(c, "small_perimeter_speed", outer.speed)? }
@@ -750,6 +762,7 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         along: first_value(c, "detect_narrow_internal_solid_infill") != "0"
         least_gap: within_or(c, "filter_out_gap_fill", 0.0, 1000000.0, 0.0)?
         bridge_angle: if angle > 0.0 { .Some(angle * std.f64.PI / 180.0) } else { .None }
+        sunk
         over_angle: if over_angle > 0.0 { .Some(over_angle * std.f64.PI / 180.0) } else { .None }
         over_step: if over.round { nozzle + THREADS_APART } else { spacing(over.width, step) }
         paces

@@ -451,6 +451,8 @@ priv struct Stack {
     deep_crude: Vec<Crude> = []
     // The corner of the model.
     low: Point = Point { x: 0.0, y: 0.0 }
+    // Ceilings with a hole that hold themselves.
+    sunk: Ceilings = Ceilings {}
     // The branches in the sparse infill of each layer, if there are any.
     branches: Vec<Paths> = []
 }

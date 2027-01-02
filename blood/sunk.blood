@@ -1,0 +1,251 @@
+// SPDX-License-Identifier: Apache-2.0
+// Ceilings with a hole, as over the head of a screw, without a support. The
+// first layer leaves out a slot as wide as the hole from one side to the
+// other, so that all its lines lie on something at both ends. The second one
+// goes across the slot and leaves out a square, and from the third one on
+// the hole has its shape. Or the first layer closes the hole, to be cut out
+// after the print.
+namespace slicenv
+
+@derive(Copy)
+priv enum Sunk { Steps, Closed }
+
+// No line over nothing is longer than this, in millimetres. Wider places, as
+// in a box with a window, are no screw holes.
+priv const SCREW: f64 = 20.0
+
+// The ceilings that begin in a layer.
+priv struct Ceiling {
+    count: u64 = 0
+    // What the first layer leaves out, and the second one.
+    slots: Contours = Contours {}
+    squares: Contours = Contours {}
+    // What the first one has more.
+    plugs: Contours = Contours {}
+    // Where they are over nothing.
+    places: Contours = Contours {}
+}
+
+// The ceilings of a print: how many there are, and the places that belong to
+// them on each layer, if there are any.
+priv struct Ceilings { count: u64 = 0, places: Vec<Contours> = [] }
+
+// From and to where a hole goes, along the lines of the first layer and across.
+@derive(Copy)
+priv struct Reach { u0: f64, v0: f64, u1: f64, v1: f64 }
+
+priv fn reach_along(c: Contours, r: Ring, cos: f64, sin: f64) -> Reach {
+    let out = Reach { u0: std.f64.INFINITY, v0: std.f64.INFINITY, u1: -std.f64.INFINITY, v1: -std.f64.INFINITY }
+    for p in c.points.view_of()[r.begin..r.end] {
+        let u = p.x * cos + p.y * sin
+        let v = p.y * cos - p.x * sin
+        out = Reach { u0: least(out.u0, u), v0: least(out.v0, v), u1: most(out.u1, u), v1: most(out.v1, v) }
+    }
+    out
+}
+
+priv fn add_block(b: Reach, cos: f64, sin: f64, mut out: Contours) {
+    let corners: Vec<Point> = []
+    for q in [Point { x: b.u0, y: b.v0 }, Point { x: b.u1, y: b.v0 }, Point { x: b.u1, y: b.v1 }, Point { x: b.u0, y: b.v1 }] {
+        corners.push(Point { x: q.x * cos - q.y * sin, y: q.x * sin + q.y * cos })
+    }
+    let begin = out.points.len()
+    for q in corners { out.points.push(q) }
+    out.rings.push(Ring { begin, end: begin + 4, lo: corners[0], hi: corners[0], area2: 2.0 * (b.u1 - b.u0) * (b.v1 - b.v0) })
+}
+
+// Whether `p` is on one of the outlines. What was made narrower and wider
+// again is not exactly where it was.
+priv fn is_beside(p: Point, c: Contours, near: [u64]) -> bool {
+    for i in near {
+        let ring = c.rings[i]
+        let a = c.points[ring.end - 1]
+        for b in c.points.view_of()[ring.begin..ring.end] {
+            if off_edge2(p, Segment { a, b }) < 0.0009 { return true }
+            a = b
+        }
+    }
+    false
+}
+
+// How many of the corners of a ring and the middles of its sides are beside
+// the outlines: all, some or none.
+@derive(Copy)
+priv enum Lies { On, Partly, Off }
+
+priv fn rest_of(c: Contours, r: Ring, below: Contours, near: [u64]) -> Lies {
+    let on = false
+    let off = false
+    let a = c.points[r.end - 1]
+    for b in c.points.view_of()[r.begin..r.end] {
+        for p in [b, Point { x: 0.5 * (a.x + b.x), y: 0.5 * (a.y + b.y) }] {
+            if is_beside(p, below, near) { on = true } else { off = true }
+        }
+        if on && off { return .Partly }
+        a = b
+    }
+    if on { .On } else { .Off }
+}
+
+// The direction in which a ring is shortest. Of two that are nearly the same
+// it is the first one from the x axis on.
+priv fn shortest_way(c: Contours, r: Ring) -> (f64, f64) {
+    let best: (f64, f64) = (1.0, 0.0)
+    let least_long = std.f64.INFINITY
+    for i in 0..36u64 {
+        let angle = i.to_f64() * std.f64.PI / 36.0
+        let way = (std.f64.cos(angle), std.f64.sin(angle))
+        let b = reach_along(c, r, way.0, way.1)
+        if b.u1 - b.u0 < 0.98 * least_long { best = way; least_long = b.u1 - b.u0 }
+    }
+    best
+}
+
+priv fn unite_all(c: Contours, mut w: Bench) -> Contours fails { Invalid } {
+    let edges = Vec.with_capacity<Link>(c.points.len())
+    add_edges(c, 1, mut edges)
+    resolve(move edges, .Positive, mut w)?
+}
+
+// The ceilings that begin in layer `k`. `line` is the width of a line.
+priv fn find_ceilings(stack: Stack, k: u64, way: Sunk, line: f64, mut w: Bench) -> Ceiling fails { Invalid } {
+    let out = Ceiling {}
+    let own = layer_shape(stack, k)
+    let below = layer_shape(stack, k - 1)
+    let holes = for r in own.rings { if r.hole { break true } } else { false }
+    if !holes || below.rings.is_empty() { return out }
+    let bare = opened(without(own, below, mut w)?, 0.01, mut w)?
+    for i in 0..bare.rings.len() {
+        let ring = bare.rings[i]
+        if ring.hole || ring.link == NONE { continue }
+        let (cos, sin) = shortest_way(bare, ring)
+        let all = reach_along(bare, ring, cos, sin)
+        if all.u1 - all.u0 > SCREW { continue }
+        let near: Vec<u64> = []
+        for j in 0..below.rings.len() { if boxes_near(ring, below.rings[j], 0.1) { near.push(j) } }
+        // It lies on something all the way round, and so does each ring in
+        // it, or else nowhere: then it is a hole.
+        if !(rest_of(bare, ring, below, near) is .On) { continue }
+        let empty = Contours {}
+        let squares: Vec<Reach> = []
+        let good = true
+        let j = ring.link
+        while j != NONE {
+            match rest_of(bare, bare.rings[j], below, near) {
+                .On => {},
+                .Partly => { good = false },
+                .Off => {
+                    add_alone(bare, j, mut empty)
+                    squares.push(reach_along(bare, bare.rings[j], cos, sin))
+                },
+            }
+            j = bare.rings[j].link
+        }
+        if !good || squares.is_empty() { continue }
+        relink(mut empty)
+        let one = island(bare, i)
+        // The layers above have to be the same there, with the holes free.
+        for m in (k + 1)..(k + 3) {
+            if !good { continue }
+            let above = layer_shape(stack, m)
+            good = opened(without(one, above, mut w)?, 0.05, mut w)?.rings.is_empty() && opened(common(empty, above, mut w)?, 0.05, mut w)?.rings.is_empty()
+        }
+        if !good { continue }
+        if way is .Closed {
+            append_curves(mut out.places, together(one, empty, mut w)?)
+            append_curves(mut out.plugs, empty)
+            out.count += 1
+            continue
+        }
+        // Two holes may share a slot if they are in line, and between two
+        // slots there has to be room for two lines.
+        squares.sort_unstable_by { a, b => a.v0.cmp(b.v0) }
+        for m in 1..squares.len() {
+            let a = squares[m - 1]
+            let b = squares[m]
+            if b.v0 < a.v1 + 2.0 * line && ((b.v0 - a.v0).abs() > 0.1 || (b.v1 - a.v1).abs() > 0.1) { good = false }
+        }
+        if !good { continue }
+        let long = Contours {}
+        let short = Contours {}
+        for b in squares {
+            add_block(Reach { u0: all.u0 - 1.0, v0: b.v0, u1: all.u1 + 1.0, v1: b.v1 }, cos, sin, mut long)
+            add_block(b, cos, sin, mut short)
+        }
+        let slots = common(one, unite_all(long, mut w)?, mut w)?
+        // Beside the slot there has to be something, too.
+        if opened(without(one, slots, mut w)?, line, mut w)?.rings.is_empty() { continue }
+        append_curves(mut out.squares, common(slots, unite_all(short, mut w)?, mut w)?)
+        append_curves(mut out.slots, slots)
+        append_curves(mut out.places, one)
+        out.count += 1
+    }
+    relink(mut out.slots)
+    relink(mut out.squares)
+    relink(mut out.plugs)
+    relink(mut out.places)
+    out
+}
+
+// Changes the first two layers of each ceiling with a hole so that it needs
+// no support.
+priv fn sink_ceilings(mut stack: Stack, way: Sunk, line: f64) -> Ceilings needs { std.tasks.Tasks } fails { Invalid } {
+    let n = stack.of.len()
+    let out = Ceilings {}
+    let which: Vec<u64> = []
+    for k in 1..n { if k + 2 < n && stack.of[k] != stack.of[k - 1] { which.push(k) } }
+    let found = std.tasks.par_map_dynamic(which, 1, { k =>
+        let w = Bench {}
+        // What does not come out right is printed as ever.
+        try { find_ceilings(stack, k, way, line, mut w)? } catch { Invalid { reason: _ } => Ceiling {} }
+    })
+    for c in found { out.count += c.count }
+    if out.count == 0 { return out }
+    let cuts = Vec.with_capacity<Contours>(n)
+    let plugs = Vec.with_capacity<Contours>(n)
+    for _ in 0..n { cuts.push(Contours {}); plugs.push(Contours {}); out.places.push(Contours {}) }
+    for i in 0..which.len() {
+        if found[i].count == 0 { continue }
+        let k = which[i]
+        append_curves(mut cuts[k], found[i].slots)
+        append_curves(mut cuts[k + 1], found[i].squares)
+        append_curves(mut plugs[k], found[i].plugs)
+        for m in k..(k + 3) { append_curves(mut out.places[m], found[i].places) }
+    }
+    let w = Bench {}
+    let of: Vec<u64> = []
+    let shapes: Vec<Shape> = []
+    let changed = true
+    for k in 0..n {
+        relink(mut out.places[k])
+        let before = changed
+        changed = !cuts[k].rings.is_empty() || !plugs[k].rings.is_empty()
+        if !changed && !before && stack.of[k] == stack.of[k - 1] { of.push(shapes.len() - 1); continue }
+        let c = if changed {
+            relink(mut cuts[k])
+            relink(mut plugs[k])
+            // What is thinner than a hair is only rounding.
+            let left = opened(without(layer_shape(stack, k), cuts[k], mut w)?, 0.01, mut w)?
+            tidied(if plugs[k].rings.is_empty() { move left } else { together(left, plugs[k], mut w)? })
+        } else { copy_of(layer_shape(stack, k)) }
+        let old = stack.shapes[stack.of[k] - stack.base]
+        let rough = if changed { coarse(c, 0.008) } else { copy_of(old.rough) }
+        let few = crude(rough)
+        of.push(shapes.len())
+        shapes.push(Shape { contours: move c, rough: move rough, crude: move few, open: old.open, walls: Rendered { bytes: std.bytes.Bytes.new() }, height: old.height })
+    }
+    stack.shapes = move shapes
+    stack.of = move of
+    stack.base = 0
+    out
+}
+
+// What closes a hole for one layer is seen from above, but it is a part of
+// the bridge round it.
+priv fn bridge_plugs(stack: Stack, k: u64, ceilings: Contours, half: f64, mut p: Places, mut w: Bench) fails { Invalid } {
+    if ceilings.rings.is_empty() || p.top.rings.is_empty() { return }
+    let bare = opened(common(without(p.top, rough_shape(stack, k - 1), mut w)?, ceilings, mut w)?, half, mut w)?
+    if bare.rings.is_empty() { return }
+    p.top = opened(without(p.top, bare, mut w)?, half, mut w)?
+    p.bottom = together(p.bottom, bare, mut w)?
+}
