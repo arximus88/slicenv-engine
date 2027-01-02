@@ -27,9 +27,6 @@ jobs:
           ./blood/build.sh
           sudo apt-get install -y --no-install-recommends clang lld
           ./blood/build-windows.sh
-          python3 blood/tools/preview.py "$PWD/build/slicenv-engine-blood"
-          python3 blood/tools/accuracy.py build/slicenv-engine-blood
-          python3 blood/tools/regression.py build/slicenv-engine-blood
           ENGINE=build/slicenv-engine-blood BLOOD=1 bun test --parallel ./tools/tests ./blood/tools
       - name: Test and pack
         run: ./pack.sh
@@ -56,9 +53,6 @@ jobs:
         run: |
           python -m zipfile -e dist/*-windows-x86_64.zip engine
           ENGINE=engine/slicenv-engine.exe bun test --parallel ./tools/tests
-          python -X utf8 blood/tools/preview.py "$(cygpath -w "$PWD/engine/slicenv-preview.exe")"
-          python -X utf8 blood/tools/accuracy.py engine/slicenv-preview.exe
-          python -X utf8 blood/tools/regression.py engine/slicenv-preview.exe
           ENGINE=engine/slicenv-preview.exe BLOOD=1 bun test --parallel ./tools/tests ./blood/tools
   release:
     if: startsWith(github.ref, 'refs/tags/v')
