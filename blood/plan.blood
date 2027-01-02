@@ -84,6 +84,12 @@ priv fn add_loop(c: Contours, ring: Ring, mut out: Paths) {
     end_path(mut out, 0.02)
 }
 
+priv fn add_paths(more: Paths, mut out: Paths) {
+    let shift = out.points.len()
+    out.points.append_copy(more.points)
+    for e in more.ends { out.ends.push(e + shift) }
+}
+
 priv fn add_loops(c: Contours, mut out: Paths) -> bool {
     let before = out.ends.len()
     for ring in c.rings { add_loop(c, ring, mut out) }
@@ -327,12 +333,15 @@ priv fn draw_parts(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: 
                 }
                 draw_crossed(middles, three_sets(stack.low, 3.0 * step, shift), 3.0 * step, width, mut out.groups[SPARSE])
             },
+            // All of it comes from below.
+            .Branches => {},
             .Loops => draw_loops(middles, step, width, mut w, mut out.groups[SPARSE]),
             .Cells => draw_waves(new_cells(stack.low, k, step, width), middles, width, mut out.groups[SPARSE]),
             // These are as dense as lines `step` apart, and nowhere closer than one.
             .Gyroid => draw_waves(new_waves(stack.low, height_at(p.shell, k), GYROID * step, width), middles, width, mut out.groups[SPARSE]),
             .Hatched => draw_waves(new_zigzags(stack.low, height_at(p.shell, k), ZIGZAG * step, width), middles, width, mut out.groups[SPARSE]),
         }
+        if k < stack.branches.len() { add_paths(stack.branches[k], mut out.groups[SPARSE]) }
     }
     out
 }
@@ -359,13 +368,18 @@ priv fn depth_of_walls(p: Printer, k: u64) -> f64 {
 priv fn sparse_below(stack: Stack, k: u64, p: Printer, room: Contours, mut w: Bench) -> Contours fails { Invalid } {
     let j = k - 1
     // Its walls are something to lie on.
-    let inner = if stack.of[k] == stack.of[j] { copy_of(room) } else { coarse(inset(layer_shape(stack, j), depth_of_walls(p, j), mut w), 0.004) }
+    sparse_in(stack, j, p, if stack.of[k] == stack.of[j] { copy_of(room) } else { within_walls(stack, j, p, mut w) }, mut w)?
+}
+
+priv fn within_walls(stack: Stack, j: u64, p: Printer, mut w: Bench) -> Contours { coarse(inset(layer_shape(stack, j), depth_of_walls(p, j), mut w), 0.004) }
+
+priv fn sparse_in(stack: Stack, j: u64, p: Printer, move inner: Contours, mut w: Bench) -> Contours fails { Invalid } {
     if inner.rings.is_empty() { return inner }
     let around = new_outline(inner, 1.0)
     let line = spacing(paces_of(p, j)[INNER].width, height_of(p.shell, j))
     let core = core_of(inner, line, mut w)
     let covered = covered_part(stack, j, p.shell, inner, 0.5 * line, mut around, mut core, mut w)?
-    let above = trimmed_shape(stack, k, mut around)
+    let above = if j + 1 < stack.of.len() { trimmed_shape(stack, j + 1, mut around) } else { Contours {} }
     let below = if j > 0 { trimmed_shape(stack, j - 1, mut around) } else { Contours {} }
     let places = sort_places(stack, j, p.shell, inner, move covered, above, below, mut core, line, if p.shell.infill > 0 { p.least_sparse } else { 0.0 }, mut w)?
     move places.sparse
@@ -378,6 +392,9 @@ priv fn sparse_below(stack: Stack, k: u64, p: Printer, room: Contours, mut w: Be
 priv fn draw_over(stack: Stack, k: u64, p: Printer, mut places: Places, room: Contours, mut around: Outline, mut core: Core, cos: f64, sin: f64, mut w: Bench, mut out: Drawing) fails { Invalid } {
     let line = spacing(paces_of(p, k)[SOLID].width, height_of(p.shell, k))
     let step = if p.shell.infill > 0 { spacing(paces_of(p, k - 1)[SPARSE].width, height_of(p.shell, k - 1)) * 100.0 / p.shell.infill.to_f64() } else { 0.0 }
+    // Branches are only under a part of what lies on them, and ribs hold only
+    // what goes across.
+    if !stack.branches.is_empty() { step = 0.0 }
     // What is narrower than the gaps below lies on enough lines.
     let half = 0.5 * most(line, step)
     let hollow = match covered_part(stack, k - 1, p.shell, places.solid, half, mut around, mut core, mut w)? {
@@ -412,6 +429,9 @@ priv fn draw_over(stack: Stack, k: u64, p: Printer, mut places: Places, room: Co
             if waves_are_flat(height_at(p.shell, k - 1), GYROID * step) { .Some((0.0, 1.0)) } else { .Some((1.0, 0.0)) }
         } else if p.shell.pattern is .Hatched {
             .Some((HALF_ROOT, if bend_of(height_at(p.shell, k - 1), ZIGZAG * step).0 { HALF_ROOT } else { -HALF_ROOT }))
+        } else if !stack.branches.is_empty() && p.shell.pattern is .Grid {
+            // Across the ribs.
+            .Some((HALF_ROOT, HALF_ROOT))
         } else if p.shell.pattern is .Triangles || p.shell.pattern is .Hexagons || p.shell.pattern is .Cubic {
             // Across one of the three sets.
             .Some((HALF_ROOT, HALF_ROOT))
@@ -679,6 +699,7 @@ priv fn shape_at(stack: Stack, i: u64, below: u64) -> u64 {
 // Whether everything that the lines of layer `k` depend on is as two layers
 // below, where they go in the same direction.
 priv fn repeats(stack: Stack, k: u64, s: Shell) -> bool {
+    if k < stack.branches.len() && k > 1 && (!stack.branches[k].ends.is_empty() || !stack.branches[k - 2].ends.is_empty()) { return false }
     if k < 3 || ((s.pattern is .Gyroid || s.pattern is .Hatched || s.pattern is .Cubic || s.pattern is .Cells) && s.infill > 0 && s.infill < 100) { return false }
     // Whether the layer below is sparse depends on one more.
     let below = std.num.max(s.bottom, 1) + (if s.infill < 100 { 1 } else { 0 })

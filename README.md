@@ -105,13 +105,22 @@ To use a compiler of your own, set `RATTLE` to the `rattle` folder of an Open Ra
 
 [`blood`](blood) has no proofs, only tests. What both engines have, they do by the same rules. What is new in it gets a setting of its own and is off by default, because its `preview` has to show what the Rattle engine will print.
 
-So far there are two such things. One is the scarf seam: with `seam_slope_type` a wall starts low and thin, gets up to its height on the way, and at the end goes on over that part with what is missing there, so there is no step where it closes. The `seam_slope_*` and `scarf_*` settings are OrcaSlicer's. The other is ironing of the top: with `ironing_type` `top` or `topmost` the nozzle goes over what is seen from above once more, with hardly any plastic. Lines and plastic are as in OrcaSlicer 2.5.5. No printer has tried either of them yet.
+So far there are three such things. One is the scarf seam: with `seam_slope_type` a wall starts low and thin, gets up to its height on the way, and at the end goes on over that part with what is missing there, so there is no step where it closes. The `seam_slope_*` and `scarf_*` settings are OrcaSlicer's. The other is ironing of the top: with `ironing_type` `top` or `topmost` the nozzle goes over what is seen from above once more, with hardly any plastic. Lines and plastic are as in OrcaSlicer 2.5.5. No printer has tried either of them yet.
+
+The third is **ribs under a roof**, for a smooth top on very little infill. `roof_span` is the engine's own setting: how far, in millimetres, the first solid lines over `grid` infill may go over nothing. 0 turns it off. Under each roof more lines grow between those of the grid, from both sides and by no more than `lightning_overhang_angle` allows, until they meet right under it, and the solid lines go across them. On 38 real models with the settings of the A1, by the engine's own estimate:
+
+| | Time | Filament | Ways over nothing longer than 6 mm |
+|---|---|---|---|
+| `grid`, 15 % | 99.2 h | 1242 m | 0.1 m |
+| `grid`, 5 %, `roof_span = 5` | **86.0 h** | **1080 m** | 0.0 m |
+
+Parts with so little infill are weaker inside. No printer has tried this yet.
 
 Its `preview` is there for speed: on 56 real models it takes 6 ms (median) where the other one takes 25 ms, and 12 ms instead of 100 ms with two walls and solid layers. A release has it next to the engine as `slicenv-preview`.
 
 By default it draws the outer wall only. `--walls`, `--inner-width`, `--infill`, `--top` and `--bottom` mean the same as for the engine, but `--top` and `--bottom` also work without `--infill`. The lines of the infill are not joined along the walls, and there are no bridges and no gap infill.
 
-Its `slice` takes the same settings file, gives the same report and follows the same settings. The infill pattern `lightning` is not there yet; it says so and draws straight lines. On 46 real models without supports it is 5 times as fast as the engine (median), and no slower on any. With tree supports, on 26 of them, it was 9 times as fast. No printer has tried it yet. With `BLOOD=1` the engine's own tests of `slice` run on it.
+Its `slice` takes the same settings file, gives the same report and follows the same settings. On 46 real models without supports it is 5 times as fast as the engine (median), and no slower on any. With tree supports, on 26 of them, it was 9 times as fast. No printer has tried it yet. With `BLOOD=1` the engine's own tests of `slice` run on it.
 
 ```sh
 ./blood/build.sh           # downloads Blood 0.0.30, tests and builds build/slicenv-engine-blood

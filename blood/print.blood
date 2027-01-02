@@ -598,6 +598,8 @@ priv fn slice(input: str, output: str, settings: str, tells: bool) -> str
     }
     let job = Known { printer: move p, first: rim.ground, rim: move rim, support: move hold, labels: move labels, count, tall }
 
+    stack.branches = find_branches(stack, job.printer)?
+
     // Each different layer is drawn once.
     let which: Vec<u64> = []
     let sketch: Vec<u64> = []

@@ -1,0 +1,592 @@
+// SPDX-License-Identifier: Apache-2.0
+// Sparse infill only under what lies on it: lines that grow like branches out
+// of the walls, layer by layer, until they are close enough below each place of
+// a roof.
+//
+// From the top down, each place that nothing holds is joined to the closest
+// line or wall. Nothing can be in the way of that, or it would be closer. One
+// layer further down all ends are a little shorter, so that the lines above
+// stand out no more than a wall may lean.
+namespace slicenv
+
+// How close to a wall a line counts as held by it, in micrometres.
+priv const HELD: f64 = 5.0
+
+// Of what lightning infill has between two lines elsewhere, how far a place of
+// a roof may be from one.
+priv const CLOSE_TO: f64 = 0.6
+
+@derive(Copy)
+priv struct Bar { a: XY, b: XY }
+
+@derive(Copy)
+priv struct Corners { a: u32, b: u32 }
+
+// Numbers of lines by where the lines are, in square fields.
+priv struct Fields {
+    low: XY = XY { x: 0, y: 0 }
+    size: i64 = 1
+    wide: i64 = 1
+    high: i64 = 1
+    all: Vec<Vec<u32>> = []
+}
+
+@derive(Copy)
+priv struct Span { x0: i64, y0: i64, x1: i64, y1: i64 }
+
+// How branches grow.
+@derive(Copy)
+priv struct Habit {
+    // Millimetres: a line, and how far a place of a roof may be from one.
+    line: f64
+    reach: f64
+    // How far a line may stand out for each millimetre up.
+    lean: f64
+}
+
+// The lines of a layer as corners and the pieces between them.
+priv struct Trees {
+    at: Vec<XY> = []
+    // Whether a wall holds a corner.
+    held: Vec<bool> = []
+    lines: Vec<Corners> = []
+}
+
+// The outline of where the middles of lines may be.
+priv struct Edge { bars: Vec<Bar> = [], fields: Fields = Fields {} }
+
+@derive(Copy)
+priv struct Found { far: f64, at: XY, line: u64 }
+
+priv fn new_fields(lo: XY, hi: XY, size: i64) -> Fields {
+    // No more than a million of them.
+    let big = std.num.max(std.num.max(hi.x - lo.x, hi.y - lo.y), 1)
+    let side = std.num.max(size, big / 1000 + 1)
+    let wide = (hi.x - lo.x) / side + 1
+    let high = (hi.y - lo.y) / side + 1
+    let out = Fields { low: lo, size: side, wide, high }
+    for _ in 0..(wide * high) { out.all.push([]) }
+    out
+}
+
+// The fields that the box from `a` to `b` and `more` round it touches.
+priv fn span_of(f: Fields, a: XY, b: XY, more: i64) -> Span {
+    Span {
+        x0: std.num.clamp((std.num.min(a.x, b.x) - more - f.low.x).div_floor(f.size), 0, f.wide - 1)
+        y0: std.num.clamp((std.num.min(a.y, b.y) - more - f.low.y).div_floor(f.size), 0, f.high - 1)
+        x1: std.num.clamp((std.num.max(a.x, b.x) + more - f.low.x).div_floor(f.size), 0, f.wide - 1)
+        y1: std.num.clamp((std.num.max(a.y, b.y) + more - f.low.y).div_floor(f.size), 0, f.high - 1)
+    }
+}
+
+priv fn put_in(mut f: Fields, a: XY, b: XY, what: u64) {
+    let s = span_of(f, a, b, 0)
+    for y in s.y0..=s.y1 { for x in s.x0..=s.x1 { f.all[(y * f.wide + x).to_u64()].push(what.to_u32()) } }
+}
+
+// Everything in the fields near that box, some of it more than once.
+priv fn look_in(f: Fields, a: XY, b: XY, more: i64, mut out: Vec<u32>) {
+    out.clear()
+    let s = span_of(f, a, b, more)
+    for y in s.y0..=s.y1 { for x in s.x0..=s.x1 { out.append_copy(f.all[(y * f.wide + x).to_u64()]) } }
+}
+
+priv fn has_all(f: Fields, p: XY, more: i64) -> bool {
+    p.x - more <= f.low.x && p.y - more <= f.low.y && p.x + more >= f.low.x + f.wide * f.size && p.y + more >= f.low.y + f.high * f.size
+}
+
+@inline
+priv fn far_from(a: XY, b: XY) -> f64 {
+    let x = (a.x - b.x).to_f64()
+    let y = (a.y - b.y).to_f64()
+    (x * x + y * y).sqrt()
+}
+
+priv fn along_bar(a: XY, b: XY, t: f64) -> XY { XY { x: a.x + whole((b.x - a.x).to_f64() * t), y: a.y + whole((b.y - a.y).to_f64() * t) } }
+
+// The point of a line that is closest to `p`.
+priv fn closest_on(p: XY, l: Bar) -> XY {
+    let x = (l.b.x - l.a.x).to_f64()
+    let y = (l.b.y - l.a.y).to_f64()
+    let t = ((p.x - l.a.x).to_f64() * x + (p.y - l.a.y).to_f64() * y) / most(x * x + y * y, 1.0)
+    if t <= 0.0 { l.a } else if t >= 1.0 { l.b } else { along_bar(l.a, l.b, t) }
+}
+
+// How far along the line `l` another one crosses or touches it.
+priv fn meets_at(l: Bar, m: Bar) -> Option<f64> {
+    let u = side(m.a, m.b, l.a)
+    let v = side(m.a, m.b, l.b)
+    let s = side(l.a, l.b, m.a)
+    let t = side(l.a, l.b, m.b)
+    if u == v || (u > 0 && v > 0) || (u < 0 && v < 0) || (s > 0 && t > 0) || (s < 0 && t < 0) { .None } else { .Some(u.to_f64() / (u - v).to_f64()) }
+}
+
+// The closest point to `p` on `bars`, if it is less than `limit` away.
+priv fn near_bars(f: Fields, bars: [Bar], p: XY, limit: f64, mut seen: Vec<u32>) -> Option<Found> {
+    let best: Option<Found> = .None
+    let far = limit
+    let last: u64 = 0
+    let more = f.size / 2
+    while true {
+        look_in(f, p, p, more, mut seen)
+        for i in seen {
+            let n = i.to_u64()
+            let q = closest_on(p, bars[n])
+            let d = far_from(p, q)
+            if d < far || (d == far && best.is_some() && n < last) { best = .Some(Found { far: d, at: q, line: n }); far = d; last = n }
+        }
+        if (best.is_some() && far <= more.to_f64()) || more.to_f64() >= limit || has_all(f, p, more) { return best }
+        more *= 2
+    }
+    best
+}
+
+priv fn edge_of(c: Contours, reach: f64) -> Edge {
+    let out = Edge {}
+    if c.rings.is_empty() { return out }
+    let lo = XY { x: std.i64.MAX, y: std.i64.MAX }
+    let hi = XY { x: std.i64.MIN, y: std.i64.MIN }
+    for r in c.rings {
+        let a = printed(c.points[r.end - 1])
+        for q in c.points.view_of()[r.begin..r.end] {
+            let b = printed(q)
+            lo = XY { x: std.num.min(lo.x, b.x), y: std.num.min(lo.y, b.y) }
+            hi = XY { x: std.num.max(hi.x, b.x), y: std.num.max(hi.y, b.y) }
+            if a != b { out.bars.push(Bar { a, b }) }
+            a = b
+        }
+    }
+    out.fields = new_fields(lo, hi, (1000.0 * reach).to_i64())
+    for i in 0..out.bars.len() { put_in(mut out.fields, out.bars[i].a, out.bars[i].b, i) }
+    out
+}
+
+priv fn holds(e: Edge, p: XY, mut seen: Vec<u32>) -> bool {
+    let f = e.fields
+    let end = XY { x: f.low.x + f.wide * f.size, y: p.y }
+    if p.y < f.low.y || p.y > f.low.y + f.high * f.size || p.x > end.x || p.x < f.low.x { return false }
+    look_in(f, p, end, 0, mut seen)
+    seen.sort_unstable_by { a, b => a.cmp(b) }
+    let inside = false
+    let last = std.u32.MAX
+    for i in seen {
+        if i == last { continue }
+        last = i
+        let l = e.bars[i.to_u64()]
+        if (l.a.y > p.y) != (l.b.y > p.y) && (side(l.a, l.b, p) > 0) == (l.b.y > l.a.y) { inside = !inside }
+    }
+    inside
+}
+
+// The closest point of a wall.
+priv fn closest_hold(e: Edge, p: XY, limit: f64, mut seen: Vec<u32>) -> Option<Found> { near_bars(e.fields, e.bars, p, limit, mut seen) }
+
+priv fn add_corner(mut t: Trees, p: XY, held: bool) -> u32 {
+    t.at.push(p)
+    t.held.push(held)
+    (t.at.len() - 1).to_u32()
+}
+
+// The pieces at each corner.
+priv fn around_of(t: Trees) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = []
+    for _ in t.at { out.push([]) }
+    for i in 0..t.lines.len() {
+        out[t.lines[i].a.to_u64()].push(i.to_u32())
+        out[t.lines[i].b.to_u64()].push(i.to_u32())
+    }
+    out
+}
+
+@inline
+priv fn other_end(l: Corners, c: u64) -> u64 { if l.a.to_u64() == c { l.b.to_u64() } else { l.a.to_u64() } }
+
+// Without corners that no line needs.
+priv fn pruned(t: Trees) -> Trees {
+    let new = Vec.filled(t.at.len(), std.u32.MAX)
+    let out = Trees {}
+    for l in t.lines {
+        for e in [l.a, l.b] {
+            let i = e.to_u64()
+            if new[i] == std.u32.MAX { new[i] = add_corner(mut out, t.at[i], t.held[i]) }
+        }
+        out.lines.push(Corners { a: new[l.a.to_u64()], b: new[l.b.to_u64()] })
+    }
+    out
+}
+
+// Which tree each corner belongs to, and whether a wall holds each tree.
+priv fn trees_of(t: Trees, mut of: Vec<u32>, mut held: Vec<bool>) {
+    let around = around_of(t)
+    of.clear()
+    held.clear()
+    for _ in t.at { of.push(std.u32.MAX) }
+    let queue: Vec<u64> = []
+    for first in 0..t.at.len() {
+        if of[first] != std.u32.MAX { continue }
+        let tree = held.len()
+        held.push(false)
+        of[first] = tree.to_u32()
+        queue.push(first)
+        while !queue.is_empty() {
+            let c = queue[queue.len() - 1]
+            queue.truncate(queue.len() - 1)
+            if t.held[c] { held[tree] = true }
+            for l in around[c] {
+                let to = other_end(t.lines[l.to_u64()], c)
+                if of[to] == std.u32.MAX { of[to] = tree.to_u32(); queue.push(to) }
+            }
+        }
+    }
+}
+
+// One wall is enough for each tree. The other ends get shorter like all others.
+priv fn let_go(mut t: Trees) {
+    let of: Vec<u32> = []
+    let held: Vec<bool> = []
+    trees_of(t, mut of, mut held)
+    let has = Vec.filled(held.len(), false)
+    for i in 0..t.at.len() {
+        if !t.held[i] { continue }
+        let tree = of[i].to_u64()
+        t.held[i] = !has[tree]
+        has[tree] = true
+    }
+}
+
+priv fn drop_one(mut list: Vec<u32>, what: u32) {
+    let n: u64 = 0
+    for i in 0..list.len() {
+        let v = list[i]
+        if v != what { list[n] = v; n += 1 }
+    }
+    list.truncate(n)
+}
+
+// Every end that no wall holds gets shorter by `by`.
+priv fn shortened(move t: Trees, by: f64) -> Trees {
+    let around = around_of(t)
+    let gone = Vec.filled(t.lines.len(), false)
+    // How much is still to go at each end.
+    let left = Vec.filled(t.at.len(), 0.0f64)
+    let ends: Vec<u64> = []
+    for i in 0..t.at.len() { if around[i].len() == 1 && !t.held[i] { ends.push(i); left[i] = by } }
+    while !ends.is_empty() {
+        let e = ends[ends.len() - 1]
+        ends.truncate(ends.len() - 1)
+        if around[e].len() != 1 { continue }
+        let l = around[e][0]
+        let to = other_end(t.lines[l.to_u64()], e)
+        let long = far_from(t.at[e], t.at[to])
+        if long > left[e] {
+            if left[e] > 0.0 { t.at[e] = along_bar(t.at[e], t.at[to], left[e] / long) }
+            left[e] = 0.0
+            continue
+        }
+        gone[l.to_u64()] = true
+        around[e].clear()
+        drop_one(mut around[to], l)
+        // Of two branches that end here, the longer one counts.
+        let rest = most(left[e] - long, 0.0)
+        left[to] = if left[to] > 0.0 { least(left[to], rest) } else { rest }
+        if around[to].len() == 1 && !t.held[to] { ends.push(to) }
+    }
+    let kept: Vec<Corners> = []
+    for i in 0..t.lines.len() { if !gone[i] { kept.push(t.lines[i]) } }
+    t.lines = move kept
+    pruned(t)
+}
+
+// Only what is inside. New ends are held by the wall there.
+priv fn clipped(move t: Trees, e: Edge, mut seen: Vec<u32>) -> Trees {
+    let lines = std.mem.take(mut t.lines)
+    let cuts: Vec<f64> = []
+    for l in lines {
+        let bar = Bar { a: t.at[l.a.to_u64()], b: t.at[l.b.to_u64()] }
+        cuts.clear()
+        look_in(e.fields, bar.a, bar.b, 1, mut seen)
+        let long = most(far_from(bar.a, bar.b), 1.0)
+        for i in seen {
+            // An end at the wall stays where it is.
+            if meets_at(bar, e.bars[i.to_u64()]) is .Some(u) { if u * long > HELD && (1.0 - u) * long > HELD { cuts.push(u) } }
+        }
+        cuts.sort_unstable_by { a, b => a.cmp(b) }
+        cuts.push(1.0)
+        let from = 0.0
+        let last = l.a
+        for u in cuts {
+            if u == from { continue }
+            let end = if u == 1.0 { l.b } else { add_corner(mut t, along_bar(bar.a, bar.b, u), true) }
+            if holds(e, along_bar(bar.a, bar.b, 0.5 * (from + u)), mut seen) { t.lines.push(Corners { a: last, b: end }) }
+            from = u
+            last = end
+        }
+    }
+    for i in 0..t.at.len() { if t.held[i] { t.held[i] = closest_hold(e, t.at[i], HELD, mut seen).is_some() } }
+    pruned(t)
+}
+
+// Trees that get more lines, which are easy to find.
+priv struct Grown { trees: Trees = Trees {}, bars: Vec<Bar> = [], fields: Fields }
+
+priv fn add_bar(mut g: Grown, a: u32, b: u32) {
+    let p = g.trees.at[a.to_u64()]
+    let q = g.trees.at[b.to_u64()]
+    put_in(mut g.fields, p, q, g.bars.len())
+    g.bars.push(Bar { a: p, b: q })
+    g.trees.lines.push(Corners { a, b })
+}
+
+priv fn grown_from(move t: Trees, e: Edge) -> Grown {
+    let f = Fields { low: e.fields.low, size: e.fields.size, wide: e.fields.wide, high: e.fields.high }
+    for _ in e.fields.all { f.all.push([]) }
+    let lines = std.mem.take(mut t.lines)
+    let g = Grown { trees: move t, fields: move f }
+    for l in lines { add_bar(mut g, l.a, l.b) }
+    g
+}
+
+// The corner at `p` on line `i`, which is split there.
+priv fn split_bar(mut g: Grown, i: u64, p: XY) -> u32 {
+    let l = g.trees.lines[i]
+    if p == g.bars[i].a { return l.a }
+    if p == g.bars[i].b { return l.b }
+    let c = add_corner(mut g.trees, p, false)
+    // The first half stays in all the fields where it was.
+    g.trees.lines[i].b = c
+    g.bars[i].b = p
+    add_bar(mut g, c, l.b)
+    c
+}
+
+// Joins `p` to the closest line or wall, if that is further than `reach`.
+priv fn hold_up(mut g: Grown, e: Edge, p: XY, reach: f64, mut seen: Vec<u32>) {
+    let .Some(wall) = closest_hold(e, p, std.f64.INFINITY, mut seen) else { return }
+    if wall.far <= reach { return }
+    let to: u32 = 0
+    if near_bars(g.fields, g.bars, p, wall.far, mut seen) is .Some(n) {
+        if n.far <= reach { return }
+        to = split_bar(mut g, n.line, n.at)
+    } else { to = add_corner(mut g.trees, wall.at, true) }
+    let from = add_corner(mut g.trees, p, false)
+    add_bar(mut g, to, from)
+}
+
+@derive(Copy)
+priv struct Meet { t: f64, line: u64 }
+
+// Joins each tree that no wall holds to one, or to another tree.
+priv fn root_all(mut g: Grown, e: Edge, mut seen: Vec<u32>) {
+    let of: Vec<u32> = []
+    let held: Vec<bool> = []
+    trees_of(g.trees, mut of, mut held)
+    let corner = Vec.filled(held.len(), NONE)
+    let best = Vec.filled(held.len(), Found { far: std.f64.INFINITY, at: XY { x: 0, y: 0 }, line: 0 })
+    for i in 0..of.len() {
+        let t = of[i].to_u64()
+        if held[t] { continue }
+        if closest_hold(e, g.trees.at[i], best[t].far, mut seen) is .Some(n) { best[t] = n; corner[t] = i }
+    }
+    let hits: Vec<Meet> = []
+    for t in 0..held.len() {
+        if corner[t] == NONE { continue }
+        // The corner closest to the wall goes straight there. What is in the
+        // way belongs to another tree, or to a line of this one that comes
+        // closer to the wall than its corners.
+        let p = g.trees.at[corner[t]]
+        let q = best[t].at
+        let long = most(far_from(p, q), 1.0)
+        trees_of(g.trees, mut of, mut held)
+        let tree = of[corner[t]]
+        hits.clear()
+        look_in(g.fields, p, q, 1, mut seen)
+        for k in seen { if meets_at(Bar { a: p, b: q }, g.bars[k.to_u64()]) is .Some(u) { if u * long > 1.5 { hits.push(Meet { t: u, line: k.to_u64() }) } } }
+        hits.sort_unstable_by { a, b => a.t.cmp(b.t).then(a.line.cmp(b.line)) }
+        let first: Option<Meet> = .None
+        let last: Option<Meet> = .None
+        for m in hits { if of[g.trees.lines[m.line].a.to_u64()] == tree { last = .Some(m) } else { first = .Some(m); break } }
+        let from = if last is .Some(m) { split_bar(mut g, m.line, along_bar(p, q, m.t)) } else { corner[t].to_u32() }
+        let to = if first is .Some(m) { split_bar(mut g, m.line, along_bar(p, q, m.t)) } else { add_corner(mut g.trees, q, true) }
+        if from != to { add_bar(mut g, from, to) }
+    }
+}
+
+// Points all over some places, `step` apart, and along their outlines.
+priv fn spots_of(c: Contours, step: f64) -> Vec<XY> {
+    let out: Vec<XY> = []
+    let gap = most(step, 0.05)
+    for i in 0..c.rings.len() {
+        if c.rings[i].hole { continue }
+        let one = island(c, i)
+        let h = scan(one, gap, 1.0, 0.0)
+        for n in 0..(h.starts.len() - 1) {
+            let y = line_at(h.first + n.to_i64(), gap)
+            let cuts = h.at.view_of()[h.starts[n]..h.starts[n + 1]]
+            for m in 0..cuts.len() / 2 {
+                let x = (cuts[2 * m] / gap).ceil()
+                while x * gap <= cuts[2 * m + 1] { out.push(printed(Point { x: x * gap, y })); x += 1.0 }
+            }
+        }
+    }
+    for r in c.rings {
+        let left = 0.0
+        let a = c.points[r.end - 1]
+        for b in c.points.view_of()[r.begin..r.end] {
+            let long = ((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y)).sqrt()
+            while left < long {
+                out.push(printed(Point { x: a.x + (b.x - a.x) * left / long, y: a.y + (b.y - a.y) * left / long }))
+                left += gap
+            }
+            left -= long
+            a = b
+        }
+    }
+    out
+}
+
+// All lines of some trees, each once. From every end a path goes on as straight
+// as it can. Those under `short` millimetres are left out.
+priv fn paths_of(t: Trees, short: f64) -> Paths {
+    let around = around_of(t)
+    let used = Vec.filled(t.lines.len(), false)
+    let out = Paths {}
+    let order: Vec<u64> = []
+    for turn in 0..4u64 {
+        for i in 0..t.at.len() {
+            if around[i].len() % 2 == 1 && turn == (if around[i].len() > 1 { 2u64 } else { 0u64 }) + (if t.held[i] { 0u64 } else { 1u64 }) { order.push(i) }
+        }
+    }
+    for i in 0..t.at.len() { order.push(i) }
+    for first in order {
+        while true {
+            let at = first
+            let begin = out.points.len()
+            let way: Vec<XY> = [t.at[at]]
+            while true {
+                let p = t.at[at]
+                let best = -std.f64.INFINITY
+                let line = NONE
+                for l in around[at] {
+                    if used[l.to_u64()] { continue }
+                    let q = t.at[other_end(t.lines[l.to_u64()], at)]
+                    let on = 0.0
+                    if way.len() > 1 {
+                        let o = way[way.len() - 2]
+                        on = ((p.x - o.x).to_f64() * (q.x - p.x).to_f64() + (p.y - o.y).to_f64() * (q.y - p.y).to_f64()) / most(far_from(p, o), 1.0) / most(far_from(p, q), 1.0)
+                    }
+                    if on > best { best = on; line = l.to_u64() }
+                }
+                if line == NONE { break }
+                used[line] = true
+                at = other_end(t.lines[line], at)
+                way.push(t.at[at])
+            }
+            if way.len() < 2 { break }
+            for q in way { if out.points.len() == begin || out.points[out.points.len() - 1] != q { out.points.push(q) } }
+            end_path(mut out, most(short, 0.001))
+        }
+    }
+    out
+}
+
+// Whether the places for infill of layer `k` are those of the layer below it.
+priv fn same_places(stack: Stack, k: u64, s: Shell) -> bool {
+    if k < 2 { return false }
+    for i in 0..(s.bottom + s.top + 3) { if shape_at(stack, k + i, s.bottom + 1) != shape_at(stack, k - 1 + i, s.bottom + 1) { return false } }
+    true
+}
+
+// Where a layer is sparse, and where the middles of lines may be there.
+priv struct Room { middles: Contours = Contours {}, sparse: Contours = Contours {} }
+
+// Each different place once, and which one a layer has.
+priv struct Rooms { all: Vec<Room> = [], of: Vec<u64> = [] }
+
+priv fn find_rooms(stack: Stack, line: f64, p: Printer) -> Rooms needs { std.tasks.Tasks } fails { Invalid } {
+    let which: Vec<u64> = []
+    let out = Rooms {}
+    for k in 0..stack.of.len() {
+        if !same_places(stack, k, p.shell) { which.push(k) }
+        out.of.push(which.len() - 1)
+    }
+    for r in move std.tasks.par_map_dynamic(which, 1, { k => try {
+        let w = Bench {}
+        let sparse = sparse_in(stack, k, p, within_walls(stack, k, p, mut w), mut w)?
+        Room { middles: inset(sparse, 0.5 * line, mut w), sparse: move sparse }
+    } }) { out.all.push(move r?) }
+    out
+}
+
+// The branches of every layer.
+priv fn grow_all(stack: Stack, h: Habit, p: Printer) -> Vec<Paths> needs { std.tasks.Tasks } fails { Invalid } {
+    let count = stack.of.len()
+    let Rooms { all: rooms, of } = find_rooms(stack, h.line, p)?
+    let turns: Vec<u64> = []
+    for i in 0..rooms.len() { turns.push(i) }
+    let roofs = std.tasks.par_map_dynamic(turns, 1, { i => try {
+        let w = Bench {}
+        if rooms[i].sparse.rings.is_empty() { let none: Vec<XY> = []; none }
+        else if i + 1 == rooms.len() { spots_of(opened(rooms[i].sparse, 0.5 * h.line, mut w)?, 0.7 * h.reach) }
+        else { spots_of(opened(without(rooms[i].sparse, rooms[i + 1].sparse, mut w)?, 0.5 * h.line, mut w)?, 0.7 * h.reach) }
+    } })
+    let tops: Vec<Vec<XY>> = []
+    for r in move roofs { tops.push((move r)?) }
+
+    let all: Vec<Trees> = []
+    let trees = Trees {}
+    let seen: Vec<u32> = []
+    let reach = 1000.0 * h.reach
+    let k = count
+    while k > 0 {
+        let i = of[k - 1]
+        let e = edge_of(rooms[i].middles, h.reach)
+        let fresh = true
+        while k > 0 && of[k - 1] == i {
+            k -= 1
+            // The layer above is as high as all but the first.
+            trees = shortened(move trees, h.lean * p.shell.step.to_f64())
+            if e.bars.is_empty() { trees = Trees {} }
+            else {
+                if fresh { trees = clipped(move trees, e, mut seen) }
+                let new = if fresh { tops[i].len() } else { 0 }
+                if !trees.lines.is_empty() || new > 0 {
+                    let g = grown_from(move trees, e)
+                    root_all(mut g, e, mut seen)
+                    if new > 0 {
+                        // From the walls to the middle, so that the branches go
+                        // on from those before.
+                        let order: Vec<Meet> = []
+                        for m in 0..new {
+                            let q = tops[i][m]
+                            if !holds(e, q, mut seen) { continue }
+                            if closest_hold(e, q, std.f64.INFINITY, mut seen) is .Some(c) { order.push(Meet { t: c.far.floor(), line: m }) }
+                        }
+                        order.sort_unstable_by { a, b => a.t.cmp(b.t).then(tops[i][a.line].x.cmp(tops[i][b.line].x)).then(tops[i][a.line].y.cmp(tops[i][b.line].y)) }
+                        for o in order { hold_up(mut g, e, tops[i][o.line], reach, mut seen) }
+                    }
+                    trees = pruned(g.trees)
+                    let_go(mut trees)
+                }
+            }
+            fresh = false
+            all.push(pruned(trees))
+        }
+    }
+    let layers: Vec<u64> = []
+    for i in 0..count { layers.push(count - 1 - i) }
+    let out: Vec<Paths> = []
+    for q in move std.tasks.par_map_dynamic(layers, 8, { i => paths_of(all[i], 0.5 * h.line) }) { out.push(move q) }
+    out
+}
+
+// What else the sparse infill needs under a roof, on every layer: nothing, if
+// none is asked for.
+priv fn find_branches(stack: Stack, p: Printer) -> Vec<Paths> needs { std.tasks.Tasks } fails { Invalid } {
+    let s = p.shell
+    if s.infill == 0 || s.infill >= 100 { return [] }
+    let line = spacing(p.paces[SPARSE].width, s.step)
+    let step = line * 100.0 / s.infill.to_f64()
+    if s.pattern is .Branches { return grow_all(stack, Habit { line, reach: CLOSE_TO * step, lean: s.lean }, p)? }
+    if s.span > 0.0 && s.pattern is .Grid && 2.0 * step > s.span { return grow_ribs(stack, 2.0 * step, line, p)? }
+    []
+}

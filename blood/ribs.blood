@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+// Ribs under a roof. A wide grid saves plastic, but the first solid lines over
+// it would go far over nothing. So under each roof more lines grow between those
+// of the grid, all in one direction, and the solid lines go across them. Each
+// rib starts at two lines of the grid, or at a wall, and grows from both by no
+// more than it may lean, until its halves meet right under the roof. So
+// nothing of it is printed over nothing either, and elsewhere there is no more
+// than the grid.
+//
+// All ribs lie on the same lines on every layer. So a layer of them is only
+// pieces of lines, sorted by where they start.
+namespace slicenv
+
+// Lines that are this close to something are held by it, in millimetres.
+priv const CLOSED: f64 = 0.01
+
+// The pieces of the ribs of a layer: `all` has where each begins and ends, and
+// `starts` which are on a line.
+priv struct Ribs { first: i64 = 0, starts: Vec<u64> = [0], all: Vec<f64> = [] }
+
+// Where the lines at 135 degrees that are `wide` apart meet an outline. Every
+// one that is a line of the grid has a number that `some` divides.
+priv fn rib_hatch(c: Contours, wide: f64, some: i64) -> Hatch {
+    let pts = Vec.with_capacity<Point>(c.points.len())
+    let off = 0.5 * wide * (some - 1).to_f64()
+    for p in c.points { pts.push(Point { x: (p.x - p.y) * HALF_ROOT, y: (p.x + p.y) * HALF_ROOT - off }) }
+    crossings(c, pts, wide)
+}
+
+priv fn pieces_of(r: Ribs, i: i64) -> [f64] {
+    if i < r.first || i - r.first + 1 >= r.starts.len().to_i64() { return r.all.view_of()[0..0] }
+    let k = (i - r.first).to_u64()
+    r.all.view_of()[r.starts[k]..r.starts[k + 1]]
+}
+
+// One line of ribs. `inside` is where it may be, `roof` what has to be held
+// here, and `above` the pieces one layer up, which may stand out by `out`.
+// Lines of the grid cross it every `step`.
+priv fn rib_line(inside: [f64], roof: [f64], above: [f64], step: f64, far: f64, short: f64, mut out: Vec<f64>) {
+    let begin = out.len()
+    for m in 0..inside.len() / 2 {
+        let end = inside[2 * m + 1]
+        let p = inside[2 * m]
+        while p < end {
+            // Up to the next line of the grid.
+            let q = least(((p + CLOSED) / step - 0.5).ceil() * step + 0.5 * step, end)
+            if end - q < CLOSED { q = end }
+            let middle = 0.5 * (p + q)
+            // How far the halves reach.
+            let l = p
+            let r = q
+            for i in 0..above.len() / 2 {
+                let c = most(above[2 * i], p)
+                let d = least(above[2 * i + 1], q)
+                if d - c <= 0.0 { continue }
+                let left = c < p + CLOSED
+                let right = d > q - CLOSED
+                if left && right { l = most(l, middle - far); r = least(r, middle + far) }
+                else if left || (!right && c - p < q - d) { l = most(l, d - far) }
+                else { r = least(r, c + far) }
+            }
+            for i in 0..roof.len() / 2 {
+                let c = most(roof[2 * i], p)
+                let d = least(roof[2 * i + 1], q)
+                if d - c <= 0.0 { continue }
+                if c < middle { l = most(l, least(d, middle)) }
+                if d > middle { r = least(r, most(c, middle)) }
+            }
+            if l >= r - CLOSED { l = q; r = q }
+            if l - p > short || l == q {
+                // On through the line of the grid.
+                if out.len() > begin && out[out.len() - 1] == p { out[out.len() - 1] = l } else { out.push(p); out.push(l) }
+            }
+            if q - r > short { out.push(r); out.push(q) }
+            p = q
+        }
+    }
+}
+
+// The ribs of every layer under roofs over a grid whose lines are `step` apart.
+priv fn grow_ribs(stack: Stack, step: f64, line: f64, p: Printer) -> Vec<Paths> needs { std.tasks.Tasks } fails { Invalid } {
+    let count = stack.of.len()
+    let Rooms { all: rooms, of } = find_rooms(stack, line, p)?
+    let some = (step / p.shell.span).ceil().to_i64()
+    let wide = step / some.to_f64()
+    let hatches = std.tasks.par_map_dynamic(rooms, 4, { r => rib_hatch(r.middles, wide, some) })
+    let far = p.shell.lean * p.shell.step.to_f64() * 0.001
+    let none = Hatch {}
+    let last = Ribs {}
+    let inside: Vec<f64> = []
+    let other: Vec<f64> = []
+    let roof: Vec<f64> = []
+    let all: Vec<Paths> = []
+    for n in 0..count {
+        let k = count - 1 - n
+        let h = hatches[of[k]]
+        let roofed = k + 1 == count || of[k + 1] != of[k]
+        let now = Ribs { first: h.first }
+        let paths = Paths {}
+        if !h.starts.is_empty() {
+            for m in 0..(h.starts.len() - 1) {
+                let i = h.first + m.to_i64()
+                if i % some != 0 {
+                    line_of(h, i, mut inside)
+                    roof.clear()
+                    if roofed {
+                        line_of(if k + 1 == count { none } else { hatches[of[k + 1]] }, i, mut other)
+                        combine(inside, other, true, mut roof)
+                        drop_short(mut roof, line)
+                    }
+                    let from = now.all.len()
+                    rib_line(inside, roof, pieces_of(last, i), step, far, 0.5 * line, mut now.all)
+                    let v = line_at(i, wide) + 0.5 * wide * (some - 1).to_f64()
+                    for j in from / 2..now.all.len() / 2 {
+                        for u in [now.all[2 * j], now.all[2 * j + 1]] { add_printed(mut paths, Point { x: (u + v) * HALF_ROOT, y: (v - u) * HALF_ROOT }) }
+                        end_path(mut paths, 0.5 * line)
+                    }
+                }
+                now.starts.push(now.all.len())
+            }
+        }
+        last = move now
+        all.push(move paths)
+    }
+    // From the first layer up.
+    for i in 0..count / 2 { all.swap(i, count - 1 - i) }
+    all
+}
