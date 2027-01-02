@@ -155,6 +155,9 @@ test("slice draws a shelf in the air with arcs", () => {
   check(as([...post(), ...box(100, 100, 6, 123, 120, 8)]) && !as([...post(), ...box(100, 100, 6, 123, 120, 8)], { arc_overhang_reach: "14" }));
   check(as([...post(), ...box(100, 100, 6, 118, 120, 8), ...box(112, 108, 6, 115, 112, 8, true)]));
   check(as([...post(), ...box(118, 100, 0, 128, 120, 6), ...box(100, 100, 6, 128, 120, 8)]));
+  // The line round a corner this sharp would hang in the air. A wide nozzle has arcs, too.
+  check(as([...post(), ...lift(prism([[100, 100], [110, 100], [119, 100.5], [110, 104], [110, 120], [100, 120]], 2), 6)]));
+  check(!as([...post(), ...box(100, 100, 6, 118, 120, 8)], { nozzle_diameter: "0.8", layer_height: "0.3" }));
 });
 
 test("slice goes up where the last layer ended", () => {

@@ -36,8 +36,11 @@ const LEAST: f64 = 1500.0;
 const EDGE: f64 = 3000.0;
 const NECK: f64 = 1000.0;
 
-/// How far a line goes into the one beside it at its end.
-const INTO: f64 = 100.0;
+/// How far a line goes into the one beside it at its end, in widths of a line.
+const INTO: f64 = 0.25;
+
+/// How far the line round the free edge may be from the others at a corner, in widths of a line.
+const CORNER: f64 = 2.5;
 
 /// If more than that of a shelf lies between two sides, it is a bridge.
 const BRIDGE: f64 = 0.5;
@@ -62,6 +65,16 @@ pub fn find(own: &[Part], below: &[Part], s: &Shore) -> Option<Option<Waves>> {
             Some(p) => std::slice::from_ref(p),
             None => continue,
         };
+        // A sharp tip that only the shelf would hold.
+        let one = std::slice::from_ref(&shelf);
+        let mut tip = false;
+        for p in contours::opened(&contours::without(&left, one)?, 50.0)? {
+            let round = contours::outset(&[p], 100.0)?;
+            tip |= contours::covered(&round, &[below])?.is_empty() && !contours::covered(&round, &[one])?.is_empty();
+        }
+        if tip {
+            continue;
+        }
         if let Some(mut lines) = waves(&shelf, whole, below, s)? {
             // A proved check, together with those that are there.
             let before = out.lines.len();
@@ -106,8 +119,8 @@ fn waves(shelf: &Part, whole: &[Part], below: &[Part], s: &Shore) -> Option<Opti
     }
     let firm = contours::without(whole, one)?;
     // Where the middles of the waves may be: beside the line round the shelf, and beside what is there.
-    let room = contours::covered(&inner(whole, 1.5 * s.line - INTO)?, &[one])?;
-    let room = contours::without(&room, &contours::outset(&firm, s.line / 2.0 - INTO)?)?;
+    let room = contours::covered(&inner(whole, (1.5 - INTO) * s.line)?, &[one])?;
+    let room = contours::without(&room, &contours::outset(&firm, (0.5 - INTO) * s.line)?)?;
     if room.is_empty() {
         return Some(None);
     }
@@ -126,6 +139,7 @@ fn waves(shelf: &Part, whole: &[Part], below: &[Part], s: &Shore) -> Option<Opti
     let sea = contours::joined(&[one, firm.as_slice()].concat())?;
     let mut wet = contours::covered(&strip(&stone, 50.0)?, &[sea.as_slice()])?;
     let mut lines: Vec<Path> = Vec::new();
+    let mut full = false;
     for i in 0..count as usize + 60 {
         // Round every corner, so that the whole wave is just as far from the last one.
         let round = strip(&stone, first + i as f64 * step)?;
@@ -140,6 +154,7 @@ fn waves(shelf: &Part, whole: &[Part], below: &[Part], s: &Shore) -> Option<Opti
         }
         let next = contours::covered(&grown, &[sea.as_slice()])?;
         if some.is_empty() && contours::without(&room, &next)?.is_empty() {
+            full = true;
             break;
         }
         wet = next;
@@ -164,16 +179,20 @@ fn waves(shelf: &Part, whole: &[Part], below: &[Part], s: &Shore) -> Option<Opti
             lines.push(p);
         }
     }
-    if !stick(&lines, &firm, 1.1 * s.step) {
+    if !full || lines.is_empty() {
         return Some(None);
     }
     // Round the free edge, from wall to wall.
-    let border = contours::without(one, &contours::outset(&firm, s.line / 2.0 - INTO)?)?;
+    let border = contours::without(one, &contours::outset(&firm, (0.5 - INTO) * s.line)?)?;
     let mut rim: Vec<Path> = Vec::new();
     for ring in inner(whole, s.line / 2.0)?.iter().flatten() {
         rim.append(&mut clip(ring, &border));
     }
     rim.retain(|p| length(p) > s.line);
+    // Each line next to one before it.
+    if !stick(&lines, &rim, &firm, 1.1 * s.step, CORNER * s.line) {
+        return Some(None);
+    }
     lines.append(&mut rim);
     Some(Some(lines))
 }
@@ -334,27 +353,51 @@ fn clip(ring: &Loop, parts: &[Part]) -> Vec<Path> {
     out
 }
 
-/// Whether every place of each line is within `near` of a line before it, or of what stands on the layer below.
-fn stick(lines: &[Path], firm: &[Part], near: f64) -> bool {
-    let mut there: Vec<(Point, Point)> = Vec::new();
+/// Whether every place of each line is within `near` of a line before it, or of what stands on the layer below, and every
+/// place of `rim` within `corner` of them.
+fn stick(lines: &[Path], rim: &[Path], firm: &[Part], near: f64, corner: f64) -> bool {
+    // Lines and their frames, so that only the near ones have to be looked at.
+    let mut there: Vec<(Path, [i64; 4])> = Vec::new();
     for r in firm.iter().flatten() {
         for k in 0..r.len() {
-            there.push((r[k], r[(k + 1) % r.len()]));
+            let p = vec![r[k], r[(k + 1) % r.len()]];
+            let f = frame(&p);
+            there.push((p, f));
         }
     }
-    for p in lines {
+    for (n, p) in lines.iter().chain(rim).enumerate() {
+        let near = if n < lines.len() { near } else { corner };
+        let wide = near.ceil() as i64;
+        let all = frame(p);
+        let by: Vec<&(Path, [i64; 4])> = there.iter().filter(|t| meet(&t.1, &all, wide)).collect();
         for i in 1..p.len() {
             let (a, b) = (p[i - 1], p[i]);
+            let here = frame(&[a, b]);
+            let by: Vec<(Point, Point)> = by.iter().filter(|t| meet(&t.1, &here, wide)).flat_map(|t| (1..t.0.len()).map(|k| (t.0[k - 1], t.0[k]))).filter(|q| meet(&frame(&[q.0, q.1]), &here, wide)).collect();
             let count = (far(a, b) / 200.0).ceil().max(1.0) as usize;
             for k in 0..count + 1 {
                 let t = k as f64 / count as f64;
                 let q = (a.0 + ((b.0 - a.0) as f64 * t).round() as i64, a.1 + ((b.1 - a.1) as f64 * t).round() as i64);
-                if !there.iter().any(|&(c, d)| contours::beside(q, c, d, near)) {
+                if !by.iter().any(|&(c, d)| contours::beside(q, c, d, near)) {
                     return false;
                 }
             }
         }
-        there.extend((1..p.len()).map(|i| (p[i - 1], p[i])));
+        if n < lines.len() {
+            there.push((p.clone(), all));
+        }
     }
     true
+}
+
+fn frame(p: &[Point]) -> [i64; 4] {
+    let mut f = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+    for q in p {
+        f = [f[0].min(q.0), f[1].min(q.1), f[2].max(q.0), f[3].max(q.1)];
+    }
+    f
+}
+
+fn meet(a: &[i64; 4], b: &[i64; 4], near: i64) -> bool {
+    a[0] - near <= b[2] && b[0] - near <= a[2] && a[1] - near <= b[3] && b[1] - near <= a[3]
 }
