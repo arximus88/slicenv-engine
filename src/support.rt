@@ -173,8 +173,8 @@ fn root(group: &[usize], mut i: usize) -> usize {
     i
 }
 
-/// `shapes[of[k]]` are the parts of layer `k`. The support stays in `plate` and out of `closed`.
-pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], closed: &[Part]) -> Option<Support> {
+/// `shapes[of[k]]` are the parts of layer `k`, of which `shelves[k]` need no support. The support stays in `plate` and out of `closed`.
+pub fn find(shapes: &[Vec<Part>], of: &[usize], shelves: &[&[Part]], need: &Need, frame: [i64; 4], closed: &[Part]) -> Option<Support> {
     let plate = &[vec![vec![(frame[0], frame[1]), (frame[2], frame[1]), (frame[2], frame[3]), (frame[0], frame[3])]]];
     let n = of.len();
     let least = if need.tree.is_some() { TIP } else { SMALL };
@@ -185,7 +185,11 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
     let new: Vec<usize> = (need.above + 1..n).filter(|&k| of[k] != of[k - 1]).collect();
     let mut over: Vec<Vec<Part>> = Vec::new();
     for parts in threads::all(new.len(), |i| {
-        let steady = contours::outset(&shapes[of[new[i] - 1]], need.reach)?;
+        let mut steady = contours::outset(&shapes[of[new[i] - 1]], need.reach)?;
+        if let Some(s) = shelves.get(new[i]).filter(|s| !s.is_empty()) {
+            steady.append(&mut contours::outset(s, need.reach.max(20.0))?);
+            steady = contours::joined(&steady)?;
+        }
         // Less than 0.02 mm is only rounding.
         contours::opened(&contours::without(&shapes[of[new[i]]], &steady)?, 10.0)
     }) {

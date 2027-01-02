@@ -12,6 +12,7 @@ use crate::order::{plan, Cost, Line};
 use crate::spread::{self, Wide};
 use crate::support::{self, Joints, Need};
 use crate::tree::Growth;
+use crate::waves::Shore;
 use crate::template::{self, Names, Value};
 use crate::{infill, route, threads, uncrossed, gap_width, heights, mm, Beads, InnerBridge, plastic, spacing, survey, Drawing, Layers, Model, Painter, Pattern, Settings, Widths, AHEAD, LIMIT};
 use std::collections::HashSet;
@@ -345,6 +346,8 @@ pub struct Printer {
     flow: f64,
     /// The same for bridges, on top of that.
     bridge_flow: f64,
+    /// How fast lines in the air are printed.
+    wave_speed: f64,
     inner_bridge_flow: f64,
     /// Whether the lines right above sparse infill are round threads as wide as the nozzle, and not flat.
     threads: bool,
@@ -718,6 +721,12 @@ impl Printer {
             behind: matches!(c.first("ensure_vertical_shell_thickness"), "" | "1" | "ensure_all" | "ensure_moderate"),
             along: c.first("detect_narrow_internal_solid_infill") != "0",
             small: c.or("minimum_sparse_infill_area", 0.0, 1.0e5, infill::SMALL / 1.0e6)? * 1.0e6,
+            shore: if c.on("arc_overhangs") {
+                let line = nozzle_width * 1000.0;
+                Some(Shore { line, step: 0.875 * line, reach: c.or("arc_overhang_reach", 2.0, 50.0, 10.0)? * 1000.0 })
+            } else {
+                None
+            },
             lean: c.or("lightning_overhang_angle", 5.0, 80.0, 45.0)?.to_radians().tan(),
             sparse: match c.first("sparse_infill_pattern") {
                 "grid" => Pattern::Grid,
@@ -998,6 +1007,7 @@ impl Printer {
             lift_speed: if lift_speed > 0.0 { lift_speed.min(lift_limit) } else { travel.speed.min(lift_limit) },
             melt: if melt > 0.0 { melt } else { f64::MAX },
             flow: c.or("filament_flow_ratio", 0.1, 3.0, 1.0)? * c.or("print_flow_ratio", 0.1, 3.0, 1.0)?,
+            wave_speed: c.or("arc_overhang_speed", 0.5, 50.0, 2.0)?,
             bridge_flow: c.or("bridge_flow", 0.1, 3.0, 1.0)?,
             inner_bridge_flow: c.or("internal_bridge_flow", 0.1, 3.0, 1.0)?,
             threads,
@@ -1759,6 +1769,25 @@ impl<'a> Pen<'a> {
         Ok(())
     }
 
+    /// Prints lines in the air, one after the other, each beside the last one.
+    fn waves(&mut self, all: &[Path], height: u64) -> Result<(), String> {
+        let (width, speed) = match &self.p.set.shore {
+            Some(s) if !all.is_empty() => (s.line.round() as u64, self.p.wave_speed),
+            _ => return Ok(()),
+        };
+        self.steps.push(Step::Text(format!("; FEATURE: Bridge\n; LINE_WIDTH: {}\n", mm(width as i64))));
+        self.steps.push(Step::Fan(true));
+        for p in all {
+            self.travel(p[0], false);
+            self.draw(p, &vec![(speed, false); p.len() - 1], "Bridge", width, height)?;
+            self.way = p.iter().rev().copied().collect();
+        }
+        self.steps.push(Step::Fan(false));
+        self.beside_inner = false;
+        self.on_support = false;
+        Ok(())
+    }
+
     /// Prints lines whose width changes on the way: gaps, or walls in thin places.
     fn strips(&mut self, now: &Drawing, all: &[Strip], thin: bool, height: u64, below: Option<&Overhang>) -> Result<(), String> {
         let feature = if thin { "Outer wall" } else { "Gap infill" };
@@ -2207,6 +2236,9 @@ const APART: f64 = 400.0;
 /// How many seconds longer that may take than pulling back: each time that is not done is a hair less.
 const DETOUR: f64 = 0.05;
 
+/// How many layers over a shelf in the air are slow, and how fast they are at the most, in mm/s.
+const CALM: (usize, f64) = (3, 40.0);
+
 /// A way from an inner wall to the visible one that is shorter needs no pulling back.
 const BESIDE: f64 = 3000.0;
 
@@ -2503,7 +2535,7 @@ fn free(now: &Drawing, round: &[Loop], body: &[Vec<Point>], skin: &[Vec<Point>])
     let mut fill: Vec<(&'static str, Vec<Loop>)> = now.fill.iter().map(|f| (f.0, all(&f.1))).collect();
     fill.push(("Support", all(body)));
     fill.push(("Support interface", all(skin)));
-    uncrossed(&Drawing { outer: all(&now.outer).into_iter().chain(all(round)).collect(), inner: all(&now.inner), fill, gaps: now.gaps.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), thin: now.thin.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), sets: now.sets, wide: Arc::default() })
+    uncrossed(&Drawing { outer: all(&now.outer).into_iter().chain(all(round)).collect(), inner: all(&now.inner), fill, gaps: now.gaps.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), thin: now.thin.iter().map(|g| (all(std::slice::from_ref(&g.0)).swap_remove(0), Vec::new())).collect(), sets: now.sets, wide: Arc::default(), waves: all(&now.waves) })
 }
 
 /// The box round some points.
@@ -2580,7 +2612,7 @@ fn divide(now: &Drawing, parts: &[Part]) -> Vec<(usize, Drawing)> {
         let within = (0..parts.len()).find(|&i| beside(p, frames[i]) == 0.0 && contours::holds(&parts[i], p));
         within.unwrap_or_else(|| (0..parts.len()).min_by(|&i, &j| beside(p, frames[i]).total_cmp(&beside(p, frames[j]))).unwrap_or(0))
     };
-    let mut out: Vec<Drawing> = parts.iter().map(|_| Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: now.sets, wide: now.wide.clone() }).collect();
+    let mut out: Vec<Drawing> = parts.iter().map(|_| Drawing { outer: Vec::new(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: now.sets, wide: now.wide.clone(), waves: Vec::new() }).collect();
     for l in now.outer.iter().filter(|l| !l.is_empty()) {
         out[of(l[0])].outer.push(l.clone());
     }
@@ -2605,7 +2637,10 @@ fn divide(now: &Drawing, parts: &[Part]) -> Vec<(usize, Drawing)> {
         out[of(g.0[0])].thin.push(g.clone());
     }
     let mut out: Vec<(usize, Drawing)> = out.into_iter().enumerate().collect();
-    out.retain(|(_, d)| !(d.outer.is_empty() && d.inner.is_empty() && d.gaps.is_empty() && d.thin.is_empty() && d.fill.iter().all(|f| f.1.is_empty())));
+    for l in now.waves.iter().filter(|l| !l.is_empty()) {
+        out[of(l[0])].1.waves.push(l.clone());
+    }
+    out.retain(|(_, d)| !(d.waves.is_empty() && d.outer.is_empty() && d.inner.is_empty() && d.gaps.is_empty() && d.thin.is_empty() && d.fill.iter().all(|f| f.1.is_empty())));
     out
 }
 
@@ -2800,7 +2835,7 @@ fn apart(brim: &[Loop], skirt: &[Loop]) -> Result<(), String> {
     let all = |loops: &[Loop], low: i64| -> Vec<Loop> { loops.iter().map(|l| l.iter().map(|p| (p.0 - low, p.1 - low)).collect()).collect() };
     // They may go below 0, where the check cannot follow.
     let low = brim.iter().chain(skirt.iter()).flatten().map(|p| p.0.min(p.1)).min().unwrap_or(0);
-    if uncrossed(&Drawing { outer: all(brim, low), inner: all(skirt, low), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: 1, wide: Arc::default() }) {
+    if uncrossed(&Drawing { outer: all(brim, low), inner: all(skirt, low), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: 1, wide: Arc::default(), waves: Vec::new() }) {
         Ok(())
     } else {
         Err("the lines of the skirt or the brim cross".to_string())
@@ -2937,7 +2972,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let mut hold = None;
     if let Some(s) = &p.support {
         let closed = p.exclude.map(|e| box_of(e, -500)).unwrap_or(Vec::new());
-        match support::find(&layers.shapes, &layers.of, &s.0, [p.plate[0] - left + 500, p.plate[1] - front + 500, p.plate[2] - left - 500, p.plate[3] - front - 500], &closed) {
+        match support::find(&layers.shapes, &layers.of, &layers.waves.iter().map(|w| w.as_ref().map(|w| w.shelves.as_slice()).unwrap_or(&[])).collect::<Vec<&[Part]>>(), &s.0, [p.plate[0] - left + 500, p.plate[1] - front + 500, p.plate[2] - left - 500, p.plate[3] - front - 500], &closed) {
             Some(found) => {
                 let high = if p.skirt.loops > 0 { p.skirt.layers.max(1).min(count) } else { 1 };
                 for k in 0..high {
@@ -3274,6 +3309,8 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             }
             let hidden: Vec<(&'static str, &[Path])> = island.fill.iter().filter(|f| mixes(f.0)).map(|f| (f.0, f.1.as_slice())).collect();
             pen.inside(island, &hidden, w, h)?;
+            // What they start from has to be there.
+            pen.waves(&island.waves, h)?;
             if label != 0 && closes {
                 pen.border(end);
             }
@@ -3287,7 +3324,9 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
         }
 
         // A layer that would take too little time to cool gets slower lines, the fastest first.
-        let mut cap = f64::MAX;
+        // On a thin shelf the next layers are slow as well, or their heat bends it.
+        let calm = (1..CALM.0 + 1).any(|i| k >= i && layers.wave(k - i).is_some());
+        let mut cap = if calm { CALM.1 } else { f64::MAX };
         if p.slow_down && seconds(&pen.steps, cap) < p.short {
             let (mut slow, mut fast) = (p.slowest, 2000.0);
             for _ in 0..40 {
@@ -3298,10 +3337,11 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
                     slow = middle;
                 }
             }
-            cap = slow;
+            cap = slow.min(cap);
         }
         let normal = p.fan(k, seconds(&pen.steps, cap));
-        let bridge = if k < p.fan_from { normal } else { ramp(k, p.fan_bridge.unwrap_or(0.0), p.fan_from, p.fan_full).max(normal) };
+        let waves = layers.wave(k).is_some();
+        let bridge = if waves { 100.0 } else if k < p.fan_from { normal } else { ramp(k, p.fan_bridge.unwrap_or(0.0), p.fan_from, p.fan_full).max(normal) };
         let mut speed = 0;
         for s in &pen.steps {
             match s {
@@ -3396,6 +3436,10 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     p.done(100);
     // The model always goes onto the plate.
     let moved = if model.low[2] == 0 { String::new() } else { format!("\"moved_z_mm\":{},", mm(-model.low[2])) };
-    println!("{{{}{}\"layers\":{},\"seconds\":{},\"filament_mm\":{:.2},\"ignored\":[{}],\"triangles\":{}}}", moved, air, count, total.round() as u64, used, ignored, model.tris.len());
+    let arcs = match layers.waves.iter().flatten().map(|w| w.shelves.len()).sum::<usize>() {
+        0 => String::new(),
+        n => format!("\"arcs\":{},", n),
+    };
+    println!("{{{}{}{}\"layers\":{},\"seconds\":{},\"filament_mm\":{:.2},\"ignored\":[{}],\"triangles\":{}}}", moved, air, arcs, count, total.round() as u64, used, ignored, model.tris.len());
     Ok(())
 }

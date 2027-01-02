@@ -29,6 +29,7 @@ mod support;
 mod template;
 mod threads;
 mod tree;
+mod waves;
 
 use std::process::ExitCode;
 
@@ -37,6 +38,7 @@ use std::sync::Arc;
 use gaps::Strip;
 use spread::Wide;
 use infill::{Path, Places};
+use waves::{Shore, Waves};
 
 /// How far, in micrometres, points may be outside of the model.
 const EDGE: i64 = 7000;
@@ -107,6 +109,8 @@ struct Settings {
     /// Whether narrow solid places get lines along them instead of across.
     along: bool,
     sparse: Pattern,
+    /// How shelves are printed without a support, if they are.
+    shore: Option<Shore>,
     /// How far its branches may stand out over the last layer, if that is 1 high.
     lean: f64,
     /// Smaller places for sparse infill are solid, in square micrometres.
@@ -494,6 +498,8 @@ struct Drawing {
     sets: usize,
     /// The pieces of inner walls that are wider than the others.
     wide: Arc<Vec<Wide>>,
+    /// Lines in the air that stick to each other, in this order.
+    waves: Vec<Path>,
 }
 
 /// Leaves out the gaps that cross a line of `d`, which has none itself. Halves that pass need no closer look.
@@ -627,7 +633,7 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
     }
     if details.len() > 1 {
         // Details of two parts that touch may overlap by a micrometre or two, because each part is rounded on its own.
-        let mut lines = Drawing { outer: details.iter().flatten().cloned().collect(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: 1, wide: Arc::default() };
+        let mut lines = Drawing { outer: details.iter().flatten().cloned().collect(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: 1, wide: Arc::default(), waves: Vec::new() };
         if !uncrossed(&lines) {
             outer.retain(|l| !lines.outer.contains(l));
             lines.outer = contours::joined(&details)?.into_iter().flatten().collect();
@@ -635,7 +641,7 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
         }
     }
     gaps.extend(narrow.iter().flat_map(|p| gaps::calm(&gaps::middle(p, GAP_LENGTH, GAP_WIDTH), spacing(w.inner, height))));
-    Some((Drawing { outer, inner, fill: Vec::new(), gaps, thin: single, sets: 1, wide: Arc::default() }, full_places))
+    Some((Drawing { outer, inner, fill: Vec::new(), gaps, thin: single, sets: 1, wide: Arc::default(), waves: Vec::new() }, full_places))
 }
 
 /// Splits `parts` into places for walls `line` wide on both sides, and lines through the middle of the places that are
@@ -992,6 +998,11 @@ fn edges(d: &Drawing, one: Option<usize>) -> Vec<Seg> {
             }
         }
     }
+    for p in &d.waves {
+        for i in 1..p.len() {
+            out.push((up(p[i - 1].0), up(p[i - 1].1), up(p[i].0), up(p[i].1)));
+        }
+    }
     for (p, _) in d.gaps.iter().chain(d.thin.iter()) {
         for i in 1..p.len() {
             out.push((up(p[i - 1].0), up(p[i - 1].1), up(p[i].0), up(p[i].1)));
@@ -1081,8 +1092,16 @@ struct Layers {
     of: Vec<usize>,
     /// The same, but shapes that differ only by rounding are one.
     like: Vec<usize>,
+    /// The shelves of each layer that hold themselves.
+    waves: Vec<Option<Waves>>,
     open_chains: usize,
     open_layers: usize,
+}
+
+impl Layers {
+    fn wave(&self, k: usize) -> Option<&Waves> {
+        self.waves.get(k).and_then(|w| w.as_ref())
+    }
 }
 
 /// The contours of some layers that follow each other.
@@ -1202,7 +1221,7 @@ fn survey(model: &Model, set: &Settings) -> Result<Layers, String> {
     let found = threads::all(slabs as usize, |i| cut(model, set, &order, &high, layers * i as u64 / slabs, layers * (i as u64 + 1) / slabs));
     // Straight sides give the same contours on many layers in a row: they share a shape. Others differ
     // only by rounding, and `like` has the first shape that is like it: the infill needs no more.
-    let mut all = Layers { shapes: Vec::new(), labels: Vec::new(), of: Vec::new(), like: Vec::new(), open_chains: 0, open_layers: 0 };
+    let mut all = Layers { shapes: Vec::new(), labels: Vec::new(), of: Vec::new(), like: Vec::new(), waves: Vec::new(), open_chains: 0, open_layers: 0 };
     let mut last: Vec<Loop> = Vec::new();
     for slab in found {
         let slab = slab?;
@@ -1228,6 +1247,15 @@ fn survey(model: &Model, set: &Settings) -> Result<Layers, String> {
         like.push(same.unwrap_or(new));
     }
     all.like = all.of.iter().map(|&s| like[s]).collect();
+    if let Some(shore) = &set.shore {
+        let none: &[Part] = &[];
+        for found in threads::all(all.of.len(), |k| {
+            if k == 0 || all.like[k] == all.like[k - 1] { Some(None) } else { waves::find(&all.shapes[all.of[k]], if k > 0 { &all.shapes[all.of[k - 1]] } else { none }, shore) }
+        }) {
+            // What does not come out right is printed as ever.
+            all.waves.push(found.unwrap_or(None));
+        }
+    }
     Ok(all)
 }
 
@@ -1348,7 +1376,8 @@ impl<'a> Painter<'a> {
     /// Everything that the walls of layer `k` depend on.
     fn wall_key(&self, k: usize) -> (usize, bool, usize) {
         let like = &self.layers.like;
-        (self.layers.of[k], k == 0, if !self.lone(k) { usize::MAX } else if k + 1 < like.len() { like[k + 1] } else { usize::MAX - 1 })
+        // With shelves it is as if the shape was another one.
+        (self.layers.of[k] + if self.layers.wave(k).is_some() { self.layers.shapes.len() } else { 0 }, k == 0, if !self.lone(k) { usize::MAX } else if k + 1 < like.len() { like[k + 1] } else { usize::MAX - 1 })
     }
 
     fn walls(&self, k: usize) -> Result<Walls, String> {
@@ -1359,6 +1388,12 @@ impl<'a> Painter<'a> {
         let mut parts: &[Part] = &layers.shapes[layers.of[k]];
         // The infill needs less precision than the walls.
         let mut round: &[Part] = &layers.shapes[of[k]];
+        if let Some(w) = layers.wave(k) {
+            // The shelves have lines of their own.
+            let firm: &Vec<Part> = pulled.insert(w.firm.clone());
+            parts = firm;
+            round = firm;
+        }
         if k == 0 && set.foot > 0 {
             let mut less: Vec<Part> = Vec::new();
             for part in parts {
@@ -1414,7 +1449,7 @@ impl<'a> Painter<'a> {
         let of = &self.layers.like;
         let below = self.set.bottom.max(1) as usize;
         let shape = |i: usize| if i < below || i - below >= of.len() { usize::MAX } else { of[i - below] };
-        k > 1 && w.counts == v.counts && w.filled == v.filled && (0..below + self.set.top.max(1) as usize + 1).all(|i| shape(k + i) == shape(k - 1 + i))
+        k > 1 && self.layers.wave(k).is_none() && self.layers.wave(k - 1).is_none() && w.counts == v.counts && w.filled == v.filled && (0..below + self.set.top.max(1) as usize + 1).all(|i| shape(k + i) == shape(k - 1 + i))
     }
 
     fn places(&self, k: usize, walls: &Walls) -> Result<Places, String> {
@@ -1455,7 +1490,7 @@ impl<'a> Painter<'a> {
     /// The lines of layer `k`, after a proved check that they do not cross.
     fn together(&self, k: usize, walls: &Walls, places: &Places, below: Option<&Places>, fill: &Fill) -> Result<Drawing, String> {
         let w = &walls.lines;
-        let mut now = Drawing { outer: w.outer.clone(), inner: w.inner.clone(), fill: fill.lines.clone(), gaps: w.gaps.iter().chain(places.strips.iter()).chain(fill.strips.iter()).cloned().collect(), thin: w.thin.clone(), sets: w.sets, wide: w.wide.clone() };
+        let mut now = Drawing { outer: w.outer.clone(), inner: w.inner.clone(), fill: fill.lines.clone(), gaps: w.gaps.iter().chain(places.strips.iter()).chain(fill.strips.iter()).cloned().collect(), thin: w.thin.clone(), sets: w.sets, wide: w.wide.clone(), waves: self.layers.wave(k).map(|w| w.lines.clone()).unwrap_or(Vec::new()) };
         // Where that is enough, the inner walls get wider instead of a line between them.
         let most = self.set.beads.as_ref().map(|b| b.spread).unwrap_or(0.0);
         if most > 0.0 && !now.gaps.is_empty() && !now.inner.is_empty() {
@@ -1479,7 +1514,7 @@ impl<'a> Painter<'a> {
             }
             if tries == 1 {
                 let fill = now.fill.clone();
-                let mut both = Drawing { outer: Vec::new(), inner: Vec::new(), fill, gaps: Vec::new(), thin: Vec::new(), sets: now.sets, wide: Arc::default() };
+                let mut both = Drawing { outer: Vec::new(), inner: Vec::new(), fill, gaps: Vec::new(), thin: Vec::new(), sets: now.sets, wide: Arc::default(), waves: Vec::new() };
                 now.gaps = free_gaps(&mut both, std::mem::take(&mut now.gaps));
             } else if tries > 1 {
                 now.gaps.clear();
@@ -1724,7 +1759,7 @@ fn main() -> ExitCode {
         return usage();
     }
     let widths = Widths::all(420);
-    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, wider: 0.0, wider_holes: 0.0, infill: None, top: 4, bottom: 3, bridge: None, inner_bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false, beads: None, behind: false, along: false, sparse: Pattern::Lines, lean: 1.0, small: infill::SMALL };
+    let mut set = Settings { first: 200, layer: 200, walls: 1, first_widths: widths, widths, foot: 0, wider: 0.0, wider_holes: 0.0, infill: None, top: 4, bottom: 3, bridge: None, inner_bridge: None, single_top: false, single_bottom: false, lone_top: false, lone_first: false, beads: None, behind: false, along: false, sparse: Pattern::Lines, shore: None, lean: 1.0, small: infill::SMALL };
     let (mut width, mut inner_width) = (420, None);
     let mut i = 4;
     while i < args.len() {

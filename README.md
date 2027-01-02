@@ -77,6 +77,8 @@ The time comes from the speeds, accelerations and jerks of the printer. `M73` te
 
 With `enable_support`, what hangs over further than `support_threshold_angle` allows gets an upright support, down to the plate or to the part: lines far apart, closer ones in the top layers, and gaps of whole layers above and below. Tree supports have the same roof on thin branches, which lean round the part, meet and get thicker on the way down. They stand on the part only where they cannot reach the plate. A branch is drawn in one go where that is possible, first its inside and then the line round it.
 
+**Arc overhangs** are an experiment of ours, off by default, and no printer has tried them yet. With `arc_overhangs`, a flat shelf that holds on to the part on one side and ends in the air gets no support. Lines in the shape of waves grow from the part outwards, each one pressed against the side of the one before, and one line along the free edge closes them. `arc_overhang_reach` is how far a shelf may stick out, 10 mm unless set, and `arc_overhang_speed` how fast the waves go, 2 mm/s. The fan is at full speed there, and the next three layers are slow. Every line is checked to lie next to an earlier one and to cross none; a shelf that fails gets supports as usual.
+
 With `auto_brim`, only things that are over 6 times as high as their foot is wide, or that stand on less than 50 mm², get a brim. This rule is ours, so its width is not the same as in OrcaSlicer.
 
 With `enable_arc_fitting`, at least four lines in a row that stay within 0.012 mm of a circle are written as one arc (`G2`, `G3`).
