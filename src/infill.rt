@@ -46,10 +46,13 @@ pub fn places(inner: &[Part], near: &[&[Part]], hulls: &[&[Part]], above: &[Part
     let open = contours::without(inner, &contours::covered(inner, near)?)?;
     let mut open = contours::opened(&open, half)?;
     if !hulls.is_empty() {
-        let mut seen = Vec::new();
-        for part in open {
-            let one = std::slice::from_ref(&part);
-            if contours::area(&part) >= CRUMB * line || !contours::opened(&contours::without(one, &contours::covered(one, hulls)?)?, 10.0)?.is_empty() {
+        let bare = |some: &[Part]| contours::opened(&contours::without(some, &contours::covered(some, hulls)?)?, 10.0);
+        let (mut seen, small): (Vec<Part>, Vec<Part>) = open.into_iter().partition(|part| contours::area(part) >= CRUMB * line);
+        // Most layers have none, so all are looked at together before each one is.
+        let found: Vec<_> = bare(&small)?.iter().map(contours::frame).collect();
+        for part in small {
+            let frame = contours::frame(&part);
+            if found.iter().any(|&f| contours::overlap(f, frame, 10)) && !bare(std::slice::from_ref(&part))?.is_empty() {
                 seen.push(part);
             }
         }

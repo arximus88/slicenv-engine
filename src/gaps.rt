@@ -20,13 +20,20 @@ struct Triangle {
     /// Counterclockwise. Side `i` is across from corner `i`.
     at: [usize; 3],
     beside: [usize; 3],
-    alive: bool,
+    /// Until this point was added.
+    until: usize,
 }
 
 struct Net {
     points: Vec<Point>,
     all: Vec<Triangle>,
     last: usize,
+    /// The triangles that the last point took away, and the sides round them.
+    hole: Vec<usize>,
+    rim: Vec<(usize, usize, usize)>,
+    /// Which side of the rim starts and which ends at each point, if it is on the rim.
+    starts: Vec<usize>,
+    ends: Vec<usize>,
 }
 
 fn turn(a: Point, b: Point, c: Point) -> i128 {
@@ -40,6 +47,14 @@ fn rounds(a: Point, b: Point, c: Point, p: Point) -> bool {
         (x, y, x * x + y * y)
     };
     let (a, b, c) = (row(a), row(b), row(c));
+    // Mostly the sign is clear without the long numbers.
+    let near = |q: (i128, i128, i128)| (q.0 as i64 as f64, q.1 as i64 as f64, q.2 as i64 as f64);
+    let (d, e, f) = (near(a), near(b), near(c));
+    let sum = d.2 * (e.0 * f.1 - e.1 * f.0) - e.2 * (d.0 * f.1 - d.1 * f.0) + f.2 * (d.0 * e.1 - d.1 * e.0);
+    let size = d.2 * ((e.0 * f.1).abs() + (e.1 * f.0).abs()) + e.2 * ((d.0 * f.1).abs() + (d.1 * f.0).abs()) + f.2 * ((d.0 * e.1).abs() + (d.1 * e.0).abs());
+    if sum.abs() > 1.0e-14 * size {
+        return sum > 0.0;
+    }
     a.2 * (b.0 * c.1 - b.1 * c.0) - b.2 * (a.0 * c.1 - a.1 * c.0) + c.2 * (a.0 * b.1 - a.1 * b.0) > 0
 }
 
@@ -48,7 +63,8 @@ impl Net {
     fn new(low: Point, high: Point) -> Net {
         let d = (high.0 - low.0).max(high.1 - low.1) + 1000;
         let points = vec![(low.0 - 4 * d, low.1 - 3 * d), (high.0 + 5 * d, low.1 - 3 * d), (low.0, high.1 + 6 * d)];
-        Net { points, all: vec![Triangle { at: [0, 1, 2], beside: [NONE; 3], alive: true }], last: 0 }
+        let all = vec![Triangle { at: [0, 1, 2], beside: [NONE; 3], until: NONE }];
+        Net { points, all, last: 0, hole: Vec::new(), rim: Vec::new(), starts: vec![0; 3], ends: vec![0; 3] }
     }
 
     /// Adds a point. None if there is one already.
@@ -85,52 +101,48 @@ impl Net {
         }
         let new = self.points.len();
         self.points.push(p);
+        self.starts.push(0);
+        self.ends.push(0);
         // All triangles with the point in their circle go, and it is joined to the edge of the hole.
-        self.all[t].alive = false;
-        let mut hole = vec![t];
-        let mut rim: Vec<(usize, usize, usize)> = Vec::new();
+        self.all[t].until = new;
+        self.hole.clear();
+        self.hole.push(t);
+        self.rim.clear();
         let mut at = 0;
-        while at < hole.len() {
-            let h = hole[at];
+        while at < self.hole.len() {
+            let h = self.hole[at];
             at += 1;
             for i in 0..3 {
                 let other = self.all[h].beside[i];
                 let (a, b) = (self.all[h].at[(i + 1) % 3], self.all[h].at[(i + 2) % 3]);
                 if other != NONE {
-                    if !self.all[other].alive {
+                    if self.all[other].until == new {
                         // It is in the hole as well.
-                        if hole.contains(&other) {
-                            continue;
-                        }
-                    } else {
+                        continue;
+                    }
+                    if self.all[other].until == NONE {
                         let c = self.all[other].at;
                         if rounds(self.points[c[0]], self.points[c[1]], self.points[c[2]], p) {
-                            self.all[other].alive = false;
-                            hole.push(other);
+                            self.all[other].until = new;
+                            self.hole.push(other);
                             continue;
                         }
                     }
                 }
-                rim.push((a, b, other));
+                self.starts[a] = self.rim.len();
+                self.ends[b] = self.rim.len();
+                self.rim.push((a, b, other));
             }
         }
         // The triangle that starts at corner `a` of the rim ends where the next one starts.
         let first = self.all.len();
-        for i in 0..rim.len() {
-            let (a, b, other) = rim[i];
-            let (mut after, mut before) = (NONE, NONE);
-            for j in 0..rim.len() {
-                if rim[j].0 == b {
-                    after = first + j;
-                }
-                if rim[j].1 == a {
-                    before = first + j;
-                }
-            }
-            if after == NONE || before == NONE {
+        for i in 0..self.rim.len() {
+            let (a, b, other) = self.rim[i];
+            let (after, before) = (self.starts[b], self.ends[a]);
+            if after >= self.rim.len() || before >= self.rim.len() || self.rim[after].0 != b || self.rim[before].1 != a {
                 return None;
             }
-            self.all.push(Triangle { at: [new, a, b], beside: [other, after, before], alive: true });
+            self.all.push(Triangle { at: [new, a, b], beside: [other, first + after, first + before], until: NONE });
             if other != NONE {
                 for k in 0..3 {
                     let c = self.all[other].at[k];
@@ -197,7 +209,7 @@ pub fn middle(part: &Part, least: f64, narrow: f64) -> Vec<Strip> {
     for tries in 0..9 {
         sides.clear();
         for (t, tri) in net.all.iter().enumerate() {
-            if tri.alive {
+            if tri.until == NONE {
                 for i in 0..3 {
                     sides.push((tri.at[(i + 1) % 3], tri.at[(i + 2) % 3], t));
                 }

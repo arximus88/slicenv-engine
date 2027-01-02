@@ -647,22 +647,45 @@ fn push_parts(edges: &mut Vec<Edge>, parts: &[Part], turns: i64) {
     }
 }
 
+/// Further apart than this, in micrometres, loops have nothing to do with each other.
+const NEAR: i64 = 10;
+
+/// The same for the loops of `parts` that come near `a`. The others make no difference there.
+fn push_near(edges: &mut Vec<Edge>, parts: &[Part], turns: i64, a: &[Part]) {
+    let all = a.iter().fold(NOWHERE, |b, part| wider(b, frame(part)));
+    for part in parts {
+        if overlap(frame(part), all, NEAR) {
+            for p in part {
+                if overlap(bounds(p), all, NEAR) {
+                    push_loop(edges, p, turns);
+                }
+            }
+        }
+    }
+}
+
 /// The places that are in both.
 fn common(a: &[Part], b: &[Part]) -> Option<Vec<Part>> {
     let mut edges = Vec::new();
-    push_parts(&mut edges, a, 1);
-    push_parts(&mut edges, b, 1);
+    push_near(&mut edges, a, 1, b);
+    if edges.is_empty() {
+        return Some(Vec::new());
+    }
+    push_near(&mut edges, b, 1, a);
     Some(resolve(edges, Rule::AtLeast(2))?.parts)
 }
 
-/// The places of `a` that every one of `others` covers.
+/// The places of `a` that every one of `others` covers. One after another: layers that are almost the same cross
+/// each other in thousands of places, mostly where `a` is not.
 pub fn covered(a: &[Part], others: &[&[Part]]) -> Option<Vec<Part>> {
-    let mut edges = Vec::new();
-    push_parts(&mut edges, a, 1);
+    let mut left = a.to_vec();
     for parts in others {
-        push_parts(&mut edges, parts, 1);
+        if left.is_empty() {
+            break;
+        }
+        left = common(&left, parts)?;
     }
-    Some(resolve(edges, Rule::AtLeast(others.len() as i64 + 1))?.parts)
+    Some(left)
 }
 
 /// The places of `a` that are not in `b`.
@@ -672,7 +695,7 @@ pub fn without(a: &[Part], b: &[Part]) -> Option<Vec<Part>> {
     }
     let mut edges = Vec::new();
     push_parts(&mut edges, a, 1);
-    push_parts(&mut edges, b, -1);
+    push_near(&mut edges, b, -1, a);
     Some(resolve(edges, Rule::AtLeast(1))?.parts)
 }
 
@@ -744,11 +767,19 @@ pub fn round(part: &Part) -> f64 {
 
 /// The box round a part.
 pub fn frame(part: &Part) -> [i64; 4] {
-    let mut b = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
-    for p in part.iter().flatten() {
-        b = [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)];
-    }
-    b
+    part.iter().fold(NOWHERE, |b, p| wider(b, bounds(p)))
+}
+
+const NOWHERE: [i64; 4] = [i64::MAX, i64::MAX, i64::MIN, i64::MIN];
+
+/// The box round a loop.
+pub fn bounds(ring: &Loop) -> [i64; 4] {
+    ring.iter().fold(NOWHERE, |b, p| [b[0].min(p.0), b[1].min(p.1), b[2].max(p.0), b[3].max(p.1)])
+}
+
+/// The box round two others.
+fn wider(a: [i64; 4], b: [i64; 4]) -> [i64; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
 }
 
 /// Whether two boxes are no more than `far` apart.

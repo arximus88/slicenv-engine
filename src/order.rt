@@ -66,6 +66,18 @@ impl Cost {
     }
 }
 
+/// What the way to each line costs, and 0 after the last one.
+fn links(way: &[Stop], cost: &Cost) -> Vec<f64> {
+    (0..way.len() + 1).map(|k| cost.link(k.checked_sub(1).map(|i| way[i]), way.get(k).copied())).collect()
+}
+
+/// The same after the lines from `from` up to `to` have changed.
+fn again(links: &mut [f64], way: &[Stop], cost: &Cost, from: usize, to: usize) {
+    for k in from..to + 1 {
+        links[k] = cost.link(k.checked_sub(1).map(|i| way[i]), way.get(k).copied());
+    }
+}
+
 /// The same line from its other end.
 fn turned(s: Stop, lines: &[Line]) -> Stop {
     if lines[s.line].ring {
@@ -98,23 +110,34 @@ pub fn plan(lines: &[Line], at: Option<Point>, cost: &Cost) -> Vec<(usize, usize
 fn nearest(lines: &[Line], mut at: Option<Point>) -> Vec<Stop> {
     let mut left: Vec<usize> = (0..lines.len()).collect();
     let mut way: Vec<Stop> = Vec::with_capacity(lines.len());
+    // Squared, which are in the same order and quicker.
+    let off = |a: Point, b: Point| {
+        let (x, y) = ((a.0 - b.0) as f64, (a.1 - b.1) as f64);
+        x * x + y * y
+    };
+    let ends: Vec<(Point, Point)> = lines.iter().map(|l| (l.points[0], l.points[l.points.len() - 1])).collect();
     while !left.is_empty() {
         let (mut best, mut start, mut least) = (0, 0, f64::MAX);
         if let Some(at) = at {
             // Looking at every line for each one would take too long on a full plate.
             for n in 0..left.len().min(2000) {
                 let l = &lines[left[n]];
-                let mut look = |i: usize| {
-                    let d = far(at, l.points[i]);
-                    if d < least {
-                        (best, start, least) = (n, i, d);
-                    }
-                };
                 if l.ring {
-                    (0..l.points.len()).for_each(look);
-                } else {
-                    look(0);
-                    look(l.points.len() - 1);
+                    for (i, &p) in l.points.iter().enumerate() {
+                        let d = off(at, p);
+                        if d < least {
+                            (best, start, least) = (n, i, d);
+                        }
+                    }
+                    continue;
+                }
+                let (a, b) = ends[left[n]];
+                let (a, b) = (off(at, a), off(at, b));
+                if a < least {
+                    (best, start, least) = (n, 0, a);
+                }
+                if b < least {
+                    (best, start, least) = (n, l.points.len() - 1, b);
                 }
             }
         }
@@ -133,6 +156,7 @@ fn nearest(lines: &[Line], mut at: Option<Point>) -> Vec<Stop> {
 fn turn(way: &mut [Stop], lines: &[Line], cost: &Cost, tries: &mut usize) -> bool {
     let n = way.len();
     let mut better = false;
+    let mut known = links(way, cost);
     for k in 1..n {
         if far(way[k - 1].to, way[k].from) < SHORT {
             continue;
@@ -147,15 +171,20 @@ fn turn(way: &mut [Stop], lines: &[Line], cost: &Cost, tries: &mut usize) -> boo
             if i == j {
                 continue;
             }
-            let (before, after) = (Some(way[i - 1]), way.get(j).copied());
-            let (a, b) = (Some(way[i]), Some(way[j - 1]));
-            let now = cost.link(before, a) + cost.link(b, after);
-            let then = cost.link(before, b.map(|s| turned(s, lines))) + cost.link(a.map(|s| turned(s, lines)), after);
+            let now = known[i] + known[j];
+            // A ring starts and ends in the same place, so turned round each line starts where it ended.
+            let (before, last) = (way[i - 1], way[j - 1]);
+            let first = cost.of(before.to, last.to, before.part == last.part);
+            if first + 1e-6 >= now {
+                continue;
+            }
+            let then = first + if j < n { cost.of(way[i].from, way[j].from, way[i].part == way[j].part) } else { 0.0 };
             if then + 1e-6 < now {
                 way[i..j].reverse();
                 for s in way[i..j].iter_mut() {
                     *s = turned(*s, lines);
                 }
+                again(&mut known, way, cost, i, j);
                 better = true;
             }
         }
@@ -167,6 +196,7 @@ fn turn(way: &mut [Stop], lines: &[Line], cost: &Cost, tries: &mut usize) -> boo
 fn shift(way: &mut [Stop], lines: &[Line], cost: &Cost, tries: &mut usize) -> bool {
     let n = way.len();
     let mut better = false;
+    let mut known = links(way, cost);
     for k in 1..n {
         if far(way[k - 1].to, way[k].from) < SHORT {
             continue;
@@ -191,7 +221,10 @@ fn shift(way: &mut [Stop], lines: &[Line], cost: &Cost, tries: &mut usize) -> bo
                         continue;
                     }
                     let (a, b) = (Some(way[q - 1]), way.get(q).copied());
-                    let old = cost.link(a, b);
+                    let old = known[q];
+                    if won + old <= most {
+                        continue;
+                    }
                     for back in [false, true] {
                         let (f, l) = if back { (turned(last, lines), turned(first, lines)) } else { (first, last) };
                         let gain = won + old - cost.link(a, Some(f));
@@ -216,6 +249,7 @@ fn shift(way: &mut [Stop], lines: &[Line], cost: &Cost, tries: &mut usize) -> bo
                     } else {
                         way[i..q].rotate_left(many);
                     }
+                    again(&mut known, way, cost, i.min(q), j.max(q));
                     better = true;
                 }
             }

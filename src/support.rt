@@ -97,9 +97,10 @@ fn needed(over: Vec<Vec<Part>>, new: &[usize], shapes: &[Vec<Part>], of: &[usize
     let looked = threads::all(new.len(), |i| {
         let below = &shapes[of[new[i] - 1]];
         let mut out: Vec<(bool, Vec<usize>)> = Vec::new();
+        let close = if over[i].is_empty() { Vec::new() } else { contours::outset(below, FAR)? };
         for part in &over[i] {
             let one = std::slice::from_ref(part);
-            let mut keep = !contours::without(one, &contours::outset(below, FAR)?)?.is_empty();
+            let mut keep = !contours::without(one, &close)?.is_empty();
             if !keep {
                 let b = contours::frame(part);
                 for whole in &shapes[of[new[i]]] {
