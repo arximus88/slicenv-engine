@@ -612,13 +612,15 @@ priv fn trimmed(c: Contours, few: Crude, mut room: Outline) -> Contours {
         let ring = c.rings[r]
         let last = few.ends[r].to_u64()
         let begin = out.points.len()
+        let side: i64 = 0
         for i in first..last {
             let from = few.corners[i].to_u64()
             let to = if i + 1 == last { ring.end - ring.begin } else { few.corners[i + 1].to_u64() }
             out.points.push(c.points[ring.begin + from])
-            if to == from + 1 { continue }
+            if to == from + 1 { side = 0; continue }
             let b = c.points[if ring.begin + to == ring.end { ring.begin } else { ring.begin + to }]
-            if side_of(mut room, c.points[ring.begin + from], b, 1.25 * CRUDE) > 0 { continue }
+            side = side_after(mut room, c.points[ring.begin + from], b, 1.25 * CRUDE, side)
+            if side > 0 { continue }
             for j in (from + 1)..to { out.points.push(c.points[ring.begin + j]) }
         }
         first = last

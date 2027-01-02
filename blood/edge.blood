@@ -158,11 +158,11 @@ priv fn deep_in(p: Point, c: Contours, i: u64) -> bool {
 // enough to tell.
 priv fn shares(a: Contours, i: u64, b: Contours, j: u64, mut w: Bench) -> bool fails { Invalid } {
     if !boxes_near(a.rings[i], b.rings[j], 0.0) { return false }
-    for n in 0..4u64 {
+    for n in 0..12u64 {
         let r = a.rings[i]
         let s = b.rings[j]
-        if deep_in(a.points[r.begin + n * (r.end - r.begin) / 4], b, j) { return true }
-        if deep_in(b.points[s.begin + n * (s.end - s.begin) / 4], a, i) { return true }
+        if deep_in(a.points[r.begin + n * (r.end - r.begin) / 12], b, j) { return true }
+        if deep_in(b.points[s.begin + n * (s.end - s.begin) / 12], a, i) { return true }
     }
     let one = island(a, i)
     let other = island(b, j)
