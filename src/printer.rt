@@ -12,6 +12,7 @@ use crate::order::{plan, Cost, Line};
 use crate::spread::{self, Wide};
 use crate::support::{self, Joints, Need};
 use crate::tree::Growth;
+use crate::ground::Ground;
 use crate::waves::Shore;
 use crate::template::{self, Names, Value};
 use crate::{infill, route, threads, uncrossed, gap_width, heights, mm, Beads, InnerBridge, plastic, spacing, survey, Drawing, Layers, Model, Painter, Pattern, Settings, Widths, AHEAD, LIMIT};
@@ -1270,6 +1271,8 @@ struct Pen<'a> {
     given: Vec<usize>,
     /// Rings a little inside the visible walls of the part, to go along, once they are needed.
     edges: Option<Vec<Loop>>,
+    /// What lies below the lines inside.
+    ground: Option<Ground>,
 }
 
 fn far(a: Point, b: Point) -> f64 {
@@ -1603,6 +1606,48 @@ impl<'a> Pen<'a> {
         (out, paces)
     }
 
+    /// Cuts a line inside, `cut` already, where it goes over nothing for a while: there it is no faster than a bridge. Gives
+    /// for each piece the one that it comes from, too.
+    fn soar(&self, points: Vec<Point>, paces: Vec<(f64, bool)>, feature: &str) -> (Vec<Point>, Vec<(f64, bool)>, Vec<usize>) {
+        let most = self.p.inner_bridge.speed;
+        let bare = match &self.ground {
+            Some(g) if flies(feature) && !self.first => g.bare(&points),
+            _ => Vec::new(),
+        };
+        if bare.is_empty() {
+            let from = (0..paces.len()).collect();
+            return (points, paces, from);
+        }
+        let (mut out, mut all, mut from) = (vec![points[0]], Vec::new(), Vec::new());
+        let mut gone = 0.0;
+        let mut next = 0;
+        for i in 1..points.len() {
+            let (a, b) = (points[i - 1], points[i]);
+            let long = far(a, b);
+            while next < bare.len() && bare[next].1 <= gone {
+                next += 1;
+            }
+            let mut end = next;
+            while end < bare.len() && bare[end].0 < gone + long {
+                end += 1;
+            }
+            let bare = &bare[next..end];
+            let mut cuts: Vec<f64> = bare.iter().flat_map(|r| [r.0 - gone, r.1 - gone]).filter(|&d| d > 50.0 && d < long - 50.0).collect();
+            cuts.push(long);
+            let mut before = 0.0;
+            for d in cuts {
+                let middle = gone + (before + d) / 2.0;
+                let slow = bare.iter().any(|r| r.0 < middle && middle < r.1);
+                out.push(if d < long { part_way(a, b, d / long) } else { b });
+                all.push(if slow { (paces[i - 1].0.min(most), paces[i - 1].1) } else { paces[i - 1] });
+                from.push(i - 1);
+                before = d;
+            }
+            gone += long;
+        }
+        (out, all, from)
+    }
+
     /// Prints a line `width` wide and `height` high through `points`, with a speed for each piece.
     fn draw(&mut self, points: &[Point], paces: &[(f64, bool)], feature: &str, width: u64, height: u64) -> Result<(), String> {
         let p = self.p;
@@ -1831,6 +1876,9 @@ impl<'a> Pen<'a> {
             let speed = self.p.speed(feature, self.first, long(&points));
             // Between other lines the plastic takes all the room, but a line on its own is as wide as it is.
             let wide: Vec<u64> = widths.iter().map(|&w| if thin { (w / 10.0).round() as u64 * 10 } else { gap_width(w, height) }).collect();
+            let usual = vec![(speed, false); wide.len()];
+            let (mut points, usual, from) = self.soar(points, usual, feature);
+            let wide: Vec<u64> = from.iter().map(|&i| wide[i]).collect();
             let mut i = 0;
             while i < wide.len() {
                 let mut end = i + 1;
@@ -1841,7 +1889,7 @@ impl<'a> Pen<'a> {
                     before = wide[i];
                     self.steps.push(Step::Text(format!("; LINE_WIDTH: {}\n", mm(before as i64))));
                 }
-                let (some, paces) = self.cut(points[i..end + 1].to_vec(), speed, before, below);
+                let (some, paces) = self.cut(points[i..end + 1].to_vec(), usual[i].0, before, below);
                 self.draw(&some, &paces, feature, before, height)?;
                 i = end;
             }
@@ -2057,6 +2105,7 @@ impl<'a> Pen<'a> {
                 }
             } else {
                 let (some, paces) = self.cut(points.clone(), usual, width, below);
+                let (some, paces, _) = self.soar(some, paces, feature);
                 self.draw(&some, &paces, feature, width, height)?;
             }
             self.way = if closed { points } else { points.into_iter().rev().collect() };
@@ -2131,6 +2180,11 @@ fn ring(p: &[Point]) -> bool {
 }
 
 /// The square of a millimetre with the point.
+/// Whether a feature may go over nothing where nobody meant it to.
+fn flies(feature: &str) -> bool {
+    matches!(feature, "Internal solid infill" | "Top surface" | "Gap infill")
+}
+
 fn square(p: Point) -> (i64, i64) {
     (p.0.div_euclid(1000), p.1.div_euclid(1000))
 }
@@ -2780,12 +2834,14 @@ struct Ready {
     /// The same lines by the part they belong to.
     islands: Vec<Island>,
     below: Option<Overhang>,
+    /// What the last layer has below the lines inside, if there are any.
+    ground: Option<Ground>,
     /// The lines of the support, those of its roof, and how wide they are.
     support: Option<(Vec<Vec<Point>>, Vec<Vec<Point>>, u64)>,
 }
 
 impl Ready {
-    fn new(k: usize, lines: Arc<Drawing>, layers: &Layers, p: &Printer, hold: Option<&support::Support>, brim: &[Loop], skirt: &[Loop]) -> Result<Ready, String> {
+    fn new(k: usize, lines: Arc<Drawing>, last: Option<&Drawing>, layers: &Layers, p: &Printer, hold: Option<&support::Support>, brim: &[Loop], skirt: &[Loop]) -> Result<Ready, String> {
         let w = p.set.widths(k);
         let (h, _) = heights(k as u64, &p.set);
         // Straight sides hang over nothing.
@@ -2796,6 +2852,8 @@ impl Ready {
         } else {
             None
         };
+        let over: Vec<&Point> = lines.gaps.iter().map(|g| &g.0).chain(lines.fill.iter().filter(|f| flies(f.0)).flat_map(|f| &f.1)).flatten().collect();
+        let ground = last.filter(|_| !over.is_empty()).map(|d| Ground::new(d, p.set.widths(k - 1), &over, p.least_gap));
         let mut support = None;
         if let (Some(found), Some((need, wide, _, _))) = (hold, &p.support) {
             let place = &found.places[found.of[k]];
@@ -2826,7 +2884,7 @@ impl Ready {
         }
         let labels = &layers.labels[layers.of[k]];
         let islands = islands.into_iter().map(|(i, d)| Island { label: if i < labels.len() { labels[i] } else { 0 }, rings: rings(&d), lines: d }).collect();
-        Ok(Ready { lines, islands, below, support })
+        Ok(Ready { lines, islands, below, ground, support })
     }
 }
 
@@ -3142,10 +3200,11 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     };
     p.done(35);
     let mut painter = Painter::new(&layers, set)?;
-    let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, jerk: 0.0, curled: HashSet::new(), way: Vec::new(), drawn: 0.0, beside_inner: false, on_support: false, goal: None, room: Vec::new(), steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1, given: Vec::new(), edges: None };
+    let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, jerk: 0.0, curled: HashSet::new(), way: Vec::new(), drawn: 0.0, beside_inner: false, on_support: false, goal: None, room: Vec::new(), steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1, given: Vec::new(), edges: None, ground: None };
     let mut fan = 0;
     let mut beside = 0;
     let mut ahead = Vec::new().into_iter();
+    let mut last: Option<Arc<Drawing>> = None;
     for k in 0..count {
         if k % AHEAD == 0 {
             p.done(35 + 60 * k / count);
@@ -3155,7 +3214,12 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
                 drawn.push(painter.draw(i)?);
             }
             let hold = hold.as_ref();
-            ahead = threads::all(drawn.len(), |i| Ready::new(k + i, drawn[i].clone(), &layers, p, hold, &brim, &skirt)).into_iter();
+            ahead = threads::all(drawn.len(), |i| {
+                let before = if i > 0 { Some(&*drawn[i - 1]) } else { last.as_deref() };
+                Ready::new(k + i, drawn[i].clone(), before, &layers, p, hold, &brim, &skirt)
+            })
+            .into_iter();
+            last = drawn.pop();
         }
         let ready = match ahead.next() {
             Some(r) => r?,
@@ -3170,6 +3234,7 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
             return Err("the first layer is empty".to_string());
         }
         pen.first = k == 0;
+        pen.ground = ready.ground;
         pen.seams.swap(0, 1);
         pen.seams[1].clear();
         pen.top = top;

@@ -7,4 +7,6 @@ export const NOT_YET = [
   "slice does not part a line for a moment",
   // It gives such a shelf a support.
   "slice draws a shelf in the air with arcs",
+  // There they are as fast as the others.
+  "slice slows down lines inside that go over nothing",
 ];
