@@ -711,7 +711,8 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
     let wall = f == OUTER || f == INNER
     let closed = wall || f == SKIRT || f == BRIM
     let placed = f == OUTER && !starts.is_empty()
-    let looped = f == SPARSE && !d.joints.ends.is_empty()
+    // Branches come after the loops and are none.
+    let some_loops = f == SPARSE && !d.joints.ends.is_empty()
     let left = Vec.with_capacity<u32>(count)
     for i in which { left.push(i) }
     // Lines of other parts are nothing to wait for.
@@ -740,7 +741,7 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
                     let s = way2(n.at, q[j])
                     if s < nearest { best = m; corner = j; nearest = s }
                 }
-            } else if looped {
+            } else if some_loops && is_loop(d.joints, i) {
                 let (at, loss) = opening(paths, d.joints, i, .Some(n.at))
                 let s = 1000000.0 * loss * loss
                 if s < nearest { best = m; corner = at; nearest = s }
@@ -806,7 +807,7 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
                 n.points.truncate(n.points.len() - 1)
                 gap -= long
             }
-        } else if looped {
+        } else if some_loops && is_loop(d.joints, i) {
             if !n.known { corner = opening(paths, d.joints, i, .None).0 }
             let open = d.joints.all[corner / 2]
             let begin = path_start(paths, i)
@@ -1048,7 +1049,7 @@ priv fn inside_tour(n: Pen, d: Drawing, p: Printer) -> Vec<Stop> {
             if f != GAP && way2_to(at, d.order.boxes[f][i.to_u64()]) >= nearest { continue }
             let paths = if f == GAP { d.gaps.lines } else { d.groups[f] }
             let q = whole_of(paths, i)
-            if f == SPARSE && !d.joints.ends.is_empty() {
+            if f == SPARSE && is_loop(d.joints, i.to_u64()) {
                 let (corner, loss) = opening(paths, d.joints, i.to_u64(), .Some(at))
                 let s = 1000000.0 * loss * loss
                 let open = d.joints.all[corner / 2]

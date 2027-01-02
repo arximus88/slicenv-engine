@@ -9,7 +9,7 @@ priv fn plain_values() -> Vec<(str, str)> {
         ("draft_shield", "disabled"), ("ironing_type", "no ironing|top|topmost"), ("fuzzy_skin", "none"),
         
         ("slow_down_layers", "0"), ("use_firmware_retraction", "0"), ("thick_bridges", "0"),
-        ("sparse_infill_pattern", "grid|gyroid|crosshatch|triangles|tri-hexagon|cubic|concentric|honeycomb|line|zig-zag|rectilinear|alignedrectilinear"),
+        ("sparse_infill_pattern", "grid|gyroid|crosshatch|triangles|tri-hexagon|cubic|concentric|honeycomb|lightning|line|zig-zag|rectilinear|alignedrectilinear"),
         ("top_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
         ("bottom_surface_pattern", "monotonicline|monotonic|zig-zag|rectilinear"),
         ("internal_solid_infill_pattern", "monotonic|zig-zag|rectilinear"),
@@ -64,6 +64,9 @@ priv fn plain_bead_values() -> Vec<(str, str)> {
     ]
 }
 
+// The same for the branches of lightning infill.
+priv fn plain_branch_values() -> Vec<(str, str)> { [("lightning_prune_angle", "45"), ("lightning_straightening_angle", "45")] }
+
 // The same for ironing.
 priv fn plain_iron_values() -> Vec<(str, str)> { [("ironing_pattern", "rectilinear|zig-zag"), ("ironing_fan_speed", "-1"), ("ironing_expansion", "0")] }
 
@@ -99,7 +102,7 @@ priv enum Seam { Aligned, Back, Nearest, Random }
 // directions on each layer, or curves that are different on each.
 @derive(Copy, Eq)
 // A crosshatch goes one way for some layers, then bends into the other one.
-priv enum Infill { Lines, Grid, Triangles, Hexagons, Cubic, Gyroid, Hatched, Loops, Cells }
+priv enum Infill { Lines, Grid, Triangles, Hexagons, Cubic, Gyroid, Hatched, Loops, Cells, Branches }
 
 // How the nozzle goes up before a way without printing: on the spot, on the
 // way, in a circle, or on the way but in a circle where the edge below may
@@ -150,6 +153,10 @@ priv struct Shell {
     wider_holes: f64
     infill: u64
     pattern: Infill
+    // How far the first solid lines over sparse infill may go over nothing, in
+    // millimetres, or 0 if it does not matter. And how far branches lean.
+    span: f64
+    lean: f64
     top: u64
     bottom: u64
     // Whether the lines that are seen are single ones, not joined.
@@ -468,6 +475,10 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
     if first_value(c, "wall_generator") == "arachne" {
         for (name, plain) in plain_bead_values() { if asks(c, name, plain) { ignored.push(name.clone()) } }
     }
+    if first_value(c, "sparse_infill_pattern") == "lightning" {
+        for (name, plain) in plain_branch_values() { if asks(c, name, plain) { ignored.push(name.clone()) } }
+    }
+    if within_or(c, "roof_span", 0.0, 100.0, 0.0)? > 0.0 && first_value(c, "sparse_infill_pattern") != "grid" { ignored.push("roof_span") }
     // This one matters only together with the others.
     if is_on(c, "set_other_flow_ratios") && asks(c, "overhang_flow_ratio", "1") { ignored.push("overhang_flow_ratio") }
 
@@ -492,6 +503,8 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         wider: within_or(c, "xy_contour_compensation", -2.0, 2.0, 0.0)?
         wider_holes: within_or(c, "xy_hole_compensation", -2.0, 2.0, 0.0)?
         infill: whole(within(c, "sparse_infill_density", 0.0, 100.0)?).to_u64()
+        span: within_or(c, "roof_span", 0.0, 100.0, 0.0)?
+        lean: std.f64.tan(within_or(c, "lightning_overhang_angle", 5.0, 80.0, 45.0)? * std.f64.PI / 180.0)
         pattern: match first_value(c, "sparse_infill_pattern") {
             "grid" => .Grid,
             "gyroid" => .Gyroid,
@@ -501,6 +514,7 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
             "cubic" => .Cubic,
             "concentric" => .Loops,
             "honeycomb" => .Cells,
+            "lightning" => .Branches,
             _ => .Lines,
         }
         top: shell_layers(c, "top_shell_layers", "top_shell_thickness", step)?

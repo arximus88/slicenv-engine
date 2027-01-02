@@ -461,6 +461,10 @@ priv struct Joints {
 priv const JUMP: f64 = 2.0
 
 // Joins the ends on loop `r` in pairs, beginning with number `odd`.
+// Whether path `i` of the sparse infill is one of them.
+@inline
+priv fn is_loop(joints: Joints, i: u64) -> bool { i < joints.ends.len() }
+
 priv fn join_ring(ring: [u64], ends: [u64], r: u64, odd: u64, mut link: Vec<u64>, mut ahead: Vec<bool>) {
     let first = if r == 0 { 0 } else { ends[r - 1] }
     let count = ends[r] - first
