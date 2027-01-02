@@ -241,7 +241,9 @@ pub fn weak(ground: &[Part], shapes: &[Vec<Part>], of: &[usize], tops: &[u64], g
         let height = mine.iter().map(|&i| high[i]).max().unwrap_or(0) as f64;
         let area: f64 = mine.iter().map(|&i| contours::area(&ground[i])).sum();
         let foot = narrow(&hull(mine.iter().flat_map(|&i| ground[i].iter().flatten().copied()).collect()));
-        let small = area < 50.0e6 && height > foot;
+        // Feet far apart do not tip over, but each one still holds only by itself.
+        let widest = mine.iter().map(|&i| narrow(&hull(ground[i].iter().flatten().copied().collect()))).fold(0.0, f64::max);
+        let small = area < 50.0e6 && height > widest;
         if small || height > 6.0 * foot {
             let least = if small { foot.min(4000.0) } else { 3000.0 };
             width = width.max(((height / 5.0 - foot) / 2.0).max(least).min(15000.0));
