@@ -18,7 +18,7 @@ slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--wi
                  [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]
 slicenv-engine slice MODEL.stl OUT.gcode --settings FILE [--progress]
 slicenv-engine capabilities # {"preview":1,"slice":1,"progress":1,"labels":1,"engine":"rattle"}
-slicenv-engine --version    # slicenv-engine 0.5.16 protocol 1
+slicenv-engine --version    # slicenv-engine 0.5.17 protocol 1
 ```
 
 `MODEL.stl` is a binary STL in millimetres, already placed on the plate. Lengths are in micrometres. By default there is one wall and no infill; `--inner-width`, for everything but the outer wall, is the same as `--width`, `--top` is 4 and `--bottom` is 3. `OUT.gcode` has Bambu Studio's comments (`CHANGE_LAYER`, `Z_HEIGHT`, `FEATURE`, `LINE_WIDTH`) and is **for viewing only**. A one-line JSON report goes to stdout; `open_chains` above 0 means that the mesh has holes. `capabilities` lists the commands, each with the version of its options and output, and after 0.5.13 also says which of the two engines this is, `rattle` or `blood`; 0.1.1 and older do not have it. The exit code is 0 on success, 1 for a bad file and 2 for bad options.
@@ -43,7 +43,7 @@ Parts that overlap or touch are merged, and slits under 0.1 mm are closed. The o
 
 A place is solid if one of the next `--top` layers does not cover it, or one of the last `--bottom` layers is not under it; the rest gets lines at 45 degrees, turned on every layer and joined along the walls. E is the volume of a line with round sides, so a cube with 100 % infill weighs what it should, within 2 %.
 
-The first solid lines above sparse infill are bridges from one of its lines to the next. `slice` draws them across those lines, by default as round threads as wide as the nozzle, with their own speed and the fan of a bridge. Strips narrower than the gaps of the infill get usual lines. Where such a line, or one in a gap, goes over nothing for more than 2 mm, it is no faster than an internal bridge.
+The first solid lines above sparse infill are bridges from one of its lines to the next. `slice` draws them across those lines, by default as round threads as wide as the nozzle, with their own speed and the fan of a bridge. Where one would end over nothing, it goes on to the next line below. Strips narrower than the gaps of the infill get usual lines. Where such a line, or one in a gap, goes over nothing for more than 2 mm, it is no faster than an internal bridge.
 
 A bridge reaches 3 lines over what it lies on. Its lines go in the direction in which the most of them lie on something at both ends, and of such directions in the one with the shortest lines.
 

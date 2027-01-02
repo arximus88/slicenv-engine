@@ -268,6 +268,65 @@ fn scan(parts: &[Part], angle: f64, low: f64, step: f64, count: usize) -> Vec<Ve
     lists
 }
 
+/// What lines of bridges at `angle` degrees over the places `parts` need to have both ends on something. Where they end in
+/// `free`, the places beside them, over the sparse places `sparse` of the last layer, they go on to the next of the
+/// `lines` there, if that is no further than `most`.
+pub fn anchors(parts: &[Part], free: &[Part], sparse: &[Part], lines: &[Path], line: f64, most: f64, angle: f64) -> Option<Vec<Part>> {
+    let (s, c) = angle.to_radians().sin_cos();
+    let turn = |p: Point| (p.0 as f64 * c + p.1 as f64 * s, p.1 as f64 * c - p.0 as f64 * s);
+    let mut out: Vec<Part> = Vec::new();
+    for part in parts {
+        let one = std::slice::from_ref(part);
+        if !contours::shares(&contours::outset(one, 100.0)?.swap_remove(0), free)? {
+            continue;
+        }
+        let (low, high) = part.iter().flatten().map(|&p| turn(p).1).fold((f64::MAX, f64::MIN), |b, v| (b.0.min(v), b.1.max(v)));
+        let count = ((high - low) / line).ceil().max(1.0).min(20000.0) as usize;
+        let step = (high - low) / count as f64;
+        let (cuts, room, bare) = (scan(one, angle.to_radians(), low, step, count), scan(free, angle.to_radians(), low, step, count), scan(sparse, angle.to_radians(), low, step, count));
+        // Where the lines below cross the middle of each strip.
+        let mut across: Vec<Vec<f64>> = vec![Vec::new(); count];
+        for l in lines {
+            for i in 1..l.len() {
+                let (a, b) = (turn(l[i - 1]), turn(l[i]));
+                let (a, b) = if a.1 <= b.1 { (a, b) } else { (b, a) };
+                let mut k = ((a.1 - low) / step - 0.5).ceil().max(0.0) as usize;
+                while k < count && low + (k as f64 + 0.5) * step <= b.1 {
+                    across[k].push(a.0 + (b.0 - a.0) * (low + (k as f64 + 0.5) * step - a.1) / (b.1 - a.1).max(1.0e-9));
+                    k += 1;
+                }
+            }
+        }
+        for k in 0..count {
+            let inside = |list: &[f64], u: f64| list.partition_point(|&v| v < u) % 2 == 1;
+            for (i, &end) in cuts[k].iter().enumerate() {
+                let way = if i % 2 == 0 { -1.0 } else { 1.0 };
+                let first = end + way * 60.0;
+                if !inside(&room[k], first) || !inside(&bare[k], first) {
+                    continue;
+                }
+                // How far it is to what comes first: a line, or the end of the one place or the other.
+                let to = |list: &[f64], from: f64| list.iter().map(|&u| (u - end) * way).filter(|&d| d > from).fold(f64::MAX, f64::min);
+                // Past the end of the room it is cut off later, along the wall.
+                let wall = to(&room[k], 60.0).min(to(&bare[k], 60.0)) + line;
+                let far = (to(&across[k], -line / 2.0) + line).min(wall);
+                if far <= 0.0 || far > most {
+                    continue;
+                }
+                // From well inside, for edges that are not square to the lines.
+                let (from, to) = (end - way * 2.0 * line, end + way * far);
+                let (from, to) = (from.min(to), from.max(to));
+                let (v, w) = (low + k as f64 * step - 5.0, low + (k + 1) as f64 * step + 5.0);
+                let p = |u: f64, v: f64| ((u * c - v * s).round() as i64, (u * s + v * c).round() as i64);
+                out.push(vec![vec![p(from, v), p(to, v), p(to, w), p(from, w)]]);
+            }
+        }
+    }
+    // Only where there is room.
+    let room = contours::joined(&[contours::outset(free, 50.0)?.as_slice(), parts].concat())?;
+    contours::covered(&contours::joined(&out)?, &[room.as_slice()])
+}
+
 /// The places of `bare`, a part over nothing, where lines of a bridge that are no longer than `most` lie on `below` with
 /// both ends. They go at `angle` degrees, or the best way.
 pub fn held(bare: &Part, below: &[Part], line: f64, most: f64, angle: Option<f64>) -> Option<Vec<Part>> {

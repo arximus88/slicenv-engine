@@ -48,7 +48,7 @@ const EDGE: i64 = 7000;
 const LIMIT: u64 = 1 << 30;
 
 /// The number after the version is the protocol: what the options and the output mean.
-const VERSION: &str = "slicenv-engine 0.5.16 protocol 1";
+const VERSION: &str = "slicenv-engine 0.5.17 protocol 1";
 
 /// The widths of the lines, in micrometres.
 #[derive(Clone, Copy)]
@@ -892,6 +892,29 @@ fn rings(parts: &[Part], line: f64) -> Option<(Vec<Path>, Vec<Strip>)> {
     Some((loops, strips))
 }
 
+/// The sparse lines of layer `k`, `height` high, in `parts`.
+fn spread_out(k: usize, height: u64, density: u64, parts: &[Part], set: &Settings, joined: bool) -> Option<Vec<Path>> {
+    let line = spacing(set.widths(k).sparse, height);
+    let step = line * 100.0 / density as f64;
+    let turned = k % 2 == 1;
+    Some(if set.has(Pattern::Grid) {
+        infill::grid(parts, 2.0 * step, line / 2.0, line, joined)?
+    } else if set.has(Pattern::Gyroid) {
+        infill::gyroid(parts, heights(k as u64, set).1 as f64, step, line, line, joined)?
+    } else if set.has(Pattern::Hatched) {
+        infill::hatched(parts, heights(k as u64, set).1 as f64, step, line, line, joined)?
+    } else if set.has(Pattern::Honeycomb) {
+        infill::honeycomb(parts, k, step, line, line, joined)?
+    } else if set.has(Pattern::Concentric) {
+        infill::concentric(parts, step, line / 2.0, line)?
+    } else if set.sets() == 3 {
+        let shift = if set.has(Pattern::Cubic) { heights(k as u64, set).1 as f64 * infill::LEAN } else if set.has(Pattern::Hexagons) { 1.5 * step } else { 0.0 };
+        infill::triple(parts, 3.0 * step, shift, line / 2.0, line, joined)?
+    } else {
+        infill::hatch(parts, step, line / 2.0, line, turned, joined)?
+    })
+}
+
 /// The infill of layer `k`, `height` high, in its `places`. `under` are the parts of the layer below, and `sparse` its
 /// places with sparse infill.
 fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sparse: &[Part], set: &Settings, joined: bool, trees: [&[Path]; 2]) -> Option<Fill> {
@@ -902,12 +925,14 @@ fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sp
     let mut solid: &[Part] = &places.solid;
     let rest;
     let wide;
+    // What is left for sparse lines, if bridges take a part of it.
+    let mut left: Option<Vec<Part>> = None;
     if let Some(b) = set.inner_bridge {
         if density < 100 && !solid.is_empty() && !sparse.is_empty() {
             // Branches are only under a part of what lies on them.
             let regular = density > 0 && !set.has(Pattern::Lightning);
             let step = if regular { spacing(w.sparse, height) * 100.0 / density as f64 } else { 0.0 };
-            let (over, others) = hollow(solid, sparse, step, spacing(w.solid, height))?;
+            let (over, mut others) = hollow(solid, sparse, step, spacing(w.solid, height))?;
             // Across the lines below. Those of a layer go across those of the last one anyway.
             let angle = match (b.angle, set.has(Pattern::Gyroid)) {
                 (None, _) if set.has(Pattern::Hatched) && density > 0 => Some(infill::across(heights(k as u64 - 1, set).1 as f64, step)),
@@ -916,6 +941,22 @@ fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sp
                 (None, false) if regular => Some(if turned { 45.0 } else { 135.0 }),
                 (angle, _) => angle,
             };
+            let mut over = over;
+            if let (true, Some(angle)) = (regular && !over.is_empty(), angle) {
+                // Their ends go on to the next line below.
+                let near: Vec<Part> = sparse.iter().filter(|p| over.iter().any(|o| contours::overlap(contours::frame(o), contours::frame(p), (3.0 * step) as i64))).cloned().collect();
+                let lines = spread_out(k - 1, heights(k as u64 - 1, set).0, density, &near, set, joined)?;
+                let free = contours::joined(&[places.sparse.as_slice(), others.as_slice()].concat())?;
+                let more = infill::anchors(&over, &free, &near, &lines, b.step, 3.0 * step, angle)?;
+                if !more.is_empty() {
+                    over = contours::joined(&[over, more].concat())?;
+                    left = Some(contours::opened(&contours::without(&places.sparse, &over)?, spacing(w.sparse, height) / 2.0)?);
+                    let rest = contours::without(&others, &over)?;
+                    others = contours::opened(&rest, spacing(w.solid, height) / 2.0)?;
+                    // Strips that are too thin for a line go to the bridge here, too.
+                    over = infill::with(&over, &contours::without(&rest, &others)?, spacing(w.solid, height) / 2.0)?;
+                }
+            }
             // With nothing inside, only what is solid below holds them.
             let ground = if angle.is_none() { contours::without(under, sparse)? } else { Vec::new() };
             let mut lines = Vec::new();
@@ -955,26 +996,7 @@ fn fill(k: usize, height: u64, density: u64, places: &Places, under: &[Part], sp
         out.push((feature, lines));
     }
     if density > 0 {
-        let line = spacing(w.sparse, height);
-        let step = line * 100.0 / density as f64;
-        out.push(("Sparse infill", if set.has(Pattern::Grid) {
-            infill::grid(&places.sparse, 2.0 * step, line / 2.0, line, joined)?
-        } else if set.has(Pattern::Gyroid) {
-            infill::gyroid(&places.sparse, heights(k as u64, set).1 as f64, step, line, line, joined)?
-        } else if set.has(Pattern::Hatched) {
-            infill::hatched(&places.sparse, heights(k as u64, set).1 as f64, step, line, line, joined)?
-        } else if set.has(Pattern::Lightning) {
-            trees[1].to_vec()
-        } else if set.has(Pattern::Honeycomb) {
-            infill::honeycomb(&places.sparse, k, step, line, line, joined)?
-        } else if set.has(Pattern::Concentric) {
-            infill::concentric(&places.sparse, step, line / 2.0, line)?
-        } else if set.sets() == 3 {
-            let shift = if set.has(Pattern::Cubic) { heights(k as u64, set).1 as f64 * infill::LEAN } else if set.has(Pattern::Hexagons) { 1.5 * step } else { 0.0 };
-            infill::triple(&places.sparse, 3.0 * step, shift, line / 2.0, line, joined)?
-        } else {
-            infill::hatch(&places.sparse, step, line / 2.0, line, turned, joined)?
-        }));
+        out.push(("Sparse infill", if set.has(Pattern::Lightning) { trees[1].to_vec() } else { spread_out(k, height, density, left.as_deref().unwrap_or(&places.sparse), set, joined)? }));
     }
     out.retain(|f| !f.1.is_empty());
     Some(Fill { lines: out, strips })
