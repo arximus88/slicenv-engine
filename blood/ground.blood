@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: Apache-2.0
+// Where the last layer has lines, to find the places of this one that go
+// over nothing where nobody meant them to, and to go slower there.
+namespace slicenv
+
+// How wide a square of the map is, in micrometres.
+priv const PLOT: f64 = 200.0
+// A line has something below it if its middle is no further than this beside
+// a line there.
+priv const NEARLY: f64 = 100.0
+// A shorter way over nothing does no harm, and between two longer ones a
+// line stays slow if it is no longer than this. In millimetres.
+priv const HARMLESS: f64 = 2.0
+
+// What is there, in squares. Each row begins with a new word.
+priv struct Floor {
+    there: bool = false
+    low: Point = Point { x: 0.0, y: 0.0 }
+    // The words of a row, and the rows.
+    words: i64 = 0
+    rows: i64 = 0
+    bits: Vec<u64> = []
+}
+
+// From and to how far along a line it goes over nothing.
+@derive(Copy)
+priv struct Bare { from: f64, to: f64 }
+
+// Whether a feature may go over nothing where nobody meant it to.
+@inline
+priv fn may_fly(f: u64) -> bool { f == SOLID || f == TOP || f == GAP }
+
+// What the layer `last`, which is number `k`, has below the lines inside `d`.
+priv fn ground_under(d: Drawing, last: Drawing, k: u64, p: Printer) -> Floor {
+    let out = Floor {}
+    let b: [i64; 4] = [std.i64.MAX, std.i64.MAX, std.i64.MIN, std.i64.MIN]
+    for f in [SOLID, TOP, GAP] {
+        for q in (if f == GAP { d.gaps.lines } else { d.groups[f] }).points {
+            b = [std.num.min(b[0], q.x), std.num.min(b[1], q.y), std.num.max(b[2], q.x), std.num.max(b[3], q.y)]
+        }
+    }
+    if b[0] > b[2] { return out }
+    // The squares are in the same places on every layer.
+    out.there = true
+    out.low = Point { x: ((b[0].to_f64() / PLOT).floor() - 1.0) * PLOT, y: ((b[1].to_f64() / PLOT).floor() - 1.0) * PLOT }
+    out.words = ((b[2].to_f64() - out.low.x) / PLOT).to_i64() / 64 + 1
+    out.rows = ((b[3].to_f64() - out.low.y) / PLOT).to_i64() + 2
+    out.bits = Vec.filled((out.words * out.rows).to_u64(), 0u64)
+    let paces = paces_of(p, k)
+    for f in 0..(SPARSE + 1) {
+        let paths = last.groups[f]
+        for i in 0..paths.ends.len() {
+            let q = whole_of(paths, i.to_u32())
+            if f <= INNER { mark(mut out, q[q.len() - 1], q[0], paces[f].width) }
+            for j in 1..q.len() { mark(mut out, q[j - 1], q[j], paces[f].width) }
+        }
+    }
+    for s in 0..2u64 {
+        let strips = if s == 0 { last.single } else { last.gaps }
+        for i in 0..strips.lines.ends.len() {
+            let from = path_start(strips.lines, i)
+            if s == 1 && p.least_gap > 0.0 && length_of(whole_of(strips.lines, i.to_u32())) < p.least_gap { continue }
+            for j in (from + 1)..strips.lines.ends[i] { mark(mut out, strips.lines.points[j - 1], strips.lines.points[j], strips.widths[j - 1]) }
+        }
+    }
+    out
+}
+
+// Marks the squares whose middles are on a line, or right beside it.
+priv fn mark(mut g: Floor, p: XY, q: XY, width: u64) {
+    let r = 0.5 * width.to_f64() + NEARLY
+    // From the lower end up.
+    let a = sub(point_of(if p.y <= q.y { p } else { q }), g.low)
+    let b = sub(point_of(if p.y <= q.y { q } else { p }), g.low)
+    let v = sub(b, a)
+    let long2 = dot(v, v)
+    let long = long2.sqrt()
+    let wide = g.words * 64
+    let row = most(((a.y - r) / PLOT - 0.5).ceil(), 0.0).to_i64()
+    let last = least(((b.y + r) / PLOT - 0.5).floor(), (g.rows - 1).to_f64()).to_i64()
+    while row <= last {
+        let y = (row.to_f64() + 0.5) * PLOT
+        // Near one of the ends, or beside the way between them.
+        let from = std.f64.INFINITY
+        let to = -std.f64.INFINITY
+        for e in [a, b] {
+            let h = y - e.y
+            if h.abs() <= r {
+                let x = (r * r - h * h).sqrt()
+                from = least(from, e.x - x)
+                to = most(to, e.x + x)
+            }
+        }
+        if long > 1.0 {
+            let h = y - a.y
+            let lo = -std.f64.INFINITY
+            let hi = std.f64.INFINITY
+            if v.y > 0.001 * long {
+                lo = (v.x * h - r * long) / v.y
+                hi = (v.x * h + r * long) / v.y
+            } else if (v.x * h).abs() > r * long { hi = lo }
+            if v.x.abs() > 0.001 * long {
+                let s = -h * v.y / v.x
+                let t = (long2 - h * v.y) / v.x
+                lo = most(lo, least(s, t))
+                hi = least(hi, most(s, t))
+            } else if h < 0.0 || h > v.y { hi = -std.f64.INFINITY }
+            if lo <= hi {
+                from = least(from, a.x + lo)
+                to = most(to, a.x + hi)
+            }
+        }
+        if from <= to { fill_row(mut g, row, most((from / PLOT - 0.5).ceil(), 0.0).to_i64(), least((to / PLOT - 0.5).floor(), (wide - 1).to_f64()).to_i64()) }
+        row += 1
+    }
+}
+
+// Sets the bits `from` up to and with `to` of a row.
+priv fn fill_row(mut g: Floor, row: i64, from: i64, to: i64) {
+    if from > to { return }
+    let first = from / 64
+    let last = to / 64
+    let w = first
+    while w <= last {
+        let bits = ~0u64
+        if w == first { bits = bits & (~0u64 << (from % 64).to_u32()) }
+        if w == last { bits = bits & (~0u64 >> (63 - to % 64).to_u32()) }
+        let n = (row * g.words + w).to_u64()
+        g.bits[n] = g.bits[n] | bits
+        w += 1
+    }
+}
+
+@inline
+priv fn is_held(g: Floor, p: Point) -> bool {
+    let x = ((p.x - g.low.x) / PLOT).floor().to_i64()
+    let y = ((p.y - g.low.y) / PLOT).floor().to_i64()
+    if x < 0 || y < 0 || x >= g.words * 64 || y >= g.rows { return false }
+    g.bits[(y * g.words + x / 64).to_u64()] >> (x % 64).to_u32() & 1 == 1
+}
+
+// The pieces of a line that go over nothing for a while.
+priv fn bare_parts(g: Floor, q: [XY]) -> Vec<Bare> {
+    let out: Vec<Bare> = []
+    if !g.there { return out }
+    let some: Vec<Bare> = []
+    let gone = 0.0
+    let since: f64 = -1.0
+    for i in 1..q.len() {
+        let a = point_of(q[i - 1])
+        let v = sub(point_of(q[i]), a)
+        let long = apart(q[i - 1], q[i])
+        let count = most((1000.0 * long / PLOT).ceil(), 1.0)
+        for k in 0..count.to_u64() {
+            let t = (k.to_f64() + 0.5) / count
+            let held = is_held(g, Point { x: a.x + v.x * t, y: a.y + v.y * t })
+            let at = gone + long * k.to_f64() / count
+            if !held && since < 0.0 { since = at }
+            if held && since >= 0.0 {
+                if at - since > HARMLESS { some.push(Bare { from: since, to: at }) }
+                since = -1.0
+            }
+        }
+        gone += long
+    }
+    if since >= 0.0 && gone - since > HARMLESS { some.push(Bare { from: since, to: gone }) }
+    for b in some {
+        if !out.is_empty() && b.from - out[out.len() - 1].to <= HARMLESS { out[out.len() - 1].to = b.to } else { out.push(b) }
+    }
+    out
+}
+
+// Cuts a line where it goes over nothing: there it is no faster than
+// `limit`, and `usual` everywhere else. It starts `gone` millimetres after
+// the one that `bare` belongs to.
+priv fn slow_down(mut points: Vec<XY>, mut gaits: Vec<Gait>, bare: [Bare], start: f64, usual: f64, limit: f64) {
+    if bare.is_empty() || limit >= usual { return }
+    let all = std.mem.take(mut points)
+    gaits.clear()
+    points.push(all[0])
+    let gone = start
+    for i in 1..all.len() {
+        let long = apart(all[i - 1], all[i])
+        let before = 0.0
+        for b in bare {
+            for cut in [b.from - gone, b.to - gone] {
+                if cut <= most(before, 0.0) + 0.05 || cut >= long - 0.05 { continue }
+                points.push(towards(all[i - 1], all[i], cut))
+                gaits.push(Gait { speed: gait_at(bare, gone + 0.5 * (before + cut), usual, limit) })
+                before = cut
+            }
+        }
+        points.push(all[i])
+        gaits.push(Gait { speed: gait_at(bare, gone + 0.5 * (before + long), usual, limit) })
+        gone += long
+    }
+}
+
+priv fn gait_at(bare: [Bare], at: f64, usual: f64, limit: f64) -> f64 {
+    for b in bare { if b.from < at && at < b.to { return limit } }
+    usual
+}

@@ -12,6 +12,11 @@ priv const PACE: f64 = 100.0
 // would have to press the filament further out than its tip reaches.
 priv const SINGLE: f64 = 1.5
 
+// How many lines wide a part of a place has to get somewhere for two. Where
+// it hardly gets wider than `SINGLE`, a line that parts and joins again is
+// worse than a little less filament.
+priv const DOUBLE: f64 = 1.75
+
 // A point of a line in micrometres, and how wide the place is there.
 @derive(Copy)
 priv struct Spot { x: f64, y: f64, wide: f64 }
@@ -135,12 +140,15 @@ priv fn split_wide(s: [Spot], line: f64, ring: bool, height: u64, mut out: Strip
         while from <= n {
             let to = from
             let nearly = true
+            let slim = true
             while to <= n && wide[to] == wide[from] {
                 if s[to].wide <= 1.2 * line { nearly = false }
+                if s[to].wide >= DOUBLE * line { slim = false }
                 to += 1
             }
             let inner = from > 0 && to <= n
-            if wide[from] == what && to - from < (if what { 15u64 } else { 12u64 }) && (what || (inner && nearly)) {
+            let brief = if what { to - from < 15 || (slim && to - from <= n) } else { to - from < 12 && inner && nearly }
+            if wide[from] == what && brief {
                 for i in from..to { wide[i] = !what }
             }
             from = to

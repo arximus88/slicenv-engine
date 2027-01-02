@@ -6,6 +6,10 @@ namespace slicenv
 
 // Lengths are in millimetres, and gaps above and below in layers.
 priv struct Need {
+    // Bridges up to this long need none. 0 if all do. Their direction is that
+    // of the setting, if there is one.
+    bridge: f64
+    bridge_angle: Option<f64>
     // How far a layer may reach over the one below it.
     reach: f64
     // The gap beside the part.
@@ -129,7 +133,79 @@ priv fn find_over(stack: Stack, k: u64, n: Need, mut w: Bench) -> Contours fails
     let steady = outset(rough_shape(stack, k - 1), n.reach, mut w)?
     let bare = without(rough_shape(stack, k), steady, mut w)?
     // Less than 0.02 mm is only rounding.
-    kept_open(bare, 0.01, mut w)?
+    let over = kept_open(bare, 0.01, mut w)?
+    if n.bridge <= 0.0 || over.rings.is_empty() { return over }
+    let below = rough_shape(stack, k - 1)
+    let air = without(rough_shape(stack, k), below, mut w)?
+    air = kept_open(air, 0.01, mut w)?
+    let safe: Vec<Link> = []
+    for i in 0..air.rings.len() {
+        if air.rings[i].hole { continue }
+        let meets = for j in 0..over.rings.len() { if !over.rings[j].hole && shares(air, i, over, j, mut w)? { break true } } else { false }
+        if meets { add_held(island(air, i), below, n, mut w, mut safe)? }
+    }
+    if safe.is_empty() { return over }
+    let held = resolve(move safe, .Positive, mut w)?
+    let out = Contours {}
+    for i in 0..over.rings.len() {
+        if over.rings[i].hole { continue }
+        let one = island(over, i)
+        let meets = for j in 0..held.rings.len() { if !held.rings[j].hole && shares(over, i, held, j, mut w)? { break true } } else { false }
+        if !meets { append_curves(mut out, one); continue }
+        // At the ends of its lines less than one is left.
+        let rest = without(one, held, mut w)?
+        append_curves(mut out, opened(rest, 0.5 * n.line, mut w)?)
+    }
+    relink(mut out)
+    out
+}
+
+// Adds the places of `bare`, a part over nothing, where lines of a bridge
+// that are not too long lie on `below` with both ends.
+priv fn add_held(bare: Contours, below: Contours, n: Need, mut w: Bench, mut out: Vec<Link>) fails { Invalid } {
+    let line = n.line
+    let found: Option<(f64, f64)> = match n.bridge_angle {
+        .Some(a) => .Some((std.f64.cos(a), std.f64.sin(a))),
+        .None => bridge_angle(bare, below, line, mut w)?,
+    }
+    let .Some((cos, sin)) = found else { return }
+    let cuts = scan(bare, line, cos, sin)
+    let ground = scan(below, line, cos, sin)
+    if cuts.starts.is_empty() { return }
+    let under: Vec<f64> = []
+    let c = Contours {}
+    for k in 0..(cuts.starts.len() - 1) {
+        let number = cuts.first + k.to_i64()
+        line_of(ground, number, mut under)
+        let i = cuts.starts[k]
+        while i + 1 < cuts.starts[k + 1] {
+            let from = cuts.at[i]
+            let to = cuts.at[i + 1]
+            i += 2
+            if to - from > n.bridge { continue }
+            // Right there, and not only on a hair.
+            if !within_spans(under, from - 0.06) || !within_spans(under, from - 0.5 * line) { continue }
+            if !within_spans(under, to + 0.06) || !within_spans(under, to + 0.5 * line) { continue }
+            // The strip that the line fills, and a little more, so that it
+            // is one with the next.
+            let y0 = line_at(number, line) - 0.5 * line - 0.01
+            let y1 = y0 + line + 0.02
+            let x0 = from - 0.5 * line
+            let x1 = to + 0.5 * line
+            let begin = c.points.len()
+            for q in [Point { x: x0, y: y0 }, Point { x: x1, y: y0 }, Point { x: x1, y: y1 }, Point { x: x0, y: y1 }] {
+                c.points.push(Point { x: q.x * cos - q.y * sin, y: q.x * sin + q.y * cos })
+            }
+            let lo = c.points[begin]
+            let hi = lo
+            for q in c.points.view_of()[begin..begin + 4] {
+                lo = Point { x: least(lo.x, q.x), y: least(lo.y, q.y) }
+                hi = Point { x: most(hi.x, q.x), y: most(hi.y, q.y) }
+            }
+            c.rings.push(Ring { begin, end: begin + 4, lo, hi, area2: 2.0 * (x1 - x0) * (y1 - y0) })
+        }
+    }
+    if !c.rings.is_empty() { add_edges(c, 1, mut out) }
 }
 
 // Whether a place needs a support by itself, and which places of the layer

@@ -93,6 +93,8 @@ priv struct Pen {
     // printer leaves nothing out, when that is not sure.
     fences: Vec<Fence> = []
     maybe: Option<XY> = .None
+    // What the last layer has below the lines inside.
+    ground: Floor = Floor {}
 }
 
 // The most steps on the way to the next layer, if the filament is back.
@@ -885,6 +887,7 @@ priv fn draw_group(mut n: Pen, d: Drawing, f: u64, paths: Paths, which: [u32], b
             draw_wide(mut n, f, mut pace, runs, mut below, p)
             continue
         }
+        if may_fly(f) { slow_down(mut n.points, mut n.gaits, bare_parts(n.ground, n.points), 0.0, pace.speed, p.paces[OVER].speed) }
         if f == INNER { set_width(mut n, mut pace, paces_of(p, n.layer)[f].width) }
         if wall && below.there {
             let width = pace.width.to_f64() / 1000.0
@@ -1002,6 +1005,8 @@ priv fn draw_strips(mut n: Pen, d: Drawing, thin: bool, which: [u32], mut below:
         let free = !thin && p.lazy && n.known && !n.back && apart(n.at, line[0]) >= p.least_travel && unseen(mut n, line[0], d, p)
         travel(mut n, line[0], free, p)
         pace.speed = line_speed(p, f, usual, line, false)
+        let bare = if thin { [] } else { bare_parts(n.ground, line) }
+        let gone = 0.0
         let j: u64 = 0
         while j + 1 < m {
             j += 1
@@ -1022,6 +1027,10 @@ priv fn draw_strips(mut n: Pen, d: Drawing, thin: bool, which: [u32], mut below:
             while thin && j + 1 < m && strip_width(s, if back { to - 2 - j } else { from + j }, thin) == width {
                 j += 1
                 n.points.push(line[j])
+            }
+            if !bare.is_empty() {
+                slow_down(mut n.points, mut n.gaits, bare, gone, pace.speed, p.paces[OVER].speed)
+                gone += apart(line[j - 1], line[j])
             }
             if thin && below.there {
                 let wide = width.to_f64() / 1000.0
@@ -1288,7 +1297,8 @@ priv fn draw_objects(mut n: Pen, d: Drawing, starts: [Start], stack: Stack, turn
     }
 }
 
-priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known) -> Pen fails { Invalid } {
+// `lower` is the drawing of the layer below, if there is one.
+priv fn plan_layer(d: Drawing, lower: Drawing, starts: [Start], k: u64, stack: Stack, job: Known) -> Pen fails { Invalid } {
     let p = job.printer
     let top = p.shell.first + k * p.shell.step
     let n = Pen { top, layer: k }
@@ -1316,6 +1326,7 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
             n.known = true
         }
     }
+    if k > 0 { n.ground = ground_under(d, lower, k - 1, p) }
     if p.around > 0.0 {
         let held = k < job.support.of.len() && job.support.of[k] != NONE
         n.fences = if held { fences_of(d, job.support.places[job.support.of[k]], p.around) } else { fences_of(d, Place {}, p.around) }
