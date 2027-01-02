@@ -9,13 +9,13 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **473** | **398** | | |
-| ✅ працює | | | 269 | 260 |
+| ✅ працює | | | 274 | 260 |
 | ◐ працює частково | | | 16 | 16 |
 | 🔔 не працює, рушій про це каже | | | 111 | 112 |
 | ≈ рушій робить по-своєму | | | 1 | 1 |
 | 🔇 не працює, а рушій мовчить | | | 0 | 0 |
-| ↳ належить до функції, якої немає | | | 117 | 125 |
-| ⛔ рушій відмовляється різати | | | 3 | 3 |
+| ↳ належить до функції, якої немає | | | 113 | 125 |
+| ⛔ рушій відмовляється різати | | | 2 | 3 |
 | — немає; у профілях Orca такого параметра теж немає | | | 44 | 44 |
 
 Окремо, бо рушії цього ще не вміють або воно не стосується нарізки:
@@ -381,8 +381,8 @@
 | `small_area_infill_flow_compensation` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `small_area_infill_flow_compensation_model` | ✅ | — | ↳ | ↳ | подача на малих ділянках |
 | `sparse_infill_flow_ratio` | ✅ | — | ✅ | ✅ |  |
-| `spiral_finishing_flow_ratio` | ✅ | — | ↳ | ↳ | ваза |
-| `spiral_starting_flow_ratio` | ✅ | — | ↳ | ↳ | ваза |
+| `spiral_finishing_flow_ratio` | ✅ | — | ✅ | ↳ | ваза |
+| `spiral_starting_flow_ratio` | ✅ | — | ✅ | ↳ | ваза |
 | `top_solid_infill_flow_ratio` | ✅ | ✅ | ✅ | ✅ |  |
 
 ## Верх, низ і заповнення
@@ -564,9 +564,9 @@
 | `slicing_mode` | ✅ | ✅ | 🔔 | 🔔 | є лише `regular` |
 | `slowdown_for_curled_perimeters` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `small_perimeter_threshold` | ✅ | ✅ | ✅ | ✅ |  |
-| `spiral_mode` | ✅ | ✅ | ⛔ | ⛔ | ваза |
-| `spiral_mode_max_xy_smoothing` | ✅ | ✅ | ↳ | ↳ | ваза |
-| `spiral_mode_smooth` | ✅ | ✅ | ↳ | ↳ | ваза |
+| `spiral_mode` | ✅ | ✅ | ✅ | ⛔ | ваза |
+| `spiral_mode_max_xy_smoothing` | ✅ | ✅ | ✅ | ↳ | ваза |
+| `spiral_mode_smooth` | ✅ | ✅ | ✅ | ↳ | ваза |
 | `wall_direction` | ✅ | — | ✅ | ✅ |  |
 | `wall_distribution_count` | ✅ | ✅ | 🔔 | 🔔 | є лише `1` |
 | `wall_generator` | ✅ | ✅ | ✅ | ✅ |  |
