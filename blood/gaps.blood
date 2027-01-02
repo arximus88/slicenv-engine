@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Lines along the middle of places that are narrower than a line. The
 // outline gets points close together, and they are joined into triangles,
 // none of which has another point inside its circle. Such triangles go

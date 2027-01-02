@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // How fast two engines are, one against the other:
 //
 //   bun blood/tools/bench.ts BASELINE CANDIDATE [model.stl ...] [--settings FILE] [--runs 9] [--json]

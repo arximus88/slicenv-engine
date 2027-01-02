@@ -1,5 +1,5 @@
 // Copyright 2026 Borys Kharchenko
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! G-code for a printer: temperatures, speeds, retraction and cooling around the lines of each layer.
 

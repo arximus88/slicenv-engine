@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Writes the STL and reads the G-code of the tests.
 
 export type Point = [number, number];

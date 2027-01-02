@@ -15,6 +15,7 @@ lay_out() {
   mkdir -p "$folder"
   install -m755 "$2" "$folder/$3"
   install -m644 LICENSE "$folder/LICENSE"
+  install -m644 LICENSE-APACHE "$folder/LICENSE-APACHE"
   install -m644 "$RATTLE/NOTICE" "$folder/NOTICE-rattle"
 }
 

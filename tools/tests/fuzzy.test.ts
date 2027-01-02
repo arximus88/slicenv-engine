@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Fuzzy skin: the visible walls go a little in and out.
 import { Print, check, max, min, same, stl, sum } from "../gcode";
 import { box, gcode, report, sliced, test, type Settings } from "./scene";

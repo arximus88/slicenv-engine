@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Measures the G-code of `preview` against exact walls.
 //
 // Each model is made of closed shells whose corners run straight from a bottom ring to a top ring, so

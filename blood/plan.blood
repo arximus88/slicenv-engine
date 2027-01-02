@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // What a layer of a print is made of: its walls and what fills it. No layer
 // waits for another one here.
 namespace slicenv

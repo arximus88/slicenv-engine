@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Ironing: the nozzle goes over what is seen from above once more, with hardly any plastic.
 import { Print, check, max, min, same, stl, sum } from "../gcode";
 import { box, gcode, report, sliced, test, type Settings } from "./scene";

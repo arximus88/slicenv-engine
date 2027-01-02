@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Ceilings with a hole, as over the head of a screw, without a support. The
 // first layer leaves out a slot as wide as the hole from one side to the
 // other, so that all its lines lie on something at both ends. The second one

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // What the tests share: small models, and running the engine on them. `ENGINE` is the program to test, bazel-bin/slicenv_engine
 // without it. With `BLOOD=1` it is the engine in Blood, which only has to pass the tests whose name starts with `slice`, and
 // not yet those in blood/tools/not-yet.ts.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Places of a layer as whole areas: what they have in common, what one has
 // and the other has not, and what goes inside the walls. All of it is one
 // arrangement of edges and a rule for its winding numbers.

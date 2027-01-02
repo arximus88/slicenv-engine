@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Ribs under a roof: `ENGINE=build/slicenv-engine-blood bun test ./blood/tools/ribs.test.ts`.
 import { expect, test } from "bun:test";
 import { Print, dist, max, min, stl, sum, type Line, type Point, type Triangle } from "../../tools/gcode";

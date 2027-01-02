@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Ceilings with a hole: where the hole gets its shape, each corner has lines of its own direction.
 import { expect, test } from "bun:test";
 import { Print, dist, stl, type Corner, type Line, type Point, type Triangle } from "../../tools/gcode";

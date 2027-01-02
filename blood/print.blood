@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // G-code for a printer. The layers are drawn, planned and written by all the
 // threads at once; between those steps one thread only links them: where the
 // seams go and where each layer ends.

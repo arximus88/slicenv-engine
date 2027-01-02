@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 /// The tests in tools/tests that the engine in Blood does not pass yet, so that a new one counts from the start.
 export const NOT_YET = [
   // It reads the preview, where lines of Blood have more plastic.

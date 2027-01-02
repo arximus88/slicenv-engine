@@ -1,5 +1,5 @@
 // Copyright 2026 Borys Kharchenko
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Shelves in the air without a support. Lines go out from the edge that holds the shelf like waves from a stone: each
 //! one sticks to the side of the last one. A last line goes round the free edge.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 const ABOUT = `Slices the same models with other slicers and with both engines here, and measures all G-code in one way.
 
     tools/rivals.ts slice MODELS OUT --engine NAME=COMMAND ... [--support] [--runs N] [--only TEXT] [--timeout S]

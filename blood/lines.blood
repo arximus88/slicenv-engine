@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // The lines that fill a place. Where the end of one is next to that of
 // another on the outline, they are joined along it, so most of a place is
 // one path.

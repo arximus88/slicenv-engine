@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # What code for the MSVC ABI expects from its C runtime and MinGW-w64 lacks.
 # __chkstk touches each page of a new stack frame of RAX bytes, keeping every register.
 .text

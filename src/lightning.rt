@@ -1,5 +1,5 @@
 // Copyright 2026 Borys Kharchenko
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 
 //! Sparse infill only under what lies on it: lines that grow out of the walls like branches, layer by layer, until they
 //! are close enough below each place of a roof.

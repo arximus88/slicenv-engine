@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Short ways through lines that nobody sees: first each time to the nearest
 // one, then pieces of the whole way are turned round or moved to where they
 // are on the way anyway. And ways along the walls inside a part, where the

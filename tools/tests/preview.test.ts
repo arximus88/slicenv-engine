@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Settings table, grid/gyroid/internal-bridge/seam/flow/gap slicing, and preview contours and infill.
 import { join } from "path";
 import { Print, area, check, dist, max, min, mod, pairs, range, round, same, stl, sum, type Corner, type Layer, type Point, type Triangle } from "../gcode";

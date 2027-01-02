@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // The curves in which a layer cuts a gyroid:
 // sin x cos y + sin y cos z + sin z cos x = 0.
 // And the zigzags of a crosshatch and the cells of a honeycomb, which are drawn

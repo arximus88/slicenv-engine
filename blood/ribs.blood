@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: AGPL-3.0-or-later
 // Ribs under a roof. A wide grid saves plastic, but the first solid lines over
 // it would go far over nothing. So under each roof more lines grow between those
 // of the grid, all in one direction, and the solid lines go across them. Each
