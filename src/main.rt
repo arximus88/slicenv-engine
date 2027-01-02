@@ -127,7 +127,7 @@ struct Beads {
     /// Up to how many lines wide a place gets only one: between the visible walls, and between the inner ones.
     outer: f64,
     most: f64,
-    /// The same as the first one for places that are `LONG`, or a wall of their own.
+    /// The same as the first one for places that are `LONG`, or a wall of their own, in micrometres: on all layers the same.
     long: f64,
     /// Thinner places stay empty, and no visible line is narrower than the second, in micrometres. The third is for the
     /// first layer.
@@ -563,18 +563,18 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
     let mut full_places: Vec<Part> = Vec::new();
     for (part, &count) in parts.iter().zip(counts.iter()) {
         let split;
+        // Whether it has no line in a thin place.
+        let mut alone = true;
         let mut rest: &[Part] = std::slice::from_ref(part);
         if let Some(b) = beads {
-            let (wide, mut strips) = one_line(rest, width, b.outer, b.least, b.narrow, 0.0, &mut full_places)?;
+            // Two lines would lie almost on top of each other. For a moment they may, so that the wall goes round in one piece.
+            let long = b.long / width;
+            let (wide, mut strips) = if long > b.outer { one_line(rest, width, long, b.least, b.narrow, LONG * b.long, &mut full_places)? } else { (rest.to_vec(), Vec::new()) };
+            let (wide, mut more) = one_line(&wide, width, b.outer, b.least, b.narrow, 0.0, &mut full_places)?;
+            strips.append(&mut more);
+            alone = strips.is_empty();
             single.append(&mut strips);
-            split = if b.long > b.outer {
-                // Two lines would lie almost on top of each other. For a moment they may, so that the wall goes round in one piece.
-                let (wide, mut strips) = one_line(&wide, width, b.long, b.least, b.narrow, LONG * width, &mut full_places)?;
-                single.append(&mut strips);
-                wide
-            } else {
-                wide
-            };
+            split = wide;
             rest = &split;
         }
         let mut middle = Vec::new();
@@ -585,7 +585,7 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
                 // Of a detail thinner than a line, the contour itself is drawn.
                 let thin = contours::thin(part, &some, width, beads.map(|b| b.least).unwrap_or(100.0))?;
                 // A dot is drawn only if nothing else is left of a part: beside other walls its line would stick out.
-                let thin = if beads.is_some() && (!some.is_empty() || !single.is_empty() || rest.len() > 1) { Vec::new() } else { thin };
+                let thin = if beads.is_some() && (!some.is_empty() || !alone || rest.len() > 1) { Vec::new() } else { thin };
                 outer.extend(thin.iter().flatten().cloned());
                 details.extend(thin);
             }
@@ -684,7 +684,7 @@ fn one_line(parts: &[Part], line: f64, most: f64, least: f64, narrow: f64, long:
             // A line ends half its width before the place does.
             let filled: f64 = found.iter().map(|s| (0..s.1.len()).map(|i| s.1[i] * gaps::far(s.0[i], s.0[i + 1])).sum::<f64>() + s.1[0] * s.1[0]).sum();
             // A dot stays with the walls, and so do the tips of corners.
-            if filled < 0.6 * contours::area(&thin) || !core.is_empty() && found.iter().map(|s| length(&s.0)).fold(0.0, f64::max) < long {
+            if filled < 0.6 * contours::area(&thin) || !core.is_empty() && found.iter().map(|s| length(&s.0)).sum::<f64>() < long {
                 continue;
             }
             for s in found.iter_mut() {
@@ -710,8 +710,8 @@ fn one_line(parts: &[Part], line: f64, most: f64, least: f64, narrow: f64, long:
     Some((rest, strips))
 }
 
-/// How many lines long a place has to be for that.
-const LONG: f64 = 10.0;
+/// How many times as long as wide a place has to be for that.
+const LONG: f64 = 6.0;
 
 fn length(line: &[Point]) -> f64 {
     line.windows(2).map(|w| gaps::far(w[0], w[1])).sum()

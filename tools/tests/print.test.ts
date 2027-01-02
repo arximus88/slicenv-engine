@@ -32,6 +32,21 @@ test("slice draws one wide line in a long thin wall without any setting", () => 
     const plastic = (sum(some.map(l => l.feed)) * Math.PI * 0.875 ** 2) / 0.2;
     check(Math.abs(plastic / (40 * thick) - 1) < 0.13, thick, plastic / (40 * thick));
   }
+  // A pin thinner than a line stays, whatever is printed beside it.
+  const pin = box(100, 120, 0, 100.35, 120.35, 1);
+  for (const wall of [0.6, 3]) {
+    const text = gcode(stl([...box(100, 100, 0, 140, 100 + wall, 1), ...pin]), plain);
+    check(new Print(text).lines.some(l => l.layer === 3 && l.a[1] > 119), wall);
+  }
+  // A ring ends a little before its start, and every wall goes the same way round.
+  const ring = (r: number): Point[] => range(60).map(i => [120 + r * Math.cos((i * Math.PI) / 30), 120 + r * Math.sin((i * Math.PI) / 30)]);
+  for (const wall_direction of ["ccw", "cw"]) {
+    const tube = gcode(stl([...prism(ring(10)), ...prism(ring(9.4).toReversed())]), { ...plain, seam_gap: "0.5", wall_direction });
+    const way = new Print(tube).lines.filter(l => l.layer === 3);
+    const turn = Math.sign(sum(way.map(l => (l.a[0] - 120) * (l.b[1] - 120) - (l.a[1] - 120) * (l.b[0] - 120))));
+    const gap = dist(way[0]!.a, way.at(-1)!.b);
+    check(turn === (wall_direction === "cw" ? -1 : 1) && gap > 0.4 && gap < 0.6, wall_direction, turn, gap);
+  }
   // Beside a notch the wall is thin only for 2 mm: it still goes round in one piece.
   const notched: Point[] = [[100, 100], [130, 100], [130, 110], [116, 110], [116, 100.6], [114, 100.6], [114, 110], [100, 110]];
   const text = gcode(stl(prism(notched, 1)), plain);
