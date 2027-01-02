@@ -37,9 +37,11 @@ priv const NECK: f64 = 1.0
 priv const INTO: f64 = 0.25
 priv const CORNER: f64 = 2.5
 
-// So many layers over a shelf are slow, or their heat bends it.
+// So many layers are slow over a shelf and so far round it, in micrometres, or
+// their heat bends it.
 priv const CALM_LAYERS: u64 = 3
 priv const CALM_SPEED: f64 = 40.0
+priv const CALM_ROUND: i64 = 2000
 
 priv fn has_shelves(stack: Stack, k: u64) -> bool { k < stack.shelves.len() && stack.shelves[k].count > 0 }
 
@@ -473,4 +475,85 @@ priv fn owners_of_layer(stack: Stack, k: u64, owners: [u32]) -> Vec<u32> {
 // What layer `k` prints as ever: all but its shelves.
 priv fn firm_shape(stack: Stack, k: u64) -> view Contours from { stack } {
     if has_shelves(stack, k) { stack.shelves[k].firm } else { stack.shapes[stack.of[k] - stack.base].contours }
+}
+
+// The boxes round the shelves that are right below layer `k`.
+priv fn calm_boxes(stack: Stack, k: u64) -> Vec<Box> {
+    let out: Vec<Box> = []
+    for i in 1..=CALM_LAYERS {
+        if k < i || !has_shelves(stack, k - i) { continue }
+        for r in stack.shelves[k - i].places.rings {
+            let lo = printed(r.lo)
+            let hi = printed(r.hi)
+            out.push(Box { lo: XY { x: lo.x - CALM_ROUND, y: lo.y - CALM_ROUND }, hi: XY { x: hi.x + CALM_ROUND, y: hi.y + CALM_ROUND } })
+        }
+    }
+    out
+}
+
+priv fn in_boxes(p: XY, all: [Box]) -> bool {
+    for b in all { if p.x >= b.lo.x && p.x <= b.hi.x && p.y >= b.lo.y && p.y <= b.hi.y { return true } }
+    false
+}
+
+// From and to which part of the way from `a` to `b` is in a box. Nothing is
+// if the first number is not below the second.
+priv fn part_in(a: XY, b: XY, box: Box) -> (f64, f64) {
+    let from = 0.0
+    let to = 1.0
+    for axis in 0..2u64 {
+        let at = if axis == 0 { a.x } else { a.y }
+        let d = (if axis == 0 { b.x } else { b.y }) - at
+        let lo = (if axis == 0 { box.lo.x } else { box.lo.y }) - at
+        let hi = (if axis == 0 { box.hi.x } else { box.hi.y }) - at
+        if d == 0 {
+            if lo > 0 || hi < 0 { return (1.0, 0.0) }
+            continue
+        }
+        let t = lo.to_f64() / d.to_f64()
+        let u = hi.to_f64() / d.to_f64()
+        from = most(from, least(t, u))
+        to = least(to, most(t, u))
+    }
+    (from, to)
+}
+
+// Slows a line down where it is in one of the boxes. Whether it is anywhere.
+priv fn calm_down(mut points: Vec<XY>, mut gaits: Vec<Gait>, boxes: [Box], usual: f64) -> bool {
+    let some = false
+    let way: Vec<XY> = [points[0]]
+    let paces: Vec<Gait> = []
+    let cuts: Vec<f64> = []
+    for i in 1..points.len() {
+        let a = points[i - 1]
+        let b = points[i]
+        let g = if gaits.is_empty() { Gait { speed: usual } } else { gaits[i - 1] }
+        cuts.clear()
+        if g.speed > CALM_SPEED {
+            for box in boxes {
+                let (from, to) = part_in(a, b, box)
+                if from < to { cuts.push(from); cuts.push(to) }
+            }
+        }
+        if cuts.is_empty() {
+            way.push(b)
+            paces.push(g)
+            continue
+        }
+        some = true
+        cuts.push(1.0)
+        cuts.sort_unstable_by { x, y => x.cmp(y) }
+        let at = 0.0
+        for t in cuts {
+            let to = if t == 1.0 { b } else { XY { x: a.x + whole((b.x - a.x).to_f64() * t), y: a.y + whole((b.y - a.y).to_f64() * t) } }
+            let half = 0.5 * (at + t)
+            at = t
+            if way[way.len() - 1] == to { continue }
+            let middle = XY { x: a.x + whole((b.x - a.x).to_f64() * half), y: a.y + whole((b.y - a.y).to_f64() * half) }
+            way.push(to)
+            paces.push(if in_boxes(middle, boxes) { Gait { speed: CALM_SPEED, blow: g.blow } } else { g })
+        }
+    }
+    if some { points = move way; gaits = move paces }
+    some
 }

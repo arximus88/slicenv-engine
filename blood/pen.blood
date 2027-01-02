@@ -95,10 +95,10 @@ priv struct Pen {
     maybe: Option<XY> = .None
     // What the last layer has below the lines inside.
     ground: Floor = Floor {}
-    // Whether the fan is at full speed on bridges, and whether the layer is
-    // slow.
+    // Whether the fan is at full speed on bridges, and the boxes round the
+    // thin shelves below, where lines are slow.
     blows: bool = false
-    calm: bool = false
+    calm: Vec<Box> = []
 }
 
 // The most steps on the way to the next layer, if the filament is back.
@@ -446,6 +446,7 @@ priv fn draw(mut n: Pen, f: u64, pace: Pace, p: Printer) {
     let h = height_of(p.shell, n.layer)
     let whole_line = if pace.round { std.f64.PI * (pace.width * pace.width).to_f64() / 4000000.0 } else { spacing(pace.width, h) * h.to_f64() / 1000.0 }
     let cross = whole_line * p.flow * pace.flow
+    let calms = !n.calm.is_empty() && calm_down(mut n.points, mut n.gaits, n.calm, pace.speed)
     // No faster than the plastic melts.
     let limit = p.melt / cross
     accelerate(mut n, pace.push)
@@ -498,6 +499,7 @@ priv fn draw(mut n: Pen, f: u64, pace: Pace, p: Printer) {
     n.used += before
     n.drawn = if n.gaits.is_empty() { least(pace.speed, limit) } else { least(n.gaits[n.gaits.len() - 1].speed, limit) }
     n.at = n.points[n.points.len() - 1]
+    if calms { n.gaits.clear() }
 }
 
 // How long the scarf of the closed line `q` is, in millimetres. 0 if its seam
@@ -601,6 +603,7 @@ priv fn slant(mut n: Pen, f: u64, pace: Pace, q: [XY], up: bool, s: Scarf, p: Pr
     let h = height_of(p.shell, n.layer)
     let cross = spacing(pace.width, h) * h.to_f64() / 1000.0 * p.flow * pace.flow * s.flow
     let speed = least(pace.speed * s.speed, p.melt / cross)
+    for r in q { if in_boxes(r, n.calm) { speed = least(speed, CALM_SPEED) } }
     accelerate(mut n, pace.push)
     shake(mut n, line_jerk(p, f, n.layer))
     let scale = cross / p.filament * 100000.0
@@ -1308,7 +1311,7 @@ priv fn plan_layer(d: Drawing, lower: Drawing, starts: [Start], k: u64, stack: S
     let p = job.printer
     let top = p.shell.first + k * p.shell.step
     let n = Pen { top, layer: k, blows: has_shelves(stack, k) }
-    for i in 1..=CALM_LAYERS { if k >= i && has_shelves(stack, k - i) { n.calm = true } }
+    n.calm = calm_boxes(stack, k)
     let now = Moment { layer: k, z: top, high: top }
     let several = !job.labels.names.is_empty()
     // With several objects the nozzle may come from anywhere.

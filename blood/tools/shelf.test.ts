@@ -26,15 +26,19 @@ test("each object has its own shelf in its own block", () => {
   expect(mine.flat().sort((a, b) => a - b)).toEqual([60, 120]);
 });
 
-test("the fan is at full speed on a shelf and the layers over it are slow", () => {
+test("the fan is at full speed on a shelf and what is over it is slow", () => {
   // Without a fan for bridges, and too big to be slow for cooling.
   const p = new Print(gcode(stl(shelf(100)), { ...ARCS, enable_overhang_bridge_fan: "0", arc_overhang_speed: "3" }));
   const waves = p.lines.filter(l => l.layer === 30 && l.feature === "Bridge");
   expect(waves.length).toBeGreaterThan(50);
   expect(waves.every(l => l.fan === 255 && Math.abs(l.speed - 3) < 0.01)).toBe(true);
-  const fastest = (k: number) => max(p.lines.filter(l => l.layer === k).map(l => l.speed));
-  for (const k of [31, 32, 33]) expect(fastest(k)).toBeLessThanOrEqual(40.01);
-  expect(fastest(34)).toBeGreaterThan(40.01);
+  const fastest = (k: number, from: number, to: number) => max(p.lines.filter(l => l.layer === k && [l.a, l.b].every(q => q[0] > from - 0.01 && q[0] < to + 0.01)).map(l => l.speed));
+  for (const k of [31, 32, 33]) {
+    expect(fastest(k, 108, 118)).toBeLessThanOrEqual(40.01);
+    // Long lines are fast up to there.
+    expect(fastest(k, 100, 108)).toBeGreaterThan(100);
+  }
+  expect(fastest(34, 108, 118)).toBeGreaterThan(40.01);
 });
 
 test("without a shelf nothing changes", () => {
