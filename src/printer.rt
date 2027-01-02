@@ -68,10 +68,38 @@ const UNKNOWN_BEADS: &[(&str, &str)] = &[
     ("min_length_factor", "0.5"), ("wall_maximum_deviation", "0.025"), ("wall_maximum_resolution", "0.5"),
 ];
 
+/// The same for ironing.
+const UNKNOWN_IRON: &[(&str, &str)] = &[
+    ("ironing_pattern", "rectilinear"), ("ironing_fan_speed", "-1"), ("ironing_expansion", "0"),
+];
+
 /// What is left between round threads next to each other, in micrometres.
 const THREADS_APART: f64 = 50.0;
 
 /// Where the outer walls start and end.
+#[derive(Clone, Copy, PartialEq)]
+enum Seam {
+    /// In a corner, and near the one of the layer below.
+    Aligned,
+    Back,
+    Nearest,
+    Random,
+}
+
+/// Going over what is seen from above once more, with hardly any plastic, so that it gets smooth.
+struct Iron {
+    /// Only what has nothing of its object above, and not each step.
+    last: bool,
+    /// The plastic compared with a full layer, the way from line to line, and how far the lines stay from the edge.
+    flow: f64,
+    step: f64,
+    inset: f64,
+    speed: f64,
+    /// In degrees: added to the direction of the lines below, or on its own.
+    angle: f64,
+    fixed: bool,
+}
+
 /// Where a wall closes, it starts low and thin and gets up to its height on the way. At the end it goes on over that
 /// part, with the plastic that is missing there.
 struct Scarf {
@@ -90,15 +118,6 @@ struct Scarf {
     around: bool,
     length: f64,
     steps: f64,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Seam {
-    /// In a corner, and near the one of the layer below.
-    Aligned,
-    Back,
-    Nearest,
-    Random,
 }
 
 /// How the nozzle goes up before a way without printing.
@@ -383,6 +402,7 @@ pub struct Printer {
     inner_first: bool,
     seam_gap: f64,
     scarf: Option<Scarf>,
+    iron: Option<Iron>,
     /// In hundredths of a micrometre of filament.
     retract: u64,
     extra: u64,
@@ -601,7 +621,7 @@ impl Printer {
         }
         let mut ignored = Vec::new();
         for (name, plain) in [
-            ("draft_shield", "disabled"), ("ironing_type", "no ironing"), ("fuzzy_skin", "none"),
+            ("draft_shield", "disabled"), ("fuzzy_skin", "none"),
             ("slow_down_layers", "0"),
             ("use_firmware_retraction", "0"), ("thick_bridges", "0"),
         ] {
@@ -631,6 +651,42 @@ impl Printer {
                 }
             }
         }
+        let iron = match c.first("ironing_type") {
+            "" | "no ironing" => None,
+            kind @ ("top" | "topmost") => {
+                // The filament has the last word.
+                let or = |own: &str, name: &str, usual: f64| match (c.first(own), c.first(name)) {
+                    ("" | "nil", "") => Ok(usual),
+                    ("" | "nil", _) => c.part(name, 1.0),
+                    _ => c.part(own, 1.0),
+                };
+                let step = or("filament_ironing_spacing", "ironing_spacing", 0.1)?;
+                let speed = or("filament_ironing_speed", "ironing_speed", 20.0)?;
+                let inset = or("filament_ironing_inset", "ironing_inset", 0.0)?;
+                if step < 0.01 || speed <= 0.0 {
+                    return Err("ironing_spacing and ironing_speed have to be more than 0".to_string());
+                }
+                for (name, same) in UNKNOWN_IRON {
+                    if c.asks(name, same) && !(*name == "ironing_pattern" && c.first(name) == "zig-zag") {
+                        ignored.push(*name);
+                    }
+                }
+                Some(Iron {
+                    last: kind == "topmost",
+                    flow: or("filament_ironing_flow", "ironing_flow", 0.1)?.max(0.0).min(1.0),
+                    step: step * 1000.0,
+                    // As in OrcaSlicer, 0 is half the nozzle.
+                    inset: if inset <= 0.0 { c.within("nozzle_diameter", 0.1, 2.0)? * 500.0 } else { inset * 1000.0 },
+                    speed: speed.max(1.0),
+                    angle: c.or("ironing_angle", -360.0, 360.0, 0.0)?,
+                    fixed: c.on("ironing_angle_fixed"),
+                })
+            }
+            _ => {
+                ignored.push("ironing_type");
+                None
+            }
+        };
         if c.on("enable_support") {
             for (name, same) in UNKNOWN_SUPPORT {
                 if c.asks(name, same) {
@@ -1066,6 +1122,7 @@ impl Printer {
                 "outer wall/inner wall" => false,
                 other => return Err(format!("wall_sequence = {} is not supported yet", other)),
             },
+            iron,
             scarf: match c.first("seam_slope_type") {
                 "" | "none" => None,
                 kind => Some(Scarf {
@@ -1186,6 +1243,7 @@ impl Printer {
             "Inner wall" => self.inner,
             "Sparse infill" => self.sparse,
             "Top surface" => self.top,
+            "Ironing" => Pace { speed: self.iron.as_ref().map(|i| i.speed).unwrap_or(self.top.speed), push: self.top.push },
             "Bridge" => self.bridge,
             "Internal Bridge" => self.inner_bridge,
             "Gap infill" => self.gap,
@@ -1214,7 +1272,7 @@ impl Printer {
             _ if first => j.first,
             Some("Outer wall") => j.outer,
             Some("Inner wall") => j.inner,
-            Some("Top surface") => j.top,
+            Some("Top surface" | "Ironing") => j.top,
             Some("Sparse infill" | "Internal solid infill" | "Bottom surface" | "Bridge" | "Internal Bridge") => j.infill,
             _ => j.usual,
         })
@@ -1858,6 +1916,40 @@ impl<'a> Pen<'a> {
             plastic(width, height) as f64
         };
         let cross = (whole * flow).round() as u64;
+        // No faster than the plastic melts.
+        let most = p.melt / (spacing(width, height) * height as f64 * flow / 1.0e6);
+        self.trace(points, paces, feature, cross, most)
+    }
+
+    /// Goes over `paths` once more, `height` high, with hardly any plastic.
+    fn smooth(&mut self, paths: &[&Path], height: u64) -> Result<(), String> {
+        let p = self.p;
+        let iron = match &p.iron {
+            Some(i) if !paths.is_empty() => i,
+            _ => return Ok(()),
+        };
+        self.steps.push(Step::Text(format!("; FEATURE: Ironing\n; LINE_WIDTH: {}\n", mm(iron.step.round() as i64))));
+        let some: Vec<Line> = paths.iter().map(|q| Line { points: q, ring: false, part: 0 }).collect();
+        let cross = iron.step * height as f64 * iron.flow * p.share("Ironing", self.first);
+        for (i, start) in plan(&some, self.at, &self.cost(false)) {
+            let mut points = paths[i].to_vec();
+            if start > 0 {
+                points.reverse();
+            }
+            self.travel(points[0], false);
+            self.beside_inner = false;
+            self.on_support = false;
+            let paces = vec![(p.speed("Ironing", self.first, 0.0), false); points.len() - 1];
+            self.trace(&points, &paces, "Ironing", (cross * 100.0).round() as u64, p.melt / (cross / 1.0e6).max(1.0e-9))?;
+            points.reverse();
+            self.way = points;
+        }
+        Ok(())
+    }
+
+    /// Prints a line with a section of `cross` hundredths of a square micrometre through `points`, and goes no faster than `most`.
+    fn trace(&mut self, points: &[Point], paces: &[(f64, bool)], feature: &str, cross: u64, most: f64) -> Result<(), String> {
+        let p = self.p;
         let mut lens = Vec::with_capacity(points.len());
         for i in 1..points.len() {
             let (a, b) = (points[i - 1], points[i]);
@@ -1873,8 +1965,6 @@ impl<'a> Pen<'a> {
         }
         let es = slicing::extrusions(0, &lens, cross, p.filament);
         let pace = p.pace(feature, self.first);
-        // No faster than the plastic melts.
-        let most = p.melt / (spacing(width, height) * height as f64 * flow / 1.0e6);
         self.accelerate(pace.push);
         self.shake(Some(feature));
         let mut before = 0;
@@ -2888,6 +2978,8 @@ struct Island {
     label: u16,
     lines: Arc<Drawing>,
     rings: Vec<Ring>,
+    /// Lines over what is seen from above.
+    irons: Vec<Path>,
 }
 
 /// The lines of each of the `parts`, so that the nozzle can finish one before it goes to the next.
@@ -3118,9 +3210,40 @@ impl Ready {
             islands.push((0, lines.clone()));
         }
         let labels = &layers.labels[layers.of[k]];
-        let islands = islands.into_iter().map(|(i, d)| Island { label: if i < labels.len() { labels[i] } else { 0 }, rings: rings(&d), lines: d }).collect();
+        let mut all = Vec::new();
+        for (i, d) in islands {
+            let irons = match (&p.iron, layers.shapes[layers.of[k]].get(i)) {
+                (Some(iron), Some(part)) => ironed(k, part, labels.get(i).copied(), layers, iron, w.of("Top surface") as f64).ok_or_else(|| format!("the top of layer {} could not be ironed", k + 1))?,
+                _ => Vec::new(),
+            };
+            all.push(Island { label: if i < labels.len() { labels[i] } else { 0 }, rings: rings(&d), lines: d, irons });
+        }
+        let islands = all;
         Ok(Ready { lines, islands, below, ground, support })
     }
+}
+
+/// Lines over what is seen from above of `part`, in layer `k`, if that is wider than a `line`.
+fn ironed(k: usize, part: &Part, label: Option<u16>, layers: &Layers, iron: &Iron, line: f64) -> Option<Vec<Path>> {
+    let none: &[Part] = &[];
+    let next = layers.of.get(k + 1).copied();
+    if next == Some(layers.of[k]) {
+        return Some(Vec::new());
+    }
+    if iron.last {
+        // Whether anything of the same object comes later.
+        let more = layers.of[k + 1..].iter().any(|&s| match label {
+            Some(l) => layers.labels[s].contains(&l),
+            None => !layers.shapes[s].is_empty(),
+        });
+        if more {
+            return Some(Vec::new());
+        }
+    }
+    let above = next.map(|s| layers.shapes[s].as_slice()).unwrap_or(none);
+    let seen = contours::opened(&contours::without(&contours::inset(part, iron.inset)?, above)?, line / 2.0)?;
+    let angle = iron.angle + if iron.fixed { 0.0 } else if k % 2 == 1 { 135.0 } else { 45.0 };
+    infill::even(&seen, iron.step, angle)
 }
 
 /// Proves that the loops round the parts do not cross.
@@ -3633,6 +3756,11 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
                 pen.inside(island, &hidden, w, h)?;
                 // What they start from has to be there.
                 pen.waves(&island.waves, h)?;
+                if closes {
+                    let mine = groups.iter().filter(|g| g.0 == label).flat_map(|g| g.1.iter());
+                    let irons: Vec<&Path> = mine.flat_map(|&n| ready.islands[n].irons.iter()).collect();
+                    pen.smooth(&irons, h)?;
+                }
                 if label != 0 && closes {
                     pen.border(end);
                 }
