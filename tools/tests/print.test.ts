@@ -160,6 +160,25 @@ test("slice draws a shelf in the air with arcs", () => {
   check(!as([...post(), ...box(100, 100, 6, 118, 120, 8)], { nozzle_diameter: "0.8", layer_height: "0.3" }));
 });
 
+test("slice lays both ends of internal bridges on something", () => {
+  // The floor of a hollow in the middle of the infill.
+  const tris = [...box(100, 100, 0, 140, 140, 14), ...box(113, 116, 7, 121, 123, 10, true)];
+  const near = (q: Point, l: Line) => {
+    const [x, y] = [l.b[0] - l.a[0], l.b[1] - l.a[1]];
+    const t = Math.min(1, Math.max(0, ((q[0] - l.a[0]) * x + (q[1] - l.a[1]) * y) / (x * x + y * y || 1)));
+    return Math.hypot(q[0] - l.a[0] - x * t, q[1] - l.a[1] - y * t);
+  };
+  for (const sparse_infill_pattern of ["grid", "gyroid", "triangles", "cubic", "crosshatch", "honeycomb", "line"]) {
+    for (const enable_arc_fitting of ["0", "1"]) {
+      const p = new Print(gcode(stl(tris), { sparse_infill_pattern, sparse_infill_density: "15%", enable_arc_fitting }));
+      const by = Map.groupBy(p.lines, l => l.layer);
+      const long = p.lines.filter(l => l.layer > 20 && l.layer < 40 && l.feature === "Internal Bridge" && dist(l.a, l.b) > 1.5);
+      const loose = long.filter(l => [l.a, l.b].some(q => !by.get(l.layer - 1)!.some(o => near(q, o) < 0.55)));
+      check(long.length > 10 && loose.length <= long.length * 0.1, sparse_infill_pattern, long.length, loose.length);
+    }
+  }
+});
+
 test("slice slows down lines inside that go over nothing", () => {
   // The rim round the upper box gets a narrow solid place above the grid.
   const tris = [...box(100, 100, 0, 140, 140, 5), ...box(103, 103, 5, 137, 137, 8)];
