@@ -172,8 +172,8 @@ test("slice draws a shelf in the air with arcs", () => {
       const room = { square: 160, wide: 270, round: (Math.PI * 80) / 2, turned: 94 }[name]!;
       const used = (sum(waves.map(l => l.feed)) * Math.PI * 0.875 ** 2) / 0.98 / 0.2;
       check(used / room > 0.9 && used / room < 1.06, name, used / room);
-      // The next layers are slow, and then it goes on as ever.
-      const fast = (k: number) => max(p.lines.filter(l => l.layer === k).map(l => l.speed));
+      // The next layers are slow over the shelf, and then it goes on as ever. Blood slows down nothing else of them.
+      const fast = (k: number) => max(p.lines.filter(l => l.layer === k && l.a[0] + l.b[0] > 220).map(l => l.speed));
       check(fast(at + 1) <= 40 && fast(at + 3) <= 40 && fast(at + 4) > 40, name, fast(at + 1), fast(at + 4));
     }
   }

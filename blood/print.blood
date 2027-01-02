@@ -60,7 +60,7 @@ priv fn cool(n: Pen, p: Printer) -> (f64, f64) {
             _ => {},
         }
     }
-    let cap = if n.calm { CALM_SPEED } else { std.f64.INFINITY }
+    let cap = std.f64.INFINITY
     let time = layer_time(fixed, shares, cap)
     if !p.slow_down || time >= p.short { return (cap, time) }
     let slow = p.slowest
@@ -69,7 +69,6 @@ priv fn cool(n: Pen, p: Printer) -> (f64, f64) {
         let middle = 0.5 * (slow + fast)
         if layer_time(fixed, shares, middle) < p.short { fast = middle } else { slow = middle }
     }
-    slow = least(slow, cap)
     (slow, layer_time(fixed, shares, slow))
 }
 
