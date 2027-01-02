@@ -24,6 +24,21 @@ import {
 } from "../gcode";
 import { PRINTER, SUPPORT, ask, block, box, gcode, inFolder, prism, report, run, settings, sliced, table, test, type Settings } from "./scene";
 
+test("slice draws one wide line in a long thin wall without any setting", () => {
+  const plain: Settings = { elefant_foot_compensation: "0", wall_loops: "2", brim_type: "no_brim", skirt_loops: "0" };
+  for (const thick of [0.45, 0.55, 0.65]) {
+    const text = gcode(stl(box(100, 100, 0, 140, 100 + thick, 1)), plain);
+    const some = new Print(text).lines.filter(l => l.layer === 3);
+    const plastic = (sum(some.map(l => l.feed)) * Math.PI * 0.875 ** 2) / 0.2;
+    check(Math.abs(plastic / (40 * thick) - 1) < 0.13, thick, plastic / (40 * thick));
+  }
+  // Beside a notch the wall is thin only for 2 mm: it still goes round in one piece.
+  const notched: Point[] = [[100, 100], [130, 100], [130, 110], [116, 110], [116, 100.6], [114, 100.6], [114, 110], [100, 110]];
+  const text = gcode(stl(prism(notched, 1)), plain);
+  const walls = new Print(text).lines.filter(l => l.layer === 3 && l.feature === "Outer wall");
+  check(walls.length > 0 && walls.slice(1).every((l, i) => dist(walls[i]!.b, l.a) < 0.2), walls.length);
+});
+
 test("slice draws one line in thin places", () => {
   // A wall that gets from 0 to 4 mm thick: everywhere as much plastic as there is room, except where a line is too narrow.
   const data = stl(prism([[100, 100], [176, 98], [176, 102]], 1.4));
