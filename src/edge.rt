@@ -68,6 +68,96 @@ pub fn brim(parts: &[Part], gap: f64, line: f64, count: usize, outer: bool, inne
     Some(out)
 }
 
+/// Which corners have an ear: those up to `angle` degrees inside the part, when what sticks out less than `least` is left out.
+pub struct Ears {
+    pub angle: f64,
+    pub least: f64,
+    /// Not in holes, and not at parts that stand in one.
+    pub outside: bool,
+}
+
+/// The corners of a loop that count when no side is further than `least` from what is left out.
+fn plain(ring: &[Point], least: f64) -> Vec<Point> {
+    let n = ring.len();
+    let d = |a: Point, b: Point| ((a.0 - b.0) as f64).hypot((a.1 - b.1) as f64);
+    // The corner furthest from the middle stays, and the one furthest from that.
+    let middle = (ring.iter().map(|p| p.0).sum::<i64>() / n as i64, ring.iter().map(|p| p.1).sum::<i64>() / n as i64);
+    let far = |p: Point| (0..n).max_by(|&i, &j| d(ring[i], p).total_cmp(&d(ring[j], p))).unwrap_or(0);
+    let first = far(middle);
+    let second = far(ring[first]);
+    let mut stays = vec![false; n];
+    (stays[first], stays[second]) = (true, true);
+    let mut left = vec![(first, (second + n - first) % n), (second, (first + n - second) % n)];
+    while let Some((from, count)) = left.pop() {
+        let (a, b) = (ring[from], ring[(from + count) % n]);
+        let long = d(a, b);
+        let mut best = (0, least.max(0.5));
+        for i in 1..count {
+            let p = ring[(from + i) % n];
+            let (u, v) = (((b.0 - a.0) as f64, (b.1 - a.1) as f64), ((p.0 - a.0) as f64, (p.1 - a.1) as f64));
+            let t = ((u.0 * v.0 + u.1 * v.1) / (long * long).max(1.0)).max(0.0).min(1.0);
+            let off = (v.0 - t * u.0).hypot(v.1 - t * u.1);
+            if off > best.1 {
+                best = (i, off);
+            }
+        }
+        if best.0 > 0 {
+            stays[(from + best.0) % n] = true;
+            left.push((from, best.0));
+            left.push(((from + best.0) % n, count - best.0));
+        }
+    }
+    // Something as thin as that would lose the corners that hold it.
+    if stays.iter().filter(|&&s| s).count() < 4 {
+        return ring.to_vec();
+    }
+    (0..n).filter(|&i| stays[i]).map(|i| ring[i]).collect()
+}
+
+/// A brim that is only round pieces, `width` wide, at the sharp corners of the parts: its loops from `gap` on, and the places that they take.
+pub fn ears(parts: &[Part], kind: &Ears, width: f64, gap: f64, line: f64) -> Option<(Vec<Loop>, Vec<Part>)> {
+    let mut discs: Vec<Loop> = Vec::new();
+    // The parts as if they had no holes.
+    let filled: Vec<Part> = if kind.outside { parts.iter().map(|p| vec![p[0].clone()]).collect() } else { Vec::new() };
+    let frames: Vec<[i64; 4]> = filled.iter().map(contours::frame).collect();
+    for (i, part) in parts.iter().enumerate() {
+        let at = part[0][0];
+        if kind.outside && frames.iter().enumerate().any(|(j, b)| j != i && at.0 >= b[0] && at.0 <= b[2] && at.1 >= b[1] && at.1 <= b[3] && contours::holds(&filled[j], at)) {
+            continue;
+        }
+        for ring in &part[..if kind.outside { 1 } else { part.len() }] {
+            let p = plain(ring, kind.least);
+            for k in 0..p.len() {
+                let (a, b, c) = (p[if k == 0 { p.len() - 1 } else { k - 1 }], p[k], p[if k + 1 == p.len() { 0 } else { k + 1 }]);
+                let (u, v) = (((a.0 - b.0) as f64, (a.1 - b.1) as f64), ((c.0 - b.0) as f64, (c.1 - b.1) as f64));
+                let inside = (v.0 * u.1 - v.1 * u.0).atan2(u.0 * v.0 + u.1 * v.1).to_degrees();
+                // The material is on the left.
+                if inside > 0.0 && inside < kind.angle {
+                    discs.push((0..48).map(|i| (i as f64 * std::f64::consts::PI / 24.0).sin_cos()).map(|(y, x)| (b.0 + (x * width).round() as i64, b.1 + (y * width).round() as i64)).collect());
+                }
+            }
+        }
+    }
+    if discs.is_empty() {
+        return Some((Vec::new(), Vec::new()));
+    }
+    // The line next to the part is as far from it as that of a whole brim.
+    let places = contours::without(&contours::unite(&discs)?, &contours::outset(if kind.outside { &filled } else { parts }, gap)?)?;
+    let mut out = Vec::new();
+    for place in &places {
+        let mut d = line / 2.0;
+        loop {
+            let found = contours::inset(place, d)?;
+            if found.is_empty() {
+                break;
+            }
+            out.extend(found.into_iter().flatten());
+            d += line;
+        }
+    }
+    Some((out, places))
+}
+
 /// The least width of a convex loop, in any direction.
 fn narrow(p: &[Point]) -> f64 {
     if p.len() < 3 {

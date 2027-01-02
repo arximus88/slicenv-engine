@@ -354,6 +354,37 @@ test("slice brim", () => {
   check(Math.abs(min(firstLayer(p, "Skirt").map(l => l.a[0])) - (100 - 6 * line - 2 - line / 2)) < 0.003);
 });
 
+test("slice brim only at sharp corners", () => {
+  const line = 0.5 - 0.2 * (1 - Math.PI / 4);
+  const ears = (tris: readonly Triangle[], c: Settings = {}) => firstLayer(new Print(gcode(stl(tris), { brim_type: "brim_ears", brim_width: "5", brim_object_gap: "0.1", ...c })), "Brim").flatMap(l => [l.a, l.b]);
+  const plate = box(100, 100, 0, 140, 140, 2);
+  const corners = [100, 140].flatMap(x => [100, 140].map(y => [x, y] as Point));
+  const all = ears(plate);
+  // Each of them is round, and next to the part.
+  for (const c of corners) {
+    const near = all.filter(p => dist(p, c) < 6).map(p => dist(p, c));
+    check(near.length > 50 && Math.abs(max(near) - (5 - line / 2)) < 0.02, c, max(near));
+  }
+  check(all.every(p => corners.some(c => dist(p, c) < 5)));
+  const beside = all.map(([x, y]) => Math.max(100 - x, x - 140, 100 - y, y - 140));
+  check(Math.abs(min(beside) - (0.1 + line / 2)) < 0.003, min(beside));
+  // A corner with more than the angle has none, and neither has one in a hole.
+  check(ears(plate, { brim_ears_max_angle: "80" }).length === 0);
+  const frame = [...plate, ...box(108, 108, 0, 132, 132, 2, true)];
+  check(ears(frame).every(([x, y]) => x < 108 || x > 132 || y < 108 || y > 132));
+  // What stands in the hole has some of its own, if that is wanted.
+  const two = [...frame, ...box(115, 115, 0, 125, 125, 2)];
+  const middle = (p: Point[]) => p.filter(([x, y]) => 108 < x && x < 132 && 108 < y && y < 132).length;
+  check(middle(ears(two)) > 0 && middle(ears(two, { brim_ears_outer_only: "1" })) === 0);
+  // From the corners of a thin frame nothing gets into it then, and a thin bar has ears at its ends.
+  const thin = [...plate, ...box(101, 101, 0, 139, 139, 2, true)];
+  const within = (p: Point[]) => p.filter(([x, y]) => 101 < x && x < 139 && 101 < y && y < 139).length;
+  check(within(ears(thin)) > 0 && within(ears(thin, { brim_ears_outer_only: "1" })) === 0);
+  const bar = ears(box(100, 100, 0, 130, 100.8, 2));
+  check(min(bar.map(p => p[0])) < 96 && max(bar.map(p => p[0])) > 134 && !bar.some(([x]) => 106 < x && x < 124));
+  check(same(JSON.parse(sliced(stl(plate), { brim_type: "brim_ears", brim_width: "5", brim_ears_max_angle: "90.5", brim_ears_detection_length: "0" })[0].out).ignored, []));
+});
+
 test("slice brim only where it is needed", () => {
   function edge(tris: readonly Triangle[]): [Point[], string[]] {
     const [r, text] = sliced(stl(tris), { brim_type: "auto_brim" });
