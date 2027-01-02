@@ -22,6 +22,9 @@ const STEP: f64 = 100.0;
 /// The gap takes part only if it is that long, in places.
 const LEAST: usize = 8;
 
+/// What is left of a gap is a line if it is that long.
+const SHORT: usize = 4;
+
 /// The sides of the squares in which the places of the gaps are looked up.
 const CELL: i64 = 1000;
 
@@ -146,10 +149,10 @@ fn divide(s: &Strip, strip: usize, out: &mut Vec<Spot>) {
             continue;
         }
         let way = ((b.0 - a.0) as f64 / long, (b.1 - a.1) as f64 / long);
-        let count = (long / STEP).ceil().max(1.0) as usize;
+        let count = (long / STEP).ceil().max(1.0) as usize + (i + 1 == s.1.len()) as usize;
         for k in 0..count {
             // The last piece ends with a place of its own.
-            let d = if i + 1 == s.1.len() && count > 1 { long * k as f64 / (count - 1) as f64 } else { long * k as f64 / count as f64 };
+            let d = if i + 1 == s.1.len() { long * k as f64 / (count - 1) as f64 } else { long * k as f64 / count as f64 };
             out.push(Spot { at: (a.0 as f64 + way.0 * d, a.1 as f64 + way.1 * d), way, wide: s.1[i], strip, beside: [false; 2], taken: false });
         }
     }
@@ -222,7 +225,7 @@ fn take(spots: &mut [Spot], most: f64) {
             if fits[from] == what && to - from < least {
                 let inner = from > 0 && to < n;
                 // A short end would be a dot on its own.
-                let whole = spots[from..to].iter().all(|s| s.wide <= 1.3 * most);
+                let whole = spots[from..to].iter().all(|s| s.wide <= 1.3 * most && (least < LEAST || s.beside[0] && s.beside[1]));
                 if what || whole && (inner || fits.iter().any(|&f| f)) {
                     for f in &mut fits[from..to] {
                         *f = !what;
@@ -335,9 +338,11 @@ fn remain(spots: &[Spot], out: &mut Vec<Strip>) {
         while to < spots.len() && spots[to].taken == spots[from].taken {
             to += 1;
         }
-        if !spots[from].taken && to - from >= LEAST {
-            let points: Vec<Point> = spots[from..to].iter().map(|s| (s.at.0.round() as i64, s.at.1.round() as i64)).collect();
-            let widths: Vec<f64> = spots[from..to - 1].iter().map(|s| s.wide).collect();
+        if !spots[from].taken && to - from >= SHORT {
+            // Up to where the walls have taken the rest.
+            let end = (to + 1).min(spots.len());
+            let points: Vec<Point> = spots[from..end].iter().map(|s| (s.at.0.round() as i64, s.at.1.round() as i64)).collect();
+            let widths: Vec<f64> = spots[from..end - 1].iter().map(|s| s.wide).collect();
             let s = gaps::smooth(&points, &widths, 30.0, 12.0);
             if s.0.len() > 1 {
                 out.push(s);
