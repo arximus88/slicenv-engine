@@ -98,7 +98,24 @@ priv fn shortest_way(c: Contours, r: Ring) -> (f64, f64) {
         let b = reach_along(c, r, way.0, way.1)
         if b.u1 - b.u0 < 0.98 * least_long { best = way; least_long = b.u1 - b.u0 }
     }
-    best
+    // If the ring has a long side nearly across or along that, exactly so.
+    let exact = best
+    let longest = 0.3 * least_long
+    let a = c.points[r.end - 1]
+    for b in c.points.view_of()[r.begin..r.end] {
+        let to = sub(b, a)
+        a = b
+        let long = std.f64.sqrt(dot(to, to))
+        if long < 1.001 * longest { continue }
+        for side in [to, Point { x: to.y, y: -to.x }] {
+            let along = side.x * best.0 + side.y * best.1
+            // Up to the step above, as the first of two alike may be the worse.
+            if along.abs() < std.f64.cos(0.09) * long { continue }
+            longest = long
+            exact = (side.x / std.f64.copysign(long, along), side.y / std.f64.copysign(long, along))
+        }
+    }
+    exact
 }
 
 priv fn unite_all(c: Contours, mut w: Bench) -> Contours fails { Invalid } {
@@ -288,4 +305,44 @@ priv fn corner_ways(part: Contours, below: Contours, ceilings: Contours, usual: 
         out.push(Way { part: move own, cos, sin })
     }
     if turned { out } else { [] }
+}
+
+priv fn meets(a: Contours, b: Contours, mut w: Bench) -> bool fails { Invalid } { !b.rings.is_empty() && !opened(common(a, b, mut w)?, 0.05, mut w)?.rings.is_empty() }
+
+// The lines of a bridge, turned a little and moved so that one of them is
+// right at the longest side along them, as beside a slot. Otherwise that side
+// gets a line of its own, which may be half on the next one.
+priv fn draw_beside(part: Contours, line: f64, near_cos: f64, near_sin: f64, mut w: Bench, mut out: Paths) {
+    let middles = inset(part, 0.5 * line, mut w)
+    let longest = 4.0 * line
+    let (cos, sin) = (near_cos, near_sin)
+    let off = 0.0
+    for r in middles.rings {
+        let a = middles.points[r.end - 1]
+        for b in middles.points.view_of()[r.begin..r.end] {
+            let to = sub(b, a)
+            let along = to.x * near_cos + to.y * near_sin
+            let across = to.y * near_cos - to.x * near_sin
+            if along.abs() > longest && across.abs() < 0.05 * along.abs() {
+                longest = along.abs()
+                let long = std.f64.copysign(std.f64.sqrt(dot(to, to)), along)
+                cos = to.x / long
+                sin = to.y / long
+                // The inside is on the left of every edge. The line is a hair
+                // within it, so that it does not cross it.
+                let at = a.y * cos - a.x * sin + std.f64.copysign(0.004, along)
+                off = line_at(line_from(at, line), line) - at
+            }
+            a = b
+        }
+    }
+    // In whole micrometres.
+    let move_x = (-1000.0 * off * sin).round()
+    let move_y = (1000.0 * off * cos).round()
+    for p in mut middles.points { p = Point { x: p.x + 0.001 * move_x, y: p.y + 0.001 * move_y } }
+    relink(mut middles)
+    let lines = Paths {}
+    draw_lines(middles, line, cos, sin, true, true, 0.5 * line, mut lines)
+    for q in mut lines.points { q = XY { x: q.x - move_x.to_i64(), y: q.y - move_y.to_i64() } }
+    add_paths(lines, mut out)
 }
