@@ -1277,7 +1277,7 @@ struct Pen<'a> {
     /// Where the visible wall will start that comes after the inner ones.
     goal: Option<Point>,
     /// The parts of the support on this layer: inside one of them nobody sees a drop.
-    room: Vec<Part>,
+    room: Vec<(Part, [i64; 4])>,
     steps: Vec<Step>,
     /// All the filament so far, in hundredths of a micrometre.
     used: u64,
@@ -1992,7 +1992,7 @@ impl<'a> Pen<'a> {
         let way: Vec<(usize, usize)> = if !given.is_empty() {
             left.iter().copied().zip(given).collect()
         } else if !closed && order.is_empty() && (support || matches!(feature, "Sparse infill" | "Internal solid infill")) {
-            let part = |p: Point| if support { self.room.iter().position(|q| contours::holds(q, p)).unwrap_or(usize::MAX) } else { 0 };
+            let part = |p: Point| if support { self.room.iter().position(|q| boxed(p, q.1) && contours::holds(&q.0, p)).unwrap_or(usize::MAX) } else { 0 };
             let some: Vec<Line> = left.iter().map(|&i| Line { points: &paths[i], ring: ring(&paths[i]), part: part(paths[i][0]) }).collect();
             let mut cost = self.cost(self.p.lazy);
             if support && self.p.lazy {
@@ -2014,25 +2014,25 @@ impl<'a> Pen<'a> {
                 // Looking at every line for each one would take too long on a full plate.
                 for n in 0..left.len().min(2000) {
                     let i = left[n];
-                    if !order.is_empty() && order[i].iter().any(|&j| !done[j]) {
-                        continue;
-                    }
                     let p = &paths[i];
+                    let mut near = (start, least);
+                    let mut look = |s: usize| {
+                        let d = far(at, p[s]);
+                        if d < near.1 {
+                            near = (s, d);
+                        }
+                    };
                     // A ring in the infill may start anywhere.
                     if closed && !back || p.len() > 3 && p[0] == p[p.len() - 1] {
-                        for s in 0..p.len() {
-                            let d = far(at, p[s]);
-                            if d < least {
-                                (best, start, least) = (n, s, d);
-                            }
-                        }
+                        (0..p.len()).for_each(look);
+                    } else if closed {
+                        look(seams[i]);
                     } else {
-                        for s in if closed { [seams[i], seams[i]] } else { [0, p.len() - 1] } {
-                            let d = far(at, p[s]);
-                            if d < least {
-                                (best, start, least) = (n, s, d);
-                            }
-                        }
+                        look(0);
+                        look(p.len() - 1);
+                    }
+                    if near.1 < least && (order.is_empty() || order[i].iter().all(|&j| done[j])) {
+                        (best, start, least) = (n, near.0, near.1);
                     }
                 }
             } else {
@@ -2542,9 +2542,13 @@ fn between(a: Point, b: Point, now: &Drawing) -> bool {
     })
 }
 
-/// Whether the way from `a` to `b` stays in one of the parts.
-fn within(a: Point, b: Point, parts: &[Part]) -> bool {
-    parts.iter().any(|q| contours::holds(q, a) && contours::holds(q, b) && q.iter().all(|ring| misses(a, b, ring, true)))
+fn boxed(p: Point, b: [i64; 4]) -> bool {
+    p.0 >= b[0] && p.0 <= b[2] && p.1 >= b[1] && p.1 <= b[3]
+}
+
+/// Whether the way from `a` to `b` stays in one of the parts, which come with the box round each.
+fn within(a: Point, b: Point, parts: &[(Part, [i64; 4])]) -> bool {
+    parts.iter().any(|(q, around)| boxed(a, *around) && boxed(b, *around) && contours::holds(q, a) && contours::holds(q, b) && q.iter().all(|ring| misses(a, b, ring, true)))
 }
 
 /// Whether nothing of a feature can be seen from outside.
@@ -3225,246 +3229,266 @@ pub fn print(model: &Model, p: &Printer, out_path: &str) -> Result<(), String> {
     let mut pen = Pen { p, low: [left, front], at: None, z: 0, top: 0, back: false, first: true, push: 0.0, jerk: 0.0, curled: HashSet::new(), way: Vec::new(), drawn: 0.0, beside_inner: false, on_support: false, goal: None, room: Vec::new(), steps: Vec::new(), used: 0, seams: [Vec::new(), Vec::new()], dice: 1, given: Vec::new(), edges: None, ground: None };
     let mut fan = 0;
     let mut beside = 0;
-    let mut ahead = Vec::new().into_iter();
-    let mut last: Option<Arc<Drawing>> = None;
-    for k in 0..count {
-        if k % AHEAD == 0 {
-            p.done(35 + 60 * k / count);
-            // What does not depend on where the nozzle is, for several layers at once.
-            let mut drawn: Vec<Arc<Drawing>> = Vec::new();
-            for i in k..(k + AHEAD).min(count) {
-                drawn.push(painter.draw(i)?);
+    let held = hold.as_ref();
+    // While the lines of some layers are written, those of the next ones are found.
+    std::thread::scope(|scope| -> Result<(), String> {
+        let (send, found) = std::sync::mpsc::sync_channel::<Result<Ready, String>>(AHEAD);
+        let (layers, brim, skirt) = (&layers, &brim, &skirt);
+        scope.spawn(move || {
+            let mut last: Option<Arc<Drawing>> = None;
+            for from in (0..count).step_by(AHEAD) {
+                // What does not depend on where the nozzle is, for several layers at once.
+                let mut drawn: Vec<Arc<Drawing>> = Vec::new();
+                for i in from..(from + AHEAD).min(count) {
+                    match painter.draw(i) {
+                        Ok(lines) => drawn.push(lines),
+                        Err(e) => {
+                            let _ = send.send(Err(e));
+                            return;
+                        }
+                    }
+                }
+                let ready = threads::all(drawn.len(), |i| {
+                    let before = if i > 0 { Some(&*drawn[i - 1]) } else { last.as_deref() };
+                    Ready::new(from + i, drawn[i].clone(), before, layers, p, held, brim, skirt)
+                });
+                for one in ready {
+                    // Nobody takes it after an error.
+                    if send.send(one).is_err() {
+                        return;
+                    }
+                }
+                last = drawn.pop();
             }
-            let hold = hold.as_ref();
-            ahead = threads::all(drawn.len(), |i| {
-                let before = if i > 0 { Some(&*drawn[i - 1]) } else { last.as_deref() };
-                Ready::new(k + i, drawn[i].clone(), before, &layers, p, hold, &brim, &skirt)
-            })
-            .into_iter();
-            last = drawn.pop();
-        }
-        let ready = match ahead.next() {
-            Some(r) => r?,
-            None => return Err("a layer was lost".to_string()),
-        };
-        let now: &Drawing = &ready.lines;
-        let (h, top) = heights(k as u64, set);
-        let w = set.widths(k);
-        let bare = now.outer.is_empty() && now.thin.is_empty() && now.inner.is_empty() && now.gaps.is_empty() && now.fill.iter().all(|f| f.1.is_empty());
-        if k == 0 && bare && hold.as_ref().map(|s| s.places[s.of[0]].body.is_empty() && s.places[s.of[0]].skin.is_empty()).unwrap_or(true) {
-            // All the rest would be printed in the air.
-            return Err("the first layer is empty".to_string());
-        }
-        pen.first = k == 0;
-        pen.ground = ready.ground;
-        pen.seams.swap(0, 1);
-        pen.seams[1].clear();
-        pen.top = top;
-        known.layer = k;
-        known.z = top;
-        known.high = top;
-        let lapse = known.expand("the timelapse G-code", &p.lapse)?;
-        let change = known.expand("the layer change G-code", &p.change)?;
-        // What is left of the last layer: the filament is pulled back before the nozzle goes up or away.
-        if p.pull_up || moves(&change) {
-            pen.pull();
-        }
-        pen.curled.clear();
-        if let Some((speed, from)) = p.side_fan {
-            // Only when it changes, and before the layer change G-code: some printers set this fan there by themselves.
-            let v = (ramp(k, speed, from, p.side_full) * 2.55) as u64;
-            if v != beside {
-                beside = v;
-                pen.steps.push(Step::Text(format!("M106 P2 S{}\n", v)));
+        });
+        for k in 0..count {
+            if k % AHEAD == 0 {
+                p.done(35 + 60 * k / count);
             }
-        }
-        pen.steps.push(Step::Text(format!("; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\n", mm(top as i64), mm(h as i64))));
-        pen.custom(change);
-        pen.steps.push(Step::Fan(false));
-        if k == 1 && p.nozzle.0 != p.nozzle.1 {
-            pen.steps.push(Step::Text(format!("M104 S{}\n", p.nozzle.1)));
-        }
-        if k == 1 && p.bed.0 != p.bed.1 {
-            pen.steps.push(Step::Text(format!("M140 S{}\n", p.bed.1)));
-        }
-        if k < p.skirt.layers {
-            pen.lines(now, "Skirt", &skirt, true, round, h, None)?;
-        }
-        if k == 0 {
-            pen.lines(now, "Brim", &brim, true, round, h, None)?;
-        }
-        pen.room = match &hold {
-            Some(f) => {
-                let place = &f.places[f.of[k]];
-                place.body.iter().chain(place.skin.iter()).cloned().collect()
+            let ready = match found.recv() {
+                Ok(r) => r?,
+                Err(_) => return Err("a layer was lost".to_string()),
+            };
+            let now: &Drawing = &ready.lines;
+            let (h, top) = heights(k as u64, set);
+            let w = set.widths(k);
+            let bare = now.outer.is_empty() && now.thin.is_empty() && now.inner.is_empty() && now.gaps.is_empty() && now.fill.iter().all(|f| f.1.is_empty());
+            if k == 0 && bare && hold.as_ref().map(|s| s.places[s.of[0]].body.is_empty() && s.places[s.of[0]].skin.is_empty()).unwrap_or(true) {
+                // All the rest would be printed in the air.
+                return Err("the first layer is empty".to_string());
             }
-            None => Vec::new(),
-        };
-        let props = shared(&ready.support, whose.get(k), hold.as_ref().map(|f| &f.places[f.of[k]]));
-        for (label, body, skin, wide) in &props {
-            if *label == 0 {
-                pen.lines(now, "Support", body, false, *wide, h, None)?;
-                pen.lines(now, "Support interface", skin, false, *wide, h, None)?;
+            pen.first = k == 0;
+            pen.ground = ready.ground;
+            pen.seams.swap(0, 1);
+            pen.seams[1].clear();
+            pen.top = top;
+            known.layer = k;
+            known.z = top;
+            known.high = top;
+            let lapse = known.expand("the timelapse G-code", &p.lapse)?;
+            let change = known.expand("the layer change G-code", &p.change)?;
+            // What is left of the last layer: the filament is pulled back before the nozzle goes up or away.
+            if p.pull_up || moves(&change) {
+                pen.pull();
             }
-        }
-        // One part of the layer after the other, so that the nozzle does not go from one to the next more than once.
-        let middles: Vec<Point> = ready
-            .islands
-            .iter()
-            .map(|island| {
-                let d = &island.lines;
-                let b = frame(d.outer.iter().chain(d.inner.iter()).chain(d.thin.iter().map(|s| &s.0)).flatten());
-                if b[0] > b[2] { (0, 0) } else { ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) }
-            })
-            .collect();
-        let order = tour(&middles, pen.at);
-        let mut groups: Vec<(u16, Vec<usize>)> = Vec::new();
-        for &i in &order {
-            let label = if names.is_empty() { 0 } else { ready.islands[i].label };
-            match groups.iter_mut().find(|g| g.0 == label) {
-                Some(g) => g.1.push(i),
-                None => groups.push((label, vec![i])),
+            pen.curled.clear();
+            if let Some((speed, from)) = p.side_fan {
+                // Only when it changes, and before the layer change G-code: some printers set this fan there by themselves.
+                let v = (ramp(k, speed, from, p.side_full) * 2.55) as u64;
+                if v != beside {
+                    beside = v;
+                    pen.steps.push(Step::Text(format!("M106 P2 S{}\n", v)));
+                }
             }
-        }
-        for (label, ..) in &props {
-            if *label != 0 && groups.iter().all(|g| g.0 != *label) {
-                groups.push((*label, Vec::new()));
+            pen.steps.push(Step::Text(format!("; CHANGE_LAYER\n; Z_HEIGHT: {}\n; LAYER_HEIGHT: {}\n", mm(top as i64), mm(h as i64))));
+            pen.custom(change);
+            pen.steps.push(Step::Fan(false));
+            if k == 1 && p.nozzle.0 != p.nozzle.1 {
+                pen.steps.push(Step::Text(format!("M104 S{}\n", p.nozzle.1)));
             }
-        }
-        // What belongs to an object is in a block of its own.
-        let steps: Vec<(u16, usize, bool, bool)> = groups
-            .iter()
-            .flat_map(|(label, all)| (0..all.len().max(1)).map(move |n| (*label, if n < all.len() { all[n] } else { usize::MAX }, n == 0, n + 1 >= all.len())))
-            .collect();
-        let mut printed = 0;
-        for (label, i, opens, closes) in steps {
-            if label != 0 && opens {
-                pen.border(format!("; start printing object, unique label id: {}\nM624 {}\n", label, mask(&names, label)));
-                for (_, body, skin, wide) in props.iter().filter(|s| s.0 == label) {
+            if k == 1 && p.bed.0 != p.bed.1 {
+                pen.steps.push(Step::Text(format!("M140 S{}\n", p.bed.1)));
+            }
+            if k < p.skirt.layers {
+                pen.lines(now, "Skirt", &skirt, true, round, h, None)?;
+            }
+            if k == 0 {
+                pen.lines(now, "Brim", &brim, true, round, h, None)?;
+            }
+            pen.room = match &hold {
+                Some(f) => {
+                    let place = &f.places[f.of[k]];
+                    place.body.iter().chain(place.skin.iter()).map(|q| (q.clone(), contours::frame(q))).collect()
+                }
+                None => Vec::new(),
+            };
+            let props = shared(&ready.support, whose.get(k), hold.as_ref().map(|f| &f.places[f.of[k]]));
+            for (label, body, skin, wide) in &props {
+                if *label == 0 {
                     pen.lines(now, "Support", body, false, *wide, h, None)?;
                     pen.lines(now, "Support interface", skin, false, *wide, h, None)?;
                 }
             }
-            let end = format!("; stop printing object, unique label id: {}\nM625\n", label);
-            if i == usize::MAX {
-                pen.border(end);
-                continue;
+            // One part of the layer after the other, so that the nozzle does not go from one to the next more than once.
+            let middles: Vec<Point> = ready
+                .islands
+                .iter()
+                .map(|island| {
+                    let d = &island.lines;
+                    let b = frame(d.outer.iter().chain(d.inner.iter()).chain(d.thin.iter().map(|s| &s.0)).flatten());
+                    if b[0] > b[2] { (0, 0) } else { ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2) }
+                })
+                .collect();
+            let order = tour(&middles, pen.at);
+            let mut groups: Vec<(u16, Vec<usize>)> = Vec::new();
+            for &i in &order {
+                let label = if names.is_empty() { 0 } else { ready.islands[i].label };
+                match groups.iter_mut().find(|g| g.0 == label) {
+                    Some(g) => g.1.push(i),
+                    None => groups.push((label, vec![i])),
+                }
             }
-            printed += 1;
-            let (island, rings) = (&*ready.islands[i].lines, &ready.islands[i].rings);
-            // The walls of another part may be in the way.
-            pen.beside_inner = false;
-            pen.edges = None;
-            let seams: Vec<Option<Point>> = rings.iter().map(|ring| pen.seam(&ring.outer)).collect();
-            let known: Vec<Point> = seams.iter().flatten().copied().collect();
-            let mut left: Vec<usize> = if known.len() == rings.len() { tour(&known, pen.at) } else { (0..rings.len()).collect() };
-            while !left.is_empty() {
-                let (mut best, mut least) = (0, f64::MAX);
-                if let (Some(at), false) = (pen.at, known.len() == rings.len()) {
-                    for n in 0..left.len().min(2000) {
-                        let d = rings[left[n]].near(at, least);
-                        if d < least {
-                            (best, least) = (n, d);
-                        }
+            for (label, ..) in &props {
+                if *label != 0 && groups.iter().all(|g| g.0 != *label) {
+                    groups.push((*label, Vec::new()));
+                }
+            }
+            // What belongs to an object is in a block of its own.
+            let steps: Vec<(u16, usize, bool, bool)> = groups
+                .iter()
+                .flat_map(|(label, all)| (0..all.len().max(1)).map(move |n| (*label, if n < all.len() { all[n] } else { usize::MAX }, n == 0, n + 1 >= all.len())))
+                .collect();
+            let mut printed = 0;
+            for (label, i, opens, closes) in steps {
+                if label != 0 && opens {
+                    pen.border(format!("; start printing object, unique label id: {}\nM624 {}\n", label, mask(&names, label)));
+                    for (_, body, skin, wide) in props.iter().filter(|s| s.0 == label) {
+                        pen.lines(now, "Support", body, false, *wide, h, None)?;
+                        pen.lines(now, "Support interface", skin, false, *wide, h, None)?;
                     }
                 }
-                let this = left.remove(best);
-                let ring = &rings[this];
-                let mut groups = [("Inner wall", &ring.inner), ("Outer wall", &ring.outer)];
-                // From a brim the way goes inwards.
-                pen.goal = seams[this];
-                if !p.inner_first || k == 0 && !brim.is_empty() {
-                    groups.reverse();
-                    pen.goal = None;
+                let end = format!("; stop printing object, unique label id: {}\nM625\n", label);
+                if i == usize::MAX {
+                    pen.border(end);
+                    continue;
                 }
-                for (feature, group) in groups {
-                    pen.lines(island, feature, group, true, w.of(feature), h, ready.below.as_ref())?;
+                printed += 1;
+                let (island, rings) = (&*ready.islands[i].lines, &ready.islands[i].rings);
+                // The walls of another part may be in the way.
+                pen.beside_inner = false;
+                pen.edges = None;
+                let seams: Vec<Option<Point>> = rings.iter().map(|ring| pen.seam(&ring.outer)).collect();
+                let known: Vec<Point> = seams.iter().flatten().copied().collect();
+                let mut left: Vec<usize> = if known.len() == rings.len() { tour(&known, pen.at) } else { (0..rings.len()).collect() };
+                while !left.is_empty() {
+                    let (mut best, mut least) = (0, f64::MAX);
+                    if let (Some(at), false) = (pen.at, known.len() == rings.len()) {
+                        for n in 0..left.len().min(2000) {
+                            let d = rings[left[n]].near(at, least);
+                            if d < least {
+                                (best, least) = (n, d);
+                            }
+                        }
+                    }
+                    let this = left.remove(best);
+                    let ring = &rings[this];
+                    let mut groups = [("Inner wall", &ring.inner), ("Outer wall", &ring.outer)];
+                    // From a brim the way goes inwards.
+                    pen.goal = seams[this];
+                    if !p.inner_first || k == 0 && !brim.is_empty() {
+                        groups.reverse();
+                        pen.goal = None;
+                    }
+                    for (feature, group) in groups {
+                        pen.lines(island, feature, group, true, w.of(feature), h, ready.below.as_ref())?;
+                    }
+                }
+                pen.strips(island, &island.thin, true, h, ready.below.as_ref())?;
+                if names.is_empty() && printed == order.len() {
+                    // The infill hides it if a drop comes back with the nozzle.
+                    if moves(&lapse) {
+                        pen.pull();
+                        pen.lift((top + p.hop.max(400)).min(p.tall));
+                    }
+                    pen.custom(lapse.clone());
+                }
+                let mixes = |feature: &str| matches!(feature, "Sparse infill" | "Internal solid infill") && !p.set.single(feature);
+                for (feature, paths) in island.fill.iter().filter(|f| !mixes(f.0)) {
+                    pen.lines(island, feature, paths, false, w.of(feature), h, None)?;
+                }
+                let hidden: Vec<(&'static str, &[Path])> = island.fill.iter().filter(|f| mixes(f.0)).map(|f| (f.0, f.1.as_slice())).collect();
+                pen.inside(island, &hidden, w, h)?;
+                // What they start from has to be there.
+                pen.waves(&island.waves, h)?;
+                if label != 0 && closes {
+                    pen.border(end);
                 }
             }
-            pen.strips(island, &island.thin, true, h, ready.below.as_ref())?;
-            if names.is_empty() && printed == order.len() {
-                // The infill hides it if a drop comes back with the nozzle.
+            if !names.is_empty() {
+                // Here no object is left out with it.
                 if moves(&lapse) {
-                    pen.pull();
-                    pen.lift((top + p.hop.max(400)).min(p.tall));
+                    pen.settle();
                 }
                 pen.custom(lapse.clone());
             }
-            let mixes = |feature: &str| matches!(feature, "Sparse infill" | "Internal solid infill") && !p.set.single(feature);
-            for (feature, paths) in island.fill.iter().filter(|f| !mixes(f.0)) {
-                pen.lines(island, feature, paths, false, w.of(feature), h, None)?;
-            }
-            let hidden: Vec<(&'static str, &[Path])> = island.fill.iter().filter(|f| mixes(f.0)).map(|f| (f.0, f.1.as_slice())).collect();
-            pen.inside(island, &hidden, w, h)?;
-            // What they start from has to be there.
-            pen.waves(&island.waves, h)?;
-            if label != 0 && closes {
-                pen.border(end);
-            }
-        }
-        if !names.is_empty() {
-            // Here no object is left out with it.
-            if moves(&lapse) {
-                pen.settle();
-            }
-            pen.custom(lapse.clone());
-        }
 
-        // A layer that would take too little time to cool gets slower lines, the fastest first.
-        // On a thin shelf the next layers are slow as well, or their heat bends it.
-        let calm = (1..CALM.0 + 1).any(|i| k >= i && layers.wave(k - i).is_some());
-        let mut cap = if calm { CALM.1 } else { f64::MAX };
-        if p.slow_down && seconds(&pen.steps, cap) < p.short {
-            let (mut slow, mut fast) = (p.slowest, 2000.0);
-            for _ in 0..40 {
-                let middle = (slow + fast) / 2.0;
-                if seconds(&pen.steps, middle) < p.short {
-                    fast = middle;
-                } else {
-                    slow = middle;
+            // A layer that would take too little time to cool gets slower lines, the fastest first.
+            // On a thin shelf the next layers are slow as well, or their heat bends it.
+            let calm = (1..CALM.0 + 1).any(|i| k >= i && layers.wave(k - i).is_some());
+            let mut cap = if calm { CALM.1 } else { f64::MAX };
+            if p.slow_down && seconds(&pen.steps, cap) < p.short {
+                let (mut slow, mut fast) = (p.slowest, 2000.0);
+                for _ in 0..40 {
+                    let middle = (slow + fast) / 2.0;
+                    if seconds(&pen.steps, middle) < p.short {
+                        fast = middle;
+                    } else {
+                        slow = middle;
+                    }
                 }
+                cap = slow.min(cap);
             }
-            cap = slow.min(cap);
-        }
-        let normal = p.fan(k, seconds(&pen.steps, cap));
-        let waves = layers.wave(k).is_some();
-        let bridge = if waves { 100.0 } else if k < p.fan_from { normal } else { ramp(k, p.fan_bridge.unwrap_or(0.0), p.fan_from, p.fan_full).max(normal) };
-        let mut speed = 0;
-        for s in &pen.steps {
-            match s {
-                Step::Text(t) => {
-                    body.push_str(t);
-                    // A command of the printer's own may have its own speed.
-                    speed = 0;
-                    if (has(t, "M106") || has(t, "M107")) && !t.starts_with("M106 P2") {
+            let normal = p.fan(k, seconds(&pen.steps, cap));
+            let waves = layers.wave(k).is_some();
+            let bridge = if waves { 100.0 } else if k < p.fan_from { normal } else { ramp(k, p.fan_bridge.unwrap_or(0.0), p.fan_from, p.fan_full).max(normal) };
+            let mut speed = 0;
+            for s in &pen.steps {
+                match s {
+                    Step::Text(t) => {
+                        body.push_str(t);
+                        // A command of the printer's own may have its own speed.
+                        speed = 0;
+                        if (has(t, "M106") || has(t, "M107")) && !t.starts_with("M106 P2") {
+                            fan = u64::MAX;
+                        }
+                    }
+                    Step::Free => {
                         fan = u64::MAX;
+                        speed = 0;
                     }
-                }
-                Step::Free => {
-                    fan = u64::MAX;
-                    speed = 0;
-                }
-                Step::Fan(b) => {
-                    let v = if *b { bridge } else { normal };
-                    let v = (if v > 0.0 { v.max(p.fan_least) } else { v } * 2.55).round() as u64;
-                    if v != fan {
-                        fan = v;
-                        body.push_str(&format!("M106 S{}\n", v));
+                    Step::Fan(b) => {
+                        let v = if *b { bridge } else { normal };
+                        let v = (if v > 0.0 { v.max(p.fan_least) } else { v } * 2.55).round() as u64;
+                        if v != fan {
+                            fan = v;
+                            body.push_str(&format!("M106 S{}\n", v));
+                        }
                     }
-                }
-                Step::Move(t, _, v, slows) => {
-                    let f = ((if *slows { v.min(cap) } else { *v }) * 60.0).round() as u64;
-                    body.push_str(t);
-                    if f != speed {
-                        speed = f;
-                        body.push_str(&format!(" F{}", f));
+                    Step::Move(t, _, v, slows) => {
+                        let f = ((if *slows { v.min(cap) } else { *v }) * 60.0).round() as u64;
+                        body.push_str(t);
+                        if f != speed {
+                            speed = f;
+                            body.push_str(&format!(" F{}", f));
+                        }
+                        body.push('\n');
                     }
-                    body.push('\n');
                 }
             }
+            pen.steps.clear();
         }
-        pen.steps.clear();
-    }
+        Ok(())
+    })?;
     pen.pull();
     for s in &pen.steps {
         match s {
