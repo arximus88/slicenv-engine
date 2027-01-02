@@ -1097,6 +1097,13 @@ priv fn draw_inside_of(mut n: Pen, d: Drawing, starts: [Start], mut below: Outli
     }
 }
 
+// Goes over the top of the part `n.isle` once more, when all else of it is
+// there.
+priv fn iron_part(mut n: Pen, d: Drawing, starts: [Start], mut below: Outline, p: Printer) {
+    if d.iron.ends.is_empty() { return }
+    draw_group(mut n, d, IRON, d.iron, d.order.irons.lists[n.isle], d.order.iron_boxes, Place {}, starts, mut below, p)
+}
+
 // The lines of a support, in an order with a short way between them.
 priv fn prop_tour(mut n: Pen, f: u64, paths: Paths, place: Place, p: Printer) -> Vec<u32> {
     let c = if f == PROP { place.body } else { place.skin }
@@ -1145,6 +1152,14 @@ priv fn draw_place(mut n: Pen, d: Drawing, place: Place, need: Need, starts: [St
     draw_all_of(mut n, d, PROP_SKIN, draw_skin(place, need, mut w), place, starts, mut below, p)
 }
 
+// Whether only the last layer of an object is ironed, and this is not that of
+// object `l`, where 0 stands for the whole plate.
+priv fn ends_later(stack: Stack, k: u64, l: u32, job: Known) -> bool {
+    let only_last = if job.printer.iron is .Some(i) { i.last } else { false }
+    if !only_last || k + 1 >= job.count { return false }
+    l == 0 || job.labels.parts[stack.of[k + 1] - stack.base].contains(l)
+}
+
 // Prints the parts of a layer object by object, each in a block of its own
 // with the support that holds it.
 priv fn draw_objects(mut n: Pen, d: Drawing, starts: [Start], stack: Stack, turned: bool, inwards: bool, mut below: Outline, job: Known) {
@@ -1176,6 +1191,7 @@ priv fn draw_objects(mut n: Pen, d: Drawing, starts: [Start], stack: Stack, turn
             if owners[n.isle] != l { continue }
             draw_walls_of(mut n, d, starts, inwards, mut below, p)
             draw_inside_of(mut n, d, starts, mut below, p)
+            if !ends_later(stack, k, l, job) { iron_part(mut n, d, starts, mut below, p) }
         }
         if l > 0 { cross_border(mut n, "; stop printing object, unique label id: ${job.labels.names[l.to_u64() - 1]}\nM625\n", p) }
     }
@@ -1274,6 +1290,7 @@ priv fn plan_layer(d: Drawing, starts: [Start], k: u64, stack: Stack, job: Known
         }
         if count == 0 { break }
         draw_inside_of(mut n, d, starts, mut below, p)
+        if !ends_later(stack, k, 0, job) { iron_part(mut n, d, starts, mut below, p) }
     }
     // Before the nozzle goes up, or away to the end.
     if p.pull_up || k + 1 == job.count { pull(mut n, p) }

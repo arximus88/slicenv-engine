@@ -23,6 +23,8 @@ priv struct Drawing {
     outer_of: Vec<u32> = []
     inner_of: Vec<u32> = []
     order: Order = Order {}
+    // The ways of the nozzle that only make the top smooth.
+    iron: Paths = Paths {}
 }
 
 priv const OUTER: u64 = 0
@@ -40,6 +42,7 @@ priv const SKIRT: u64 = 9
 priv const BRIM: u64 = 10
 priv const PROP: u64 = 11
 priv const PROP_SKIN: u64 = 12
+priv const IRON: u64 = 13
 
 priv fn feature_name(f: u64) -> str {
     match f {
@@ -55,12 +58,13 @@ priv fn feature_name(f: u64) -> str {
         9 => "Skirt",
         10 => "Brim",
         11 => "Support",
-        _ => "Support interface",
+        12 => "Support interface",
+        _ => "Ironing",
     }
 }
 
 @inline
-priv fn paces_of(p: Printer, k: u64) -> [Pace; 13] { if k == 0 { p.first_paces } else { p.paces } }
+priv fn paces_of(p: Printer, k: u64) -> [Pace; 14] { if k == 0 { p.first_paces } else { p.paces } }
 
 @inline
 priv fn height_of(s: Shell, k: u64) -> u64 { if k == 0 { s.first } else { s.step } }
@@ -124,6 +128,7 @@ priv fn draw_layer(stack: Stack, k: u64, p: Printer, mut w: Bench) -> Drawing fa
 priv fn draw_sorted(contours: Contours, stack: Stack, k: u64, p: Printer, mut w: Bench) -> Drawing fails { Invalid } {
     let out = draw_parts(contours, stack, k, p, mut w)?
     seat_rings(mut out.single, p)
+    if p.iron is .Some(i) { draw_iron(contours, stack, k, i, p, mut w, mut out)? }
     find_order(contours, mut out)
     out
 }
@@ -446,6 +451,22 @@ priv fn find_deep(mut stack: Stack, p: Printer) needs { std.tasks.Tasks } {
         stack.deep_crude.push(crude(c))
         stack.deep.push(move c)
     }
+}
+
+// Over all that is seen from above, its walls too, but not over its edge.
+priv fn draw_iron(contours: Contours, stack: Stack, k: u64, i: Iron, p: Printer, mut w: Bench, mut out: Drawing) fails { Invalid } {
+    let seen = copy_of(contours)
+    if k + 1 < stack.of.len() {
+        if stack.of[k + 1] == stack.of[k] { return }
+        // Steps narrower than a line stay as they are.
+        let bare = without(contours, layer_shape(stack, k + 1), mut w)?
+        seen = opened(bare, 0.0005 * p.paces[TOP].width.to_f64(), mut w)?
+        if seen.rings.is_empty() { return }
+    }
+    seen = common(seen, inset(contours, i.edge, mut w), mut w)?
+    if seen.rings.is_empty() { return }
+    let angle = i.turn + (if i.fixed { 0.0 } else if k & 1 == 1 { -0.25 * std.f64.PI } else { 0.25 * std.f64.PI })
+    draw_lines(seen, i.step, std.f64.cos(angle), std.f64.sin(angle), true, false, 0.5, mut out.iron)
 }
 
 priv fn fill_place(c: Contours, f: u64, alone: bool, k: u64, p: Printer, cos: f64, sin: f64, mut w: Bench, mut out: Drawing) {

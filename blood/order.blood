@@ -20,6 +20,9 @@ priv struct Order {
     mates: Shares = Shares {}
     // The box round each line of each feature but those in gaps.
     boxes: Vec<Vec<Box>> = []
+    // The same two for ironing.
+    irons: Shares = Shares {}
+    iron_boxes: Vec<Box> = []
 }
 
 priv const LONE: u64 = 9
@@ -101,6 +104,17 @@ priv fn find_order(c: Contours, mut d: Drawing) {
         }
         o.shares.push(sorted_by(of, count))
         if f < GAP { o.boxes.push(boxes_of(paths)) }
+    }
+    if !d.iron.ends.is_empty() {
+        let of = Vec.with_capacity<u32>(d.iron.ends.len())
+        let last: u64 = 0
+        for i in 0..d.iron.ends.len() {
+            let q = d.iron.points[path_start(d.iron, i)]
+            last = part_with(c, roots, Point { x: q.x.to_f64() / 1000.0, y: q.y.to_f64() / 1000.0 }, last)
+            of.push(last.to_u32())
+        }
+        o.irons = sorted_by(of, count)
+        o.iron_boxes = boxes_of(d.iron)
     }
     let outer = d.groups[OUTER]
     let inner = d.groups[INNER]

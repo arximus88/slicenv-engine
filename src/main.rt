@@ -1675,7 +1675,7 @@ fn main() -> ExitCode {
     }
     if args.len() == 2 && args[1] == "capabilities" {
         // What programs can ask for, and the version of the options and the output of each command.
-        println!("{{\"preview\":1,\"slice\":1,\"progress\":1,\"labels\":1}}");
+        println!("{{\"preview\":1,\"slice\":1,\"progress\":1,\"labels\":1,\"engine\":\"rattle\"}}");
         return ExitCode::SUCCESS;
     }
     let progress = args.len() == 7 && args[6] == "--progress";
