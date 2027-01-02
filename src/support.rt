@@ -187,7 +187,7 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], shelves: &[&[Part]], need: &Need
     for parts in threads::all(new.len(), |i| {
         let mut steady = contours::outset(&shapes[of[new[i] - 1]], need.reach)?;
         if let Some(s) = shelves.get(new[i]).filter(|s| !s.is_empty()) {
-            steady.append(&mut contours::outset(s, need.reach.max(20.0))?);
+            steady.append(&mut contours::outset(s, need.line / 2.0)?);
             steady = contours::joined(&steady)?;
         }
         // Less than 0.02 mm is only rounding.
