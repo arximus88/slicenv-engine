@@ -18,7 +18,7 @@ slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--wi
                  [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]
 slicenv-engine slice MODEL.stl OUT.gcode --settings FILE [--progress]
 slicenv-engine capabilities # {"preview":1,"slice":1,"progress":1,"labels":1,"engine":"rattle"}
-slicenv-engine --version    # slicenv-engine 0.5.23 protocol 1
+slicenv-engine --version    # slicenv-engine 0.5.24 protocol 1
 ```
 
 `MODEL.stl` is a binary STL in millimetres, already placed on the plate. Lengths are in micrometres. By default there is one wall and no infill; `--inner-width`, for everything but the outer wall, is the same as `--width`, `--top` is 4 and `--bottom` is 3. `OUT.gcode` has Bambu Studio's comments (`CHANGE_LAYER`, `Z_HEIGHT`, `FEATURE`, `LINE_WIDTH`) and is **for viewing only**. A one-line JSON report goes to stdout; `open_chains` above 0 means that the mesh has holes. `capabilities` lists the commands, each with the version of its options and output, and after 0.5.13 also says which of the two engines this is, `rattle` or `blood`; 0.1.1 and older do not have it. The exit code is 0 on success, 1 for a bad file and 2 for bad options.
@@ -81,7 +81,7 @@ A ceiling with a hole, as over the head of a screw that goes in from below, need
 
 **Arc overhangs** are an experiment of ours, off by default, and no printer has tried them yet. With `arc_overhangs`, a flat shelf that holds on to the part on one side and ends in the air gets no support. Lines in the shape of waves grow from the part outwards, each one pressed against the side of the one before, and one line along the free edge closes them. `arc_overhang_reach` is how far a shelf may stick out, 10 mm unless set, and `arc_overhang_speed` how fast the waves go, 2 mm/s. The fan is at full speed there, and the next three layers are slow; in Blood only over the shelf and 2 mm round it. Every line is checked to lie next to an earlier one and to cross none; a shelf that fails gets supports as usual.
 
-With `auto_brim`, only things that are over 6 times as high as their foot is wide, or that stand on less than 50 mm², get a brim. Blood looks at each foot by itself there, so a thing on a few tiny feet far apart gets one, too. This rule is ours, so its width is not the same as in OrcaSlicer. `brim_ears` draws round pieces, `brim_width` from the corner, only where corners are sharper than `brim_ears_max_angle`: those come off the plate first. `slicenv-engine` has them, the engine in Blood does not.
+With `auto_brim`, only things that are over 6 times as high as their foot is wide, or that stand on less than 50 mm², get a brim. For those, each foot counts by itself, so a thing on a few tiny feet far apart gets one, too. Half a wall line or more over nothing is an `Overhang wall` in the G-code. This rule is ours, so its width is not the same as in OrcaSlicer. `brim_ears` draws round pieces, `brim_width` from the corner, only where corners are sharper than `brim_ears_max_angle`: those come off the plate first. `slicenv-engine` has them, the engine in Blood does not.
 
 With `seam_slope_type`, a wall closes with a scarf seam: it starts low and thin, gets up to its height over `seam_slope_min_length`, and at the end goes on over that part with the plastic that is missing there, so there is no step. On a small loop a third of it is enough. The first layer, places that hang over by more than `scarf_overhang_threshold`, walls of changing width and, with `seam_slope_conditional`, sharp corners keep the usual seam.
 

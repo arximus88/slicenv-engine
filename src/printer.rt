@@ -1449,6 +1449,20 @@ enum Step {
     Free,
 }
 
+/// The speed of a piece of a line, whether it needs the fan of a bridge, and whether half of it or more hangs over nothing.
+#[derive(Clone, Copy, PartialEq)]
+struct Gait {
+    speed: f64,
+    blow: bool,
+    over: bool,
+}
+
+impl Gait {
+    fn of(speed: f64) -> Gait {
+        Gait { speed, blow: false, over: false }
+    }
+}
+
 /// Where the nozzle is, and what it did on this layer.
 struct Pen<'a> {
     p: &'a Printer,
@@ -1773,19 +1787,26 @@ impl<'a> Pen<'a> {
         }
     }
 
+    /// Says where a wall begins to hang over and, by its own name, where it goes on as usual.
+    fn name(&mut self, named: &mut bool, over: bool, feature: &str) {
+        if *named != over {
+            *named = over;
+            self.steps.push(Step::Text(format!("; FEATURE: {}\n", if over { "Overhang wall" } else { feature })));
+        }
+    }
+
     /// Cuts a wall `width` wide where it hangs over the layer below more or less than before. `below` has the
-    /// outlines of this layer and of the last one, `usual` is the speed elsewhere. Gives the speed of each
-    /// piece and whether it needs the fan of a bridge.
-    fn cut(&mut self, points: Vec<Point>, usual: f64, width: u64, below: Option<&Overhang>) -> (Vec<Point>, Vec<(f64, bool)>) {
+    /// outlines of this layer and of the last one, `usual` is the speed elsewhere.
+    fn cut(&mut self, points: Vec<Point>, usual: f64, width: u64, below: Option<&Overhang>) -> (Vec<Point>, Vec<Gait>) {
         let below = match below {
             Some(b) if self.p.watches() => b,
             _ => {
-                let paces = vec![(usual, false); points.len() - 1];
+                let paces = vec![Gait::of(usual); points.len() - 1];
                 return (points, paces);
             }
         };
         let mut out = vec![points[0]];
-        let mut paces: Vec<(f64, bool)> = Vec::new();
+        let mut paces: Vec<Gait> = Vec::new();
         for i in 1..points.len() {
             let (a, b) = (points[i - 1], points[i]);
             let own;
@@ -1797,15 +1818,19 @@ impl<'a> Pen<'a> {
                 }
             };
             let count = all.len() as f64;
-            let mut last: Option<(f64, bool)> = None;
+            let mut last: Option<Gait> = None;
             for (k, &hangs) in all.iter().enumerate() {
                 if hangs >= 0.5 && self.p.hop_way == Hop::Auto {
                     self.curled.insert(square(part_way(a, b, (k as f64 + 0.5) / count)));
                 }
-                let pace = (self.p.hang(usual, hangs).round().max(1.0), self.p.fan_bridge.is_some() && hangs >= self.p.fan_hanging.max(0.05));
+                let pace = Gait {
+                    speed: self.p.hang(usual, hangs).round().max(1.0),
+                    blow: self.p.fan_bridge.is_some() && hangs >= self.p.fan_hanging.max(0.05),
+                    over: hangs >= 0.5,
+                };
                 match last {
                     // Small changes are not worth another command.
-                    Some(l) if l.1 == pace.1 && (l.0 - pace.0).abs() <= 0.05 * l.0 => {}
+                    Some(l) if l.blow == pace.blow && l.over == pace.over && (l.speed - pace.speed).abs() <= 0.05 * l.speed => {}
                     Some(l) => {
                         out.push(part_way(a, b, k as f64 / count));
                         paces.push(l);
@@ -1815,14 +1840,14 @@ impl<'a> Pen<'a> {
                 }
             }
             out.push(b);
-            paces.push(last.unwrap_or((usual, false)));
+            paces.push(last.unwrap_or(Gait::of(usual)));
         }
         (out, paces)
     }
 
     /// Cuts a line inside, `cut` already, where it goes over nothing for a while: there it is no faster than a bridge. Gives
     /// for each piece the one that it comes from, too.
-    fn soar(&self, points: Vec<Point>, paces: Vec<(f64, bool)>, feature: &str) -> (Vec<Point>, Vec<(f64, bool)>, Vec<usize>) {
+    fn soar(&self, points: Vec<Point>, paces: Vec<Gait>, feature: &str) -> (Vec<Point>, Vec<Gait>, Vec<usize>) {
         let most = self.p.inner_bridge.speed;
         let bare = match &self.ground {
             Some(g) if flies(feature) && !self.first => g.bare(&points),
@@ -1853,7 +1878,7 @@ impl<'a> Pen<'a> {
                 let middle = gone + (before + d) / 2.0;
                 let slow = bare.iter().any(|r| r.0 < middle && middle < r.1);
                 out.push(if d < long { part_way(a, b, d / long) } else { b });
-                all.push(if slow { (paces[i - 1].0.min(most), paces[i - 1].1) } else { paces[i - 1] });
+                all.push(if slow { Gait { speed: paces[i - 1].speed.min(most), ..paces[i - 1] } } else { paces[i - 1] });
                 from.push(i - 1);
                 before = d;
             }
@@ -1961,7 +1986,7 @@ impl<'a> Pen<'a> {
             }
             self.accelerate(p.pace(feature, self.first).push);
             self.shake(Some(feature));
-            let mut blown = false;
+            let (mut blown, mut named) = (false, false);
             for i in 1..many + 1 {
                 let middle = (part(i - 1) + part(i)) / 2.0;
                 let cross = (usual_cross * if down { 1.0 - middle } else { middle }).round() as u64;
@@ -1976,7 +2001,8 @@ impl<'a> Pen<'a> {
                 }
                 // Hardly anything is missing at the very end.
                 let e = slicing::extrusions(0, &lens, cross, p.filament)[0].max(1);
-                let (pace, blow) = paces[i - 1];
+                let Gait { speed: pace, blow, over } = paces[i - 1];
+                self.name(&mut named, over, feature);
                 if blow != blown {
                     blown = blow;
                     self.steps.push(Step::Fan(blow));
@@ -1993,6 +2019,7 @@ impl<'a> Pen<'a> {
             if blown {
                 self.steps.push(Step::Fan(false));
             }
+            self.name(&mut named, false, feature);
             self.at = Some(all[many]);
         }
         // From here on round the loop again.
@@ -2057,10 +2084,11 @@ impl<'a> Pen<'a> {
             }
             let (way, paces) = if down { (own.iter().map(|q| q.0).collect::<Vec<Point>>(), Vec::new()) } else { self.cut(std::mem::take(&mut way), usual, width, below) };
             let whole: f64 = way.windows(2).map(|w| far(w[0], w[1])).sum::<f64>().max(1.0);
-            let (mut gone, mut blown) = (0.0, false);
+            let (mut gone, mut blown, mut named) = (0.0, false, false);
             for (i, w) in way.windows(2).enumerate() {
                 let d = far(w[0], w[1]);
-                let (pace, blow) = if down { (usual, false) } else { paces[i] };
+                let Gait { speed: pace, blow, over } = if down { Gait::of(usual) } else { paces[i] };
+                self.name(&mut named, over, feature);
                 if blow != blown {
                     blown = blow;
                     self.steps.push(Step::Fan(blow));
@@ -2103,13 +2131,14 @@ impl<'a> Pen<'a> {
             if blown {
                 self.steps.push(Step::Fan(false));
             }
+            self.name(&mut named, false, feature);
         }
         self.way.clear();
         Ok(())
     }
 
     /// Prints a line `width` wide and `height` high through `points`, with a speed for each piece.
-    fn draw(&mut self, points: &[Point], paces: &[(f64, bool)], feature: &str, width: u64, height: u64) -> Result<(), String> {
+    fn draw(&mut self, points: &[Point], paces: &[Gait], feature: &str, width: u64, height: u64) -> Result<(), String> {
         let p = self.p;
         let flow = p.share(feature, self.first);
         let whole = if p.threads && feature == "Internal Bridge" {
@@ -2141,7 +2170,7 @@ impl<'a> Pen<'a> {
             self.travel(points[0], false);
             self.beside_inner = false;
             self.on_support = false;
-            let paces = vec![(p.speed("Ironing", self.first, 0.0), false); points.len() - 1];
+            let paces = vec![Gait::of(p.speed("Ironing", self.first, 0.0)); points.len() - 1];
             self.trace(&points, &paces, "Ironing", (cross * 100.0).round() as u64, p.melt / (cross / 1.0e6).max(1.0e-9))?;
             points.reverse();
             self.way = points;
@@ -2150,7 +2179,7 @@ impl<'a> Pen<'a> {
     }
 
     /// Prints a line with a section of `cross` hundredths of a square micrometre through `points`, and goes no faster than `most`.
-    fn trace(&mut self, points: &[Point], paces: &[(f64, bool)], feature: &str, cross: u64, most: f64) -> Result<(), String> {
+    fn trace(&mut self, points: &[Point], paces: &[Gait], feature: &str, cross: u64, most: f64) -> Result<(), String> {
         let p = self.p;
         let mut lens = Vec::with_capacity(points.len());
         for i in 1..points.len() {
@@ -2170,10 +2199,11 @@ impl<'a> Pen<'a> {
         self.accelerate(pace.push);
         self.shake(Some(feature));
         let mut before = 0;
-        let mut blown = false;
+        let (mut blown, mut named) = (false, false);
         let mut i = 0;
         while i < es.len() {
-            let (speed, blow) = (paces[i].0.min(most), paces[i].1);
+            let (speed, blow) = (paces[i].speed.min(most), paces[i].blow);
+            self.name(&mut named, paces[i].over, feature);
             if blow != blown {
                 blown = blow;
                 self.steps.push(Step::Fan(blow));
@@ -2206,6 +2236,7 @@ impl<'a> Pen<'a> {
         if blown {
             self.steps.push(Step::Fan(false));
         }
+        self.name(&mut named, false, feature);
         self.used += before;
         self.at = Some(points[points.len() - 1]);
         Ok(())
@@ -2317,7 +2348,7 @@ impl<'a> Pen<'a> {
         self.steps.push(Step::Fan(true));
         for p in all {
             self.travel(p[0], false);
-            self.draw(p, &vec![(speed, false); p.len() - 1], "Bridge", width, height)?;
+            self.draw(p, &vec![Gait::of(speed); p.len() - 1], "Bridge", width, height)?;
             self.way = p.iter().rev().copied().collect();
         }
         self.steps.push(Step::Fan(false));
@@ -2375,7 +2406,7 @@ impl<'a> Pen<'a> {
             let speed = self.p.speed(feature, self.first, long(&points));
             // Between other lines the plastic takes all the room, but a line on its own is as wide as it is.
             let wide: Vec<u64> = widths.iter().map(|&w| if thin { (w / 10.0).round() as u64 * 10 } else { gap_width(w, height) }).collect();
-            let usual = vec![(speed, false); wide.len()];
+            let usual = vec![Gait::of(speed); wide.len()];
             let (mut points, usual, from) = self.soar(points, usual, feature);
             let wide: Vec<u64> = from.iter().map(|&i| wide[i]).collect();
             let mut i = 0;
@@ -2388,7 +2419,7 @@ impl<'a> Pen<'a> {
                     before = wide[i];
                     self.steps.push(Step::Text(format!("; LINE_WIDTH: {}\n", mm(before as i64))));
                 }
-                let (some, paces) = self.cut(points[i..end + 1].to_vec(), usual[i].0, before, below);
+                let (some, paces) = self.cut(points[i..end + 1].to_vec(), usual[i].speed, before, below);
                 self.draw(&some, &paces, feature, before, height)?;
                 i = end;
             }

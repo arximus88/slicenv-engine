@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Walls that hang over have a name of their own, and what stands on tiny feet gets a brim.
 import { expect, test } from "bun:test";
-import { Print, dist, stl, sum, type Corner, type Line, type Triangle } from "../../tools/gcode";
-import { HANG, block, box, firstLayer, gcode, type Settings } from "../../tools/tests/scene";
+import { Print, dist, stl, sum, type Corner, type Line, type Triangle } from "../gcode";
+import { HANG, block, box, firstLayer, gcode, type Settings } from "./scene";
 
 const long = (lines: Line[]) => sum(lines.map(l => dist(l.a, l.b)));
 
