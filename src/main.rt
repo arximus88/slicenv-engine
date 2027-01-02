@@ -24,6 +24,7 @@ mod lightning;
 mod order;
 mod printer;
 mod route;
+mod spread;
 mod support;
 mod template;
 mod threads;
@@ -34,6 +35,7 @@ use std::process::ExitCode;
 use contours::{Loop, Part, Point};
 use std::sync::Arc;
 use gaps::Strip;
+use spread::Wide;
 use infill::{Path, Places};
 
 /// How far, in micrometres, points may be outside of the model.
@@ -42,7 +44,7 @@ const EDGE: i64 = 7000;
 const LIMIT: u64 = 1 << 30;
 
 /// The number after the version is the protocol: what the options and the output mean.
-const VERSION: &str = "slicenv-engine 0.5.13 protocol 1";
+const VERSION: &str = "slicenv-engine 0.5.14 protocol 1";
 
 /// The widths of the lines, in micrometres.
 #[derive(Clone, Copy)]
@@ -122,6 +124,8 @@ struct Beads {
     least: f64,
     narrow: f64,
     first_narrow: f64,
+    /// Up to how wide a gap between two inner walls goes to them and gets no line, in micrometres.
+    spread: f64,
 }
 
 /// Bridges from one line of sparse infill to the next.
@@ -488,6 +492,8 @@ struct Drawing {
     thin: Vec<Strip>,
     /// How many sets of sparse lines cross each other, the only ones that may.
     sets: usize,
+    /// The pieces of inner walls that are wider than the others.
+    wide: Arc<Vec<Wide>>,
 }
 
 /// Leaves out the gaps that cross a line of `d`, which has none itself. Halves that pass need no closer look.
@@ -621,7 +627,7 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
     }
     if details.len() > 1 {
         // Details of two parts that touch may overlap by a micrometre or two, because each part is rounded on its own.
-        let mut lines = Drawing { outer: details.iter().flatten().cloned().collect(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: 1 };
+        let mut lines = Drawing { outer: details.iter().flatten().cloned().collect(), inner: Vec::new(), fill: Vec::new(), gaps: Vec::new(), thin: Vec::new(), sets: 1, wide: Arc::default() };
         if !uncrossed(&lines) {
             outer.retain(|l| !lines.outer.contains(l));
             lines.outer = contours::joined(&details)?.into_iter().flatten().collect();
@@ -629,7 +635,7 @@ fn walls(parts: &[Part], counts: &[u64], w: Widths, height: u64, full: bool, bea
         }
     }
     gaps.extend(narrow.iter().flat_map(|p| gaps::calm(&gaps::middle(p, GAP_LENGTH, GAP_WIDTH), spacing(w.inner, height))));
-    Some((Drawing { outer, inner, fill: Vec::new(), gaps, thin: single, sets: 1 }, full_places))
+    Some((Drawing { outer, inner, fill: Vec::new(), gaps, thin: single, sets: 1, wide: Arc::default() }, full_places))
 }
 
 /// Splits `parts` into places for walls `line` wide on both sides, and lines through the middle of the places that are
@@ -1449,7 +1455,22 @@ impl<'a> Painter<'a> {
     /// The lines of layer `k`, after a proved check that they do not cross.
     fn together(&self, k: usize, walls: &Walls, places: &Places, below: Option<&Places>, fill: &Fill) -> Result<Drawing, String> {
         let w = &walls.lines;
-        let mut now = Drawing { outer: w.outer.clone(), inner: w.inner.clone(), fill: fill.lines.clone(), gaps: w.gaps.iter().chain(places.strips.iter()).chain(fill.strips.iter()).cloned().collect(), thin: w.thin.clone(), sets: w.sets };
+        let mut now = Drawing { outer: w.outer.clone(), inner: w.inner.clone(), fill: fill.lines.clone(), gaps: w.gaps.iter().chain(places.strips.iter()).chain(fill.strips.iter()).cloned().collect(), thin: w.thin.clone(), sets: w.sets, wide: w.wide.clone() };
+        // Where that is enough, the inner walls get wider instead of a line between them.
+        let most = self.set.beads.as_ref().map(|b| b.spread).unwrap_or(0.0);
+        if most > 0.0 && !now.gaps.is_empty() && !now.inner.is_empty() {
+            let (inner, gaps) = (now.inner.clone(), now.gaps.clone());
+            let width = self.set.widths(k).inner;
+            // A long line between two places with infill takes the nozzle there, and it would go without printing.
+            let (mut ways, some): (Vec<Strip>, Vec<Strip>) = std::mem::take(&mut now.gaps).into_iter().partition(|s| spread::leads(s, &now.fill));
+            let (rest, wide) = spread::spread(&mut now.inner, some, spacing(width, heights(k as u64, self.set).0), width, most);
+            ways.extend(rest);
+            (now.gaps, now.wide) = (ways, Arc::new(wide));
+            if !now.wide.is_empty() && uncrossed(&now) {
+                return Ok(now);
+            }
+            (now.inner, now.gaps, now.wide) = (inner, gaps, Arc::default());
+        }
         // Lines on their own are the way out if rounding makes the ends that join them cross something.
         // Before that, the gaps that are in the way stay empty, and then all of them. In the end lines are left out.
         for tries in 0..5 {
@@ -1458,7 +1479,7 @@ impl<'a> Painter<'a> {
             }
             if tries == 1 {
                 let fill = now.fill.clone();
-                let mut both = Drawing { outer: Vec::new(), inner: Vec::new(), fill, gaps: Vec::new(), thin: Vec::new(), sets: now.sets };
+                let mut both = Drawing { outer: Vec::new(), inner: Vec::new(), fill, gaps: Vec::new(), thin: Vec::new(), sets: now.sets, wide: Arc::default() };
                 now.gaps = free_gaps(&mut both, std::mem::take(&mut now.gaps));
             } else if tries > 1 {
                 now.gaps.clear();
@@ -1607,7 +1628,24 @@ fn view(k: usize, now: &Drawing, model: &Model, set: &Settings) -> Result<(Strin
         loops += group.len();
         out.push_str(&format!("; FEATURE: {}\n; LINE_WIDTH: {}\n", feature, mm(w.of(feature) as i64)));
         for p in group {
-            path(p, true, model, plastic(w.of(feature), h), area, &mut out)?;
+            let usual = w.of(feature);
+            let wide: Vec<u64> = (0..p.len()).map(|i| if feature == "Inner wall" { spread::width(&now.wide, p[i], p[(i + 1) % p.len()]).unwrap_or(usual) } else { usual }).collect();
+            if wide.iter().all(|&v| v == usual) {
+                path(p, true, model, plastic(usual, h), area, &mut out)?;
+                continue;
+            }
+            let round: Vec<Point> = p.iter().chain(p.first()).copied().collect();
+            let mut i = 0;
+            while i < wide.len() {
+                let mut end = i + 1;
+                while end < wide.len() && wide[end] == wide[i] {
+                    end += 1;
+                }
+                out.push_str(&format!("; LINE_WIDTH: {}\n", mm(wide[i] as i64)));
+                path(&round[i..end + 1], false, model, plastic(wide[i], h), area, &mut out)?;
+                i = end;
+            }
+            out.push_str(&format!("; LINE_WIDTH: {}\n", mm(usual as i64)));
         }
     }
     for (feature, lines) in &now.fill {
