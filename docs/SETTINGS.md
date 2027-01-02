@@ -9,12 +9,12 @@
 | | Orca 2.5.5 | Bambu Studio 2.9.2.65 | Rattle | Blood |
 |---|---:|---:|---:|---:|
 | **Параметрів є** | **473** | **398** | | |
-| ✅ працює | | | 231 | 241 |
-| ◐ працює частково | | | 15 | 15 |
-| 🔔 не працює, рушій про це каже | | | 115 | 112 |
+| ✅ працює | | | 231 | 251 |
+| ◐ працює частково | | | 15 | 16 |
+| 🔔 не працює, рушій про це каже | | | 115 | 114 |
 | ≈ рушій робить по-своєму | | | 1 | 1 |
 | 🔇 не працює, а рушій мовчить | | | 0 | 0 |
-| ↳ належить до функції, якої немає | | | 152 | 145 |
+| ↳ належить до функції, якої немає | | | 152 | 132 |
 | ⛔ рушій відмовляється різати | | | 3 | 3 |
 | — немає; у профілях Orca такого параметра теж немає | | | 44 | 44 |
 
@@ -132,7 +132,7 @@
 | `full_fan_speed_layer` | ✅ | ✅ | ✅ | ✅ |  |
 | `initial_layer_fan_speed` | ✅ | — | 🔔 | 🔔 | є лише `-1` |
 | `internal_bridge_fan_speed` | ✅ | — | 🔔 | 🔔 | є лише `-1` |
-| `ironing_fan_speed` | ✅ | ✅ | ↳ | ↳ | прасування |
+| `ironing_fan_speed` | ✅ | ✅ | ↳ | 🔔 | є лише `-1` |
 | `optional_cooling_fan_speed` | — | ✅ | — | — |  |
 | `optional_fan_full_speed_layer` | — | ✅ | — | — |  |
 | `overhang_fan_speed` | ✅ | ✅ | ✅ | ✅ |  |
@@ -325,14 +325,14 @@
 | `circle_compensation_speed` | — | ✅ | ↳ | ↳ | корекція кіл |
 | `filament_adaptive_volumetric_speed` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `filament_flush_volumetric_speed` | ✅ | ✅ | ✅ | ✅ |  |
-| `filament_ironing_speed` | ✅ | — | ↳ | ↳ | прасування |
+| `filament_ironing_speed` | ✅ | — | ↳ | ✅ | прасування |
 | `filament_max_volumetric_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `gap_infill_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `initial_layer_infill_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `initial_layer_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `inner_wall_speed` | ✅ | ✅ | ✅ | ✅ |  |
 | `internal_solid_infill_speed` | ✅ | ✅ | ✅ | ✅ |  |
-| `ironing_speed` | ✅ | ✅ | ↳ | ↳ | прасування |
+| `ironing_speed` | ✅ | ✅ | ↳ | ✅ | прасування |
 | `machine_max_speed_e` | ✅ | ✅ | ✅ | ✅ |  |
 | `machine_max_speed_x` | ✅ | ✅ | ✅ | ✅ |  |
 | `machine_max_speed_y` | ✅ | ✅ | ✅ | ✅ |  |
@@ -362,14 +362,14 @@
 | `filament_density` | ✅ | ✅ | ✅ | ✅ |  |
 | `filament_diameter` | ✅ | ✅ | ✅ | ✅ |  |
 | `filament_flow_ratio` | ✅ | ✅ | ✅ | ✅ |  |
-| `filament_ironing_flow` | ✅ | — | ↳ | ↳ | прасування |
+| `filament_ironing_flow` | ✅ | — | ↳ | ✅ | прасування |
 | `filament_shrink` | ✅ | ✅ | 🔔 | 🔔 | є лише `100%` |
 | `filament_shrinkage_compensation_z` | ✅ | — | 🔔 | 🔔 | є лише `100%` |
 | `first_layer_flow_ratio` | ✅ | — | ✅ | ✅ |  |
 | `gap_fill_flow_ratio` | ✅ | — | ✅ | ✅ |  |
 | `inner_wall_flow_ratio` | ✅ | — | ✅ | ✅ |  |
 | `internal_solid_infill_flow_ratio` | ✅ | — | ✅ | ✅ |  |
-| `ironing_flow` | ✅ | ✅ | ↳ | ↳ | прасування |
+| `ironing_flow` | ✅ | ✅ | ↳ | ✅ | прасування |
 | `max_volumetric_extrusion_rate_slope` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `max_volumetric_extrusion_rate_slope_negative` | — | ✅ | ↳ | ↳ | згладжування подачі |
 | `max_volumetric_extrusion_rate_slope_positive` | — | ✅ | ↳ | ↳ | згладжування подачі |
@@ -426,7 +426,7 @@
 | `interface_shells` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `internal_solid_infill_line_width` | ✅ | ✅ | ✅ | ✅ |  |
 | `internal_solid_infill_pattern` | ✅ | ✅ | ◐ | ◐ | monotonic |
-| `ironing_pattern` | ✅ | ✅ | ↳ | ↳ | прасування |
+| `ironing_pattern` | ✅ | ✅ | ↳ | 🔔 | є лише `rectilinear`, `zig-zag` |
 | `is_infill_first` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `lateral_lattice_angle_1` | ✅ | ✅ | ↳ | ↳ | інші візерунки заповнення; у Bambu `sparse_infill_lattice_angle_1` |
 | `lateral_lattice_angle_2` | ✅ | ✅ | ↳ | ↳ | інші візерунки заповнення; у Bambu `sparse_infill_lattice_angle_2` |
@@ -505,12 +505,12 @@
 | `fuzzy_skin_ripples_per_layer` | ✅ | — | ↳ | ↳ | ворсиста поверхня |
 | `fuzzy_skin_scale` | ✅ | ✅ | ↳ | ↳ | ворсиста поверхня |
 | `fuzzy_skin_thickness` | ✅ | ✅ | ↳ | ↳ | ворсиста поверхня |
-| `ironing_angle` | ✅ | ✅ | ↳ | ↳ | прасування; у Bambu `ironing_direction` |
-| `ironing_angle_fixed` | ✅ | — | ↳ | ↳ | прасування |
-| `ironing_expansion` | ✅ | — | ↳ | ↳ | прасування |
-| `ironing_inset` | ✅ | ✅ | ↳ | ↳ | прасування |
-| `ironing_spacing` | ✅ | ✅ | ↳ | ↳ | прасування |
-| `ironing_type` | ✅ | ✅ | 🔔 | 🔔 | є лише `no ironing` |
+| `ironing_angle` | ✅ | ✅ | ↳ | ✅ | прасування; у Bambu `ironing_direction` |
+| `ironing_angle_fixed` | ✅ | — | ↳ | ✅ | прасування |
+| `ironing_expansion` | ✅ | — | ↳ | 🔔 | є лише `0` |
+| `ironing_inset` | ✅ | ✅ | ↳ | ✅ | прасування |
+| `ironing_spacing` | ✅ | ✅ | ↳ | ✅ | прасування |
+| `ironing_type` | ✅ | ✅ | 🔔 | ◐ | top і topmost, немає solid; Blood: `no ironing`, `top`, `topmost` |
 | `zaa_dont_alternate_fill_direction` | ✅ | — | ↳ | ↳ | висота за формою верху |
 | `zaa_enabled` | ✅ | — | 🔔 | 🔔 | є лише `0` |
 | `zaa_min_z` | ✅ | — | ↳ | ↳ | висота за формою верху |
@@ -615,8 +615,8 @@
 | `farthest_point_timelapse` | ✅ | ✅ | 🔔 | 🔔 | є лише `0` |
 | `filament_change_extrusion_role_gcode` | ✅ | — | 🔔 | 🔔 | є лише порожнє |
 | `filament_end_gcode` | ✅ | ✅ | ✅ | ✅ |  |
-| `filament_ironing_inset` | ✅ | — | ↳ | ↳ | прасування |
-| `filament_ironing_spacing` | ✅ | — | ↳ | ↳ | прасування |
+| `filament_ironing_inset` | ✅ | — | ↳ | ✅ | прасування |
+| `filament_ironing_spacing` | ✅ | — | ↳ | ✅ | прасування |
 | `filament_start_gcode` | ✅ | ✅ | ✅ | ✅ |  |
 | `filament_type` | ✅ | ✅ | ✅ | ✅ |  |
 | `filament_vendor` | ✅ | ✅ | ✅ | ✅ |  |

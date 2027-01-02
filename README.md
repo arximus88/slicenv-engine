@@ -17,11 +17,11 @@ They compete, on purpose. Who can do what, next to OrcaSlicer, Bambu Studio, Pru
 slicenv-engine preview MODEL.stl OUT.gcode [--first-layer UM] [--layer UM] [--width UM] [--walls N]
                  [--inner-width UM] [--infill PERCENT [--top LAYERS] [--bottom LAYERS]]
 slicenv-engine slice MODEL.stl OUT.gcode --settings FILE [--progress]
-slicenv-engine capabilities # {"preview":1,"slice":1,"progress":1,"labels":1}
+slicenv-engine capabilities # {"preview":1,"slice":1,"progress":1,"labels":1,"engine":"rattle"}
 slicenv-engine --version    # slicenv-engine 0.5.13 protocol 1
 ```
 
-`MODEL.stl` is a binary STL in millimetres, already placed on the plate. Lengths are in micrometres. By default there is one wall and no infill; `--inner-width`, for everything but the outer wall, is the same as `--width`, `--top` is 4 and `--bottom` is 3. `OUT.gcode` has Bambu Studio's comments (`CHANGE_LAYER`, `Z_HEIGHT`, `FEATURE`, `LINE_WIDTH`) and is **for viewing only**. A one-line JSON report goes to stdout; `open_chains` above 0 means that the mesh has holes. `capabilities` lists the commands, each with the version of its options and output; 0.1.1 and older do not have it. The exit code is 0 on success, 1 for a bad file and 2 for bad options.
+`MODEL.stl` is a binary STL in millimetres, already placed on the plate. Lengths are in micrometres. By default there is one wall and no infill; `--inner-width`, for everything but the outer wall, is the same as `--width`, `--top` is 4 and `--bottom` is 3. `OUT.gcode` has Bambu Studio's comments (`CHANGE_LAYER`, `Z_HEIGHT`, `FEATURE`, `LINE_WIDTH`) and is **for viewing only**. A one-line JSON report goes to stdout; `open_chains` above 0 means that the mesh has holes. `capabilities` lists the commands, each with the version of its options and output, and after 0.5.13 also says which of the two engines this is, `rattle` or `blood`; 0.1.1 and older do not have it. The exit code is 0 on success, 1 for a bad file and 2 for bad options.
 
 ## What is proved
 
@@ -105,7 +105,7 @@ To use a compiler of your own, set `RATTLE` to the `rattle` folder of an Open Ra
 
 [`blood`](blood) has no proofs, only tests. What both engines have, they do by the same rules. What is new in it gets a setting of its own and is off by default, because its `preview` has to show what the Rattle engine will print.
 
-So far that is the scarf seam: with `seam_slope_type` a wall starts low and thin, gets up to its height on the way, and at the end goes on over that part with what is missing there, so there is no step where it closes. The `seam_slope_*` and `scarf_*` settings are OrcaSlicer's. No printer has tried it yet.
+So far there are two such things. One is the scarf seam: with `seam_slope_type` a wall starts low and thin, gets up to its height on the way, and at the end goes on over that part with what is missing there, so there is no step where it closes. The `seam_slope_*` and `scarf_*` settings are OrcaSlicer's. The other is ironing of the top: with `ironing_type` `top` or `topmost` the nozzle goes over what is seen from above once more, with hardly any plastic. Lines and plastic are as in OrcaSlicer 2.5.5. No printer has tried either of them yet.
 
 Its `preview` is there for speed: on 56 real models it takes 6 ms (median) where the other one takes 25 ms, and 12 ms instead of 100 ms with two walls and solid layers. A release has it next to the engine as `slicenv-preview`.
 

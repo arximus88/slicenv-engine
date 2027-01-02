@@ -6,7 +6,7 @@ namespace slicenv
 // it does anyway.
 priv fn plain_values() -> Vec<(str, str)> {
     [
-        ("draft_shield", "disabled"), ("ironing_type", "no ironing"), ("fuzzy_skin", "none"),
+        ("draft_shield", "disabled"), ("ironing_type", "no ironing|top|topmost"), ("fuzzy_skin", "none"),
         
         ("slow_down_layers", "0"), ("use_firmware_retraction", "0"), ("thick_bridges", "0"),
         ("sparse_infill_pattern", "grid|gyroid|crosshatch|line|zig-zag|rectilinear|alignedrectilinear"),
@@ -64,6 +64,25 @@ priv fn plain_bead_values() -> Vec<(str, str)> {
     ]
 }
 
+// The same for ironing.
+priv fn plain_iron_values() -> Vec<(str, str)> { [("ironing_pattern", "rectilinear|zig-zag"), ("ironing_fan_speed", "-1"), ("ironing_expansion", "0")] }
+
+// How the hot nozzle goes over what is seen from above once more, with hardly
+// any plastic, to make it smooth.
+@derive(Copy)
+priv struct Iron {
+    // Only where an object ends, and not on its steps.
+    last: bool
+    // Between two lines, in millimetres.
+    step: f64
+    // How far it stays away from the edge of the layer.
+    edge: f64
+    // How its lines are turned, in radians, compared with the solid ones of
+    // the layer, or with the plate.
+    turn: f64
+    fixed: bool
+}
+
 // What is left between round threads next to each other.
 priv const THREADS_APART: f64 = 0.05
 
@@ -90,7 +109,7 @@ priv enum Hop { Upright, Slope, Spiral, Auto }
 
 // How fast the nozzle may go through a corner, in mm/s.
 priv struct Jerk {
-    paces: [f64; 13]
+    paces: [f64; 14]
     first: f64
     travel: f64
     first_travel: f64
@@ -144,9 +163,9 @@ priv struct Shell {
 priv struct Printer {
     config: Config
     shell: Shell
-    paces: [Pace; 13]
+    paces: [Pace; 14]
     // The same for the first layer.
-    first_paces: [Pace; 13]
+    first_paces: [Pace; 14]
     travel: Pace
     first_travel: Pace
     lift_speed: f64
@@ -185,6 +204,7 @@ priv struct Printer {
     inner_first: bool
     seam_gap: f64
     scarf: Option<Scarf>
+    iron: Option<Iron>
     // In hundredths of a micrometre of filament.
     retract: i64
     extra: i64
@@ -350,6 +370,25 @@ priv fn part_or(c: Config, name: str, full: f64, usual: f64) -> f64 fails { Inva
     if first_value(c, name).is_empty() { usual } else { part_of(c, name, full)? }
 }
 
+// A filament may have its own value.
+priv fn own_or(c: Config, own: str, name: str) -> str {
+    let v = first_value(c, own)
+    if v.is_empty() || v == "nil" { name.clone() } else { own.clone() }
+}
+
+priv fn read_iron(c: Config, nozzle: f64) -> Option<Iron> fails { Invalid } {
+    let kind = first_value(c, "ironing_type")
+    if kind != "top" && kind != "topmost" { return .None }
+    let edge = within_or(c, own_or(c, "filament_ironing_inset", "ironing_inset"), 0.0, 100.0, 0.0)?
+    .Some(Iron {
+        last: kind == "topmost"
+        step: within_or(c, own_or(c, "filament_ironing_spacing", "ironing_spacing"), 0.02, 2.0, 0.1)?
+        edge: if edge > 0.0 { edge } else { 0.5 * nozzle }
+        turn: within_or(c, "ironing_angle", -360.0, 360.0, 0.0)? * std.f64.PI / 180.0
+        fixed: is_on(c, "ironing_angle_fixed")
+    })
+}
+
 priv fn read_scarf(c: Config, height: f64, wall: f64) -> Option<Scarf> fails { Invalid } {
     let kind = first_value(c, "seam_slope_type")
     if kind != "external" && kind != "all" { return .None }
@@ -383,7 +422,7 @@ priv fn read_jerk(c: Config, limits: Limits) -> Option<Jerk> fails { Invalid } {
         first_travel = jerk_of(c, "initial_layer_travel_jerk", within_or(c, "travel_jerk", 0.0, 1000.0, usual)?, usual, limit)?
     }
     .Some(Jerk {
-        paces: [outer, inner, infill, infill, infill, infill, top, infill, every, every, every, every, every]
+        paces: [outer, inner, infill, infill, infill, infill, top, infill, every, every, every, every, every, every]
         first: jerk_of(c, "initial_layer_jerk", 0.0, usual, limit)?
         travel
         first_travel
@@ -632,20 +671,32 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
     let slow_prop = if first_value(c, "small_support_perimeter_speed").is_empty() { 0.0 } else { part_of(c, "small_support_perimeter_speed", 1.0)? }
     let below = micrometres(within_or(c, "retract_lift_below", 0.0, 100000.0, 0.0)?)
 
-    let paces: [Pace; 13] = [outer, inner, over, under, bridge, solid, top, sparse, narrow, round, round, prop, prop_skin]
-    let first_paces: [Pace; 13] =
-        [first_wall, first_wall, first_fill, first_under, first_fill, first_fill, first_top, first_fill, first_fill, first_wall, first_wall, first_wall, first_fill]
+    let iron: Option<Iron> = .None
+    if shell.top > 0 { iron = read_iron(c, nozzle)? }
+    let press = narrow
+    if iron is .Some(i) {
+        for (name, plain) in plain_iron_values() { if asks(c, name, plain) { ignored.push(name.clone()) } }
+        press.width = micrometres(nozzle)
+        press.speed = within_or(c, own_or(c, "filament_ironing_speed", "ironing_speed"), 1.0, 2000.0, 20.0)?
+        press.push = push
+        // So much of what a layer between two of its lines would hold.
+        press.flow = within_or(c, own_or(c, "filament_ironing_flow", "ironing_flow"), 0.0, 100.0, 10.0)? / 100.0 * i.step / spacing(press.width, step)
+    }
+
+    let paces: [Pace; 14] = [outer, inner, over, under, bridge, solid, top, sparse, narrow, round, round, prop, prop_skin, press]
+    let first_paces: [Pace; 14] =
+        [first_wall, first_wall, first_fill, first_under, first_fill, first_fill, first_top, first_fill, first_fill, first_wall, first_wall, first_wall, first_fill, press]
     // A share of the plastic for each feature, and one for all of the first
     // layer but what is round the part.
-    let shares: [f64; 13] = [
+    let shares: [f64; 14] = [
         ratio_of(c, "outer_wall_flow_ratio")?, ratio_of(c, "inner_wall_flow_ratio")?, 1.0, 1.0, 1.0, ratio_of(c, "internal_solid_infill_flow_ratio")?, 1.0,
         ratio_of(c, "sparse_infill_flow_ratio")?, ratio_of(c, "gap_fill_flow_ratio")?, 1.0, within_or(c, "brim_flow_ratio", 0.01, 3.0, 1.0)?,
-        ratio_of(c, "support_flow_ratio")?, ratio_of(c, "support_interface_flow_ratio")?,
+        ratio_of(c, "support_flow_ratio")?, ratio_of(c, "support_interface_flow_ratio")?, 1.0,
     ]
     let first_share = ratio_of(c, "first_layer_flow_ratio")?
-    for f in 0..13u64 {
+    for f in 0..14u64 {
         paces[f].flow *= shares[f]
-        first_paces[f].flow *= shares[f] * (if f == SKIRT || f == BRIM { 1.0 } else { first_share })
+        first_paces[f].flow *= shares[f] * (if f == SKIRT || f == BRIM || f == IRON { 1.0 } else { first_share })
     }
 
     Printer {
@@ -687,6 +738,7 @@ priv fn read_printer(text: str) -> Printer fails { Invalid } {
         inner_first: sequence != "outer wall/inner wall"
         seam_gap: least(most(gap, 0.0), 1.0)
         scarf: read_scarf(c, step.to_f64() / 1000.0, outer.speed)?
+        iron
         retract: hundredths(c, "retraction_length", 20.0)?
         extra: hundredths(c, "retract_restart_extra", 5.0)?
         retract_speed

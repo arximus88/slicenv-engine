@@ -34,7 +34,7 @@ PART = {
     "wall_sequence": "немає inner/outer/inner; тоді відмова", "timelapse_type": "немає плавного", "nozzle_diameter": "одне сопло",
     "sparse_infill_pattern": "лінії, сітка, gyroid, crosshatch, triangles, tri-hexagon, cubic, concentric, honeycomb, lightning", "top_surface_pattern": "monotonic і monotonicline", "bottom_surface_pattern": "monotonic і monotonicline",
     "internal_solid_infill_pattern": "monotonic", "support_style": "лише своє дерево", "support_base_pattern": "лише прямі лінії", "support_interface_pattern": "лише прямі лінії",
-    "seam_position": "немає aligned_back; береться aligned", "bridge_angle": "лише для зовнішніх мостів", 
+    "seam_position": "немає aligned_back; береться aligned", "bridge_angle": "лише для зовнішніх мостів", "ironing_type": "top і topmost, немає solid",
 }
 # What the engines do in a way of their own, whatever the setting says. That is no loss, so it is not in `ignored`.
 OWN = {"independent_support_layer_height": "шари підтримок завжди ті самі, що й у деталі"}
@@ -117,7 +117,7 @@ def state(n, engine, within, in_orca):
         return "refused"
     if n in PART and (n in read or n in told):
         # Of a thing that is only named there is nothing.
-        return "told" if told.get(n) in ("0", "no_brim") else "part"
+        return "told" if told.get(n) in ("0", "no_brim", "no ironing") else "part"
     if n in told:
         return "told"
     if n in read:

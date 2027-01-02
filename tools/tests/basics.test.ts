@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Capabilities and the basic slicing behaviour: walls, speeds, cooling, G-code, skirts, brims, overhangs, bridges, and time.
 import { Print, check, dist, max, min, mod, pairs, range, round, same, stl, sum, type Corner, type Point, type Triangle } from "../gcode";
-import { HANG, ask, block, box, firstLayer, gcode, prism, report, run, sliced, table, test, turned, type Settings } from "./scene";
+import { HANG, IN_BLOOD, ask, block, box, firstLayer, gcode, prism, report, run, sliced, table, test, turned, type Settings } from "./scene";
 
 test("slice is safe to follow", () => {
   const round = range(64).map((i): Point => [128 + 9 * Math.cos((i / 32) * Math.PI), 128 + 9 * Math.sin((i / 32) * Math.PI)]);
@@ -63,9 +63,9 @@ test("slice odd corners", () => {
   }
 });
 
-test("capabilities", () => {
+test("slice capabilities", () => {
   const r = ask(["capabilities"]);
-  check(r.code === 0 && r.out.split("\n").length - 1 === 1 && same(JSON.parse(r.out), { preview: 1, slice: 1, progress: 1, labels: 1 }), r);
+  check(r.code === 0 && r.out.split("\n").length - 1 === 1 && same(JSON.parse(r.out), { preview: 1, slice: 1, progress: 1, labels: 1, engine: IN_BLOOD ? "blood" : "rattle" }), r);
   // Slicenv 0.2.0 looks for this end of the line.
   check(ask(["--version"]).out.trim().endsWith("protocol 1") && ask(["capabilities", "more"]).code === 2);
 });
