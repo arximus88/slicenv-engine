@@ -192,6 +192,60 @@ test("slice slows down lines inside that go over nothing", () => {
   check(slow > 20 && fast > 500, slow, fast);
 });
 
+test("slice holds the ceiling over the head of a screw", () => {
+  const round = (r: number, z0: number, z1: number): Triangle[] => {
+    const at = (i: number, z: number): Corner => [110 + r * Math.cos((Math.PI * i) / 32), 110 + r * Math.sin((Math.PI * i) / 32), z];
+    return range(64).flatMap(i => [[at(i + 1, z0), at(i, z0), at(i, z1)], [at(i + 1, z0), at(i, z1), at(i + 1, z1)], [[110, 110, z0], at(i, z0), at(i + 1, z0)], [[110, 110, z1], at(i + 1, z1), at(i, z1)]] as Triangle[]);
+  };
+  // A wide hole from below up to 4 mm, and a narrow one from there on.
+  const deep = [...box(100, 100, 0, 120, 120, 8), ...round(5.5, 0, 4), ...round(2.2, 4, 8)];
+  const c = { ...SUPPORT, support_type: "tree(auto)", sparse_infill_density: "20%" };
+  const near = (q: Point, l: Line) => {
+    const [x, y] = [l.b[0] - l.a[0], l.b[1] - l.a[1]];
+    const t = Math.min(1, Math.max(0, ((q[0] - l.a[0]) * x + (q[1] - l.a[1]) * y) / (x * x + y * y || 1)));
+    return Math.hypot(q[0] - l.a[0] - x * t, q[1] - l.a[1] - y * t);
+  };
+  // How many millimetres of visible walls and bridges longer than 1 mm have an end over nothing.
+  const loose = (p: Print, k: number) => {
+    const under = p.lines.filter(l => l.layer === k - 1);
+    return sum(p.lines.filter(l => l.layer === k && /Bridge|Outer/.test(l.feature) && dist(l.a, l.b) > 1 && [l.a, l.b].some(q => !under.some(o => near(q, o) < 0.6))).map(l => dist(l.a, l.b)));
+  };
+  const at = 20;
+  const print = (v: string, more: Settings = {}): [Print, string, number | undefined] => {
+    const [r, text] = sliced(stl(deep), { ...c, counterbore_hole_bridging: v, ...more });
+    check(r.code === 0, r.err);
+    check(same(JSON.parse(r.out).ignored, []), r.out);
+    return [new Print(text!), text!, JSON.parse(r.out).counterbores];
+  };
+  const [plain, , none] = print("none", { enable_support: "0" });
+  check(loose(plain, at) > 30 && none === undefined, loose(plain, at), none);
+  for (const enable_support of ["0", "1"]) {
+    const [p, text, count] = print("partiallybridge", { enable_support });
+    check(count === 1 && !text.includes("; FEATURE: Support"), count);
+    check(loose(p, at) === 0 && loose(p, at + 1) === 0, loose(p, at), loose(p, at + 1));
+    // First a slot from one side to the other, then a square, then the hole. Nothing is in the hole.
+const gap = (k: number, way: 0 | 1) => {
+      // Where the visible walls cross the axis through the middle.
+      const on = p.lines.filter(l => l.layer === k && l.feature === "Outer wall" && (l.a[1 - way]! - 110) * (l.b[1 - way]! - 110) <= 0).map(l => Math.abs((l.a[way]! + l.b[way]!) / 2 - 110));
+      return 2 * min(on);
+    };
+    check([gap(at, 1), gap(at + 1, 0), gap(at + 1, 1)].every(g => g > 4.3 && g < 4.9), gap(at, 1), gap(at + 1, 0), gap(at + 1, 1));
+    check(gap(at, 0) > 10, gap(at, 0));
+    check(p.lines.filter(l => l.layer >= at).every(l => near([110, 110], l) > 2.2));
+    // From the third layer on the hole is round.
+    const ring = (q: Print) => q.lines.filter(l => l.layer === at + 2 && l.feature === "Outer wall" && near([110, 110], l) < 4).map(l => dist(l.a, l.b));
+    check(Math.abs(sum(ring(p)) - sum(ring(plain))) < 0.1 && ring(p).length > 20, ring(p).length);
+  }
+  // The other way closes the hole with one layer.
+  const [film, text, count] = print("sacrificiallayer");
+  const over = (k: number) => film.lines.some(l => l.layer === k && near([110, 110], l) < 0.3);
+  check(count === 1 && over(at) && !over(at + 1) && !text.includes("; FEATURE: Support") && loose(film, at) === 0, count, loose(film, at));
+  // A ring that hangs on nothing outside, and a ceiling that is too thin, stay as they are.
+  const as = (tris: Triangle[]) => gcode(stl(tris), { ...c, counterbore_hole_bridging: "partiallybridge" }) === gcode(stl(tris), c);
+  check(as([...box(108, 108, 0, 112, 112, 4), ...box(100, 100, 4, 120, 120, 8), ...box(114, 114, 4, 117, 117, 8, true)]));
+  check(as([...box(100, 100, 0, 120, 120, 4.4), ...round(5.5, 0, 4), ...round(2.2, 4, 4.4)]));
+});
+
 test("slice goes up where the last layer ended", () => {
   // A line there and one back over it: no way between them, but the nozzle has to go up. `Print` finds it if not.
   for (const walls of [1, 2]) {
