@@ -192,6 +192,24 @@ test("slice tree support", () => {
   check(held([...box(120, 120, 0, 130, 130, 0.6), ...box(110, 120, 0.6, 130, 130, 2)]).size > 0);
 });
 
+test("slice gives a tall tree a wide foot", () => {
+  // How much wider the support under a small roof is on the plate than a little above.
+  const foot = (high: number, c: Settings = {}) => {
+    const tris = [...box(100, 100, 0, 106, 106, high + 2), ...box(106, 101, high, 121, 105, high + 2)];
+    const p = new Print(gcode(stl(tris), { ...SUPPORT, support_type: "tree(auto)", ...c }));
+    const ends = (layer: number) => p.lines.filter(l => l.layer === layer && l.feature === "Support").flatMap(l => [l.a[1], l.b[1]]);
+    const size = (layer: number) => max(ends(layer)) - min(ends(layer));
+    return (size(0) - size(4)) / 2;
+  };
+  const [low, tall] = [foot(8), foot(50)];
+  check(low > 1.6 && low < 3 && tall > low + 1 && tall < 6, low, tall);
+  // Or as wide as it is asked to be.
+  const own = (v: string) => foot(50, { tree_support_auto_brim: "0", tree_support_brim_width: v });
+  const [none, some] = [own("0"), own("5")];
+  check(Math.abs(none) < 0.5 && Math.abs(some - none - 5) < 0.4, none, some);
+  check(same(report(stl(box(100, 100, 0, 110, 110, 1)), { ...SUPPORT, support_type: "tree(auto)", tree_support_auto_brim: "0", tree_support_brim_width: "5" }).ignored, []));
+});
+
 test("slice roof comes off with the tree", () => {
   const tee = [...box(120, 120, 0, 130, 140, 16), ...box(105, 120, 16, 145, 140, 18)];
   const layers = (c: Settings = {}): Map<number, Line[]> => {

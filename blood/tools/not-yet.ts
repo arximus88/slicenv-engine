@@ -7,4 +7,5 @@ export const NOT_YET = [
   "slice does not part a line for a moment",
   // It draws a thin line there.
   "slice widens the inner walls instead of a thin line",
+  "slice gives a tall tree a wide foot",
 ];

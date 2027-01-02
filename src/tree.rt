@@ -27,6 +27,9 @@ pub struct Growth {
     pub below: usize,
     pub roof: usize,
     pub plate_only: bool,
+    /// How much wider a tree is on the plate, and how much more for each layer of its height.
+    pub foot: f64,
+    pub rise: f64,
 }
 
 /// A branch keeps away from the part as if it had the next of these radii.
@@ -37,6 +40,9 @@ const REACH: f64 = 20000.0;
 
 /// A branch goes this much further away from the side of the part, if it can.
 const ASIDE: f64 = 1000.0;
+
+/// The widest that a foot gets round a tree because of its height.
+const FOOT: f64 = 6000.0;
 
 /// The widest that a branch gets under the roof.
 const HEAD: f64 = 1200.0;
@@ -300,14 +306,14 @@ fn pairs(all: &[Branch]) -> Vec<Option<usize>> {
 }
 
 /// The branches in each layer under `held`. What no branch can hold comes back as well, by layer. `frame` is
-/// the plate, and branches stay out of `never`.
-pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, frame: [i64; 4], never: &[Part]) -> Option<(Vec<Vec<Part>>, Vec<Vec<Part>>)> {
+/// the plate, and branches stay out of `never`. At last come the feet: a tall tree gets a wide one, or it falls over.
+pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, frame: [i64; 4], never: &[Part]) -> Option<(Vec<Vec<Part>>, Vec<Vec<Part>>, Vec<Part>)> {
     let n = of.len();
     let mut out: Vec<Vec<Part>> = vec![Vec::new(); n];
     let mut rest: Vec<Vec<Part>> = vec![Vec::new(); n];
     let high = match held.iter().rposition(|h| !h.is_empty()) {
         Some(h) => h + 1,
-        None => return Some((out, rest)),
+        None => return Some((out, rest, Vec::new())),
     };
     let mut shut: Vec<(Shut, Shut, Shut)> = Vec::new();
     for s in SIZES {
@@ -480,6 +486,14 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
         }
         out[j] = now.iter().map(circle).collect();
     }
+    let feet: Vec<Part> = now
+        .iter()
+        .map(|b| {
+            let high = b.holds.iter().map(|h| h.0).max().unwrap_or(0);
+            let more = (g.foot + g.rise * high as f64).min(FOOT.max(g.foot));
+            circle(&Branch { radius: b.radius.max(b.head) + more, ..b.clone() })
+        })
+        .collect();
     lost.sort_unstable();
     lost.dedup();
     for (top, n) in lost {
@@ -489,5 +503,5 @@ pub fn grow(shapes: &[Vec<Part>], of: &[usize], held: &[Vec<Part>], g: &Growth, 
     for top in 0..g.roof.min(high) {
         rest[top] = held[top].clone();
     }
-    Some((out, rest))
+    Some((out, rest, feet))
 }

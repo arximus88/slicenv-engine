@@ -207,6 +207,7 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
     let mut ends: Vec<bool> = held.iter().map(|h| !h.is_empty()).collect();
     let mut roofs: Vec<Vec<Part>> = vec![Vec::new(); n];
     let mut branches: Vec<Vec<Part>> = vec![Vec::new(); n];
+    let mut feet: Vec<Part> = Vec::new();
     if let Some(growth) = &need.tree {
         let roof = |k: usize| -> Option<Vec<Part>> {
             let parts = contours::covered(&contours::joined(&held[k])?, &[plate.as_slice()])?;
@@ -219,8 +220,9 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
             held[k] = parts?;
             ends[k] = !held[k].is_empty();
         }
-        let (grown, rest) = tree::grow(shapes, of, &held, growth, frame, closed)?;
+        let (grown, rest, wide) = tree::grow(shapes, of, &held, growth, frame, closed)?;
         branches = grown;
+        feet = wide;
         if need.plate_only {
             // A roof far from any branch would hang in the air.
             for k in growth.roof..n {
@@ -315,7 +317,10 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], need: &Need, frame: [i64; 4], cl
         let mut body = if skin.is_empty() { now.clone() } else { clean(&contours::without(&now, &skin)?, need.line, least)? };
         if j == 0 && !now.is_empty() {
             // All of it, and wider, so that it stays on the plate.
-            let wide = contours::covered(&contours::outset(&now, FOOT)?, &[plate.as_slice()])?;
+            let mut wide = contours::outset(if need.tree.is_some() { &upright } else { &now }, FOOT)?;
+            wide.extend(now.iter().cloned());
+            wide.append(&mut feet);
+            let wide = contours::covered(&contours::joined(&wide)?, &[plate.as_slice()])?;
             let wide = contours::without(&wide, closed)?;
             let mut left = contours::without(&wide, &contours::outset(&shapes[of[0]], need.beside)?)?;
             for &s in &done {
