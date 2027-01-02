@@ -501,11 +501,15 @@ priv fn sized(c: Contours, wider: f64, holes: f64, mut w: Bench) -> Contours fai
         }
         now = resolve(move all, .Positive, mut w)?
     }
-    // As simple as the outlines of a model are.
-    let tidy = Contours {}
-    for r in now.rings { add_ring(mut tidy, now.points.view_of()[r.begin..r.end]) }
-    classify(mut tidy)
-    tidy
+    tidied(now)
+}
+
+// As simple as the outlines of a model are.
+priv fn tidied(c: Contours) -> Contours {
+    let out = Contours {}
+    for r in c.rings { add_ring(mut out, c.points.view_of()[r.begin..r.end]) }
+    classify(mut out)
+    out
 }
 
 // Without what is narrower than twice `half`.

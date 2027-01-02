@@ -579,6 +579,7 @@ priv fn slice(input: str, output: str, settings: str, tells: bool) -> str
     for i in stack.of { if stack.shapes[i].open > 0 { holes += 1 } }
     if holes > 0 { fail Invalid { reason: "the mesh has holes on $holes layers" } }
     if resized { check_place(resize(mut stack, p.shell)?, tall, p)? }
+    if p.sunk is .Some(way) { stack.sunk = sink_ceilings(mut stack, way, p.paces[OUTER].width.to_f64() / 1000.0)? }
     if p.behind && p.shell.infill < 100 { find_deep(mut stack, p) }
     tell_done(tells, 5)
     let hold = Support {}
@@ -710,6 +711,7 @@ priv fn slice(input: str, output: str, settings: str, tells: bool) -> str
         }
         report.push_byte(']')
     }
+    if stack.sunk.count > 0 { report.push_str(",\"counterbores\":${stack.sunk.count}") }
     report.push_str(",\"ignored\":[")
     for i in 0..job.printer.ignored.len() {
         if i > 0 { report.push_byte(',') }
