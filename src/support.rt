@@ -16,6 +16,8 @@ pub struct Need {
     pub spare: bool,
     /// Bridges up to this long need none.
     pub bridge: f64,
+    /// Their direction in degrees, if it is not up to them.
+    pub angle: Option<f64>,
     /// The gap beside the part.
     pub beside: f64,
     /// The gaps under what is held, and over what the support stands on.
@@ -57,9 +59,6 @@ pub struct Support {
 
 /// What reaches out further than this always needs one.
 const FAR: f64 = 3000.0;
-
-/// How much of its lines a bridge has to have on something at both ends.
-const HELD: f64 = 0.95;
 
 /// How much wider it is on the plate.
 const FOOT: f64 = 2000.0;
@@ -203,11 +202,25 @@ pub fn find(shapes: &[Vec<Part>], of: &[usize], shelves: &[&[Part]], need: &Need
         let below = &shapes[of[new[i] - 1]];
         let mut safe: Vec<Part> = Vec::new();
         for part in contours::opened(&contours::without(&shapes[of[new[i]]], below)?, 10.0)? {
-            if contours::shares(&part, &over)? && infill::best(&part, below, need.line)?.map(|b| b.0 >= HELD && b.1 <= need.bridge).unwrap_or(false) {
-                safe.append(&mut contours::outset(&[part], 20.0)?);
+            if contours::shares(&part, &over)? {
+                let near: Vec<Part> = below.iter().filter(|p| contours::overlap(contours::frame(p), contours::frame(&part), (4.0 * need.line) as i64)).cloned().collect();
+                safe.append(&mut infill::held(&part, &near, need.line, need.bridge, need.angle)?);
             }
         }
-        contours::without(&over, &safe)
+        if safe.is_empty() {
+            return Some(over);
+        }
+        let safe = contours::joined(&safe)?;
+        let mut left: Vec<Part> = Vec::new();
+        for part in over {
+            if contours::shares(&part, &safe)? {
+                // At the ends of its lines less than one is left.
+                left.append(&mut contours::opened(&contours::without(&[part], &safe)?, need.line / 2.0)?);
+            } else {
+                left.push(part);
+            }
+        }
+        Some(left)
     }) {
         over.push(parts?);
     }

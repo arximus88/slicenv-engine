@@ -657,6 +657,16 @@ test("slice holds no bridge that is short enough", () => {
     check(held(legs, { support_type }) && held(legs, { ...c, max_bridge_length: "7" }), support_type);
     check(!held(legs, { ...c, max_bridge_length: "9" }) && !held(legs, c), support_type);
     check(held(more, c) && held(arm, c), support_type);
+    // A narrow gap is not something to lie on, and lines along the feet do not lie on them.
+    check(held([...foot(100), ...foot(116), ...box(100, 100, 4, 115, 120, 8)], c), support_type);
+    check(held(legs, { ...c, bridge_angle: "90" }) && !held(legs, { ...c, bridge_angle: "180" }), support_type);
+    // Of a wide one only what is beside a hole, or reaches past a foot, is held.
+    const wide = (y: number, more: Triangle[]) => [...box(100, 100, 0, 108, 180, 4), ...box(116, 100, 0, 124, y, 4), ...box(100, 100, 4, 124, 180, 8), ...more];
+    for (const [tris, low, high] of [[wide(180, box(110, 138, 4, 114, 142, 8, true)), 137, 143], [wide(176, []), 175, 181]] as [Triangle[], number, number][]) {
+      const p = new Print(gcode(stl(tris), { ...SUPPORT, ...c }));
+      const ys = p.lines.filter(l => l.feature.startsWith("Support") && l.layer > 8).flatMap(l => [l.a[1], l.b[1]]);
+      check(ys.length > 20 && min(ys) > low - 2 && max(ys) < high + 2, support_type, ys.length, min(ys), max(ys));
+    }
     // In OrcaSlicer the length alone is enough for a tree.
     check(held(legs, { support_type, max_bridge_length: "9" }) === (support_type === "normal(auto)"), support_type);
   }

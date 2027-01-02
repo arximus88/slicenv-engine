@@ -168,7 +168,7 @@ pub fn bridges(parts: &[Part], below: &[Part], step: f64, angle: Option<f64>, tu
     for part in parts {
         let across = match angle {
             Some(a) => normal(a.to_radians()),
-            None => best(part, below, step)?.map(|b| normal(b.2)).unwrap_or(diagonal(turned)),
+            None => best(part, below, step)?.map(normal).unwrap_or(diagonal(turned)),
         };
         for left in &contours::inset(part, step / 2.0)? {
             lines(left, step, step / 2.0, across, joined, &mut out)?;
@@ -184,9 +184,8 @@ fn normal(angle: f64) -> Normal {
 }
 
 /// The angle at which the most of a bridge has both ends on `below`, and of those the one with the shortest
-/// lines. None if hardly any line has: then it does not matter. Before it how much of the lines is held so, from 0 to 1,
-/// and how long the longest of them is.
-pub fn best(part: &Part, below: &[Part], line: f64) -> Option<Option<(f64, f64, f64)>> {
+/// lines. None if hardly any line has: then it does not matter.
+fn best(part: &Part, below: &[Part], line: f64) -> Option<Option<f64>> {
     let part = std::slice::from_ref(part);
     let bare = contours::without(part, below)?;
     let near = contours::outset(&bare, 4.0 * line)?;
@@ -231,7 +230,7 @@ pub fn best(part: &Part, below: &[Part], line: f64) -> Option<Option<(f64, f64, 
             choice = Some(f);
         }
     }
-    Some(choice)
+    Some(choice.map(|c| c.2))
 }
 
 /// How much of `part` a bridge could hold at both ends, from 0 to 1, if it went the best way.
@@ -242,6 +241,66 @@ pub fn between(part: &Part, below: &[Part], line: f64) -> Option<f64> {
         return Some(0.0);
     }
     Some((0..36).map(|i| hold(&bare, &ground, (i as f64 * 5.0).to_radians(), line).0).fold(0.0, f64::max))
+}
+
+/// Where `count` lines at `angle`, `step` apart from `low` on, go into and out of `parts`.
+fn scan(parts: &[Part], angle: f64, low: f64, step: f64, count: usize) -> Vec<Vec<f64>> {
+    let (s, c) = angle.sin_cos();
+    let turn = |p: Point| (p.0 as f64 * c + p.1 as f64 * s, p.1 as f64 * c - p.0 as f64 * s);
+    let mut lists: Vec<Vec<f64>> = vec![Vec::new(); count];
+    for p in parts.iter().flatten() {
+        for i in 0..p.len() {
+            let (a, b) = (turn(p[i]), turn(p[after(i, p.len())]));
+            let (a, b) = if a.1 <= b.1 { (a, b) } else { (b, a) };
+            let mut k = ((a.1 - low) / step - 0.5).floor().max(0.0) as usize;
+            while k < count && low + (k as f64 + 0.5) * step < b.1 {
+                let v = low + (k as f64 + 0.5) * step;
+                if v >= a.1 {
+                    lists[k].push(a.0 + (b.0 - a.0) * (v - a.1) / (b.1 - a.1));
+                }
+                k += 1;
+            }
+        }
+    }
+    for list in lists.iter_mut() {
+        list.sort_unstable_by(|a, b| a.total_cmp(b));
+    }
+    lists
+}
+
+/// The places of `bare`, a part over nothing, where lines of a bridge that are no longer than `most` lie on `below` with
+/// both ends. They go at `angle` degrees, or the best way.
+pub fn held(bare: &Part, below: &[Part], line: f64, most: f64, angle: Option<f64>) -> Option<Vec<Part>> {
+    let angle = match angle {
+        Some(a) => a.to_radians(),
+        None => match best(bare, below, line)? {
+            Some(a) => a,
+            None => return Some(Vec::new()),
+        },
+    };
+    let (s, c) = angle.sin_cos();
+    let across = |p: &Point| p.1 as f64 * c - p.0 as f64 * s;
+    let low = bare.iter().flatten().map(across).fold(f64::MAX, f64::min);
+    let high = bare.iter().flatten().map(across).fold(f64::MIN, f64::max);
+    let count = ((high - low) / line).ceil().max(1.0).min(20000.0) as usize;
+    let step = (high - low) / count as f64;
+    let (cuts, under) = (scan(std::slice::from_ref(bare), angle, low, step, count), scan(below, angle, low, step, count));
+    let mut out: Vec<Part> = Vec::new();
+    for k in 0..count {
+        let on = |u: f64| under[k].partition_point(|&v| v < u) % 2 == 1;
+        for i in 0..cuts[k].len() / 2 {
+            let (from, to) = (cuts[k][2 * i], cuts[k][2 * i + 1]);
+            // Right there, and not only on a hair.
+            let lies = |end: f64, way: f64| on(end + way * 60.0) && on(end + way * line / 2.0);
+            if to - from <= most && lies(from, -1.0) && lies(to, 1.0) {
+                let (v, w) = (low + k as f64 * step - 10.0, low + (k + 1) as f64 * step + 10.0);
+                let p = |u: f64, v: f64| ((u * c - v * s).round() as i64, (u * s + v * c).round() as i64);
+                let (from, to) = (from - line / 2.0, to + line / 2.0);
+                out.push(vec![vec![p(from, v), p(to, v), p(to, w), p(from, w)]]);
+            }
+        }
+    }
+    contours::joined(&out)
 }
 
 /// How much of the lines at `angle` over `bare` ends on `ground` on both sides, from 0 to 1, and how
@@ -258,28 +317,9 @@ fn hold(bare: &[Part], ground: &[Part], angle: f64, line: f64) -> (f64, f64) {
     }
     let count = ((high - low) / line).ceil().max(1.0).min(60.0) as usize;
     let step = (high - low) / count as f64;
-    let mut cuts: Vec<Vec<f64>> = vec![Vec::new(); count];
-    let mut under: Vec<Vec<f64>> = vec![Vec::new(); count];
-    for (parts, lists) in [(bare, &mut cuts), (ground, &mut under)] {
-        for p in parts.iter().flatten() {
-            for i in 0..p.len() {
-                let (a, b) = (turn(p[i]), turn(p[after(i, p.len())]));
-                let (a, b) = if a.1 <= b.1 { (a, b) } else { (b, a) };
-                let mut k = ((a.1 - low) / step - 0.5).floor().max(0.0) as usize;
-                while k < count && low + (k as f64 + 0.5) * step < b.1 {
-                    let v = low + (k as f64 + 0.5) * step;
-                    if v >= a.1 {
-                        lists[k].push(a.0 + (b.0 - a.0) * (v - a.1) / (b.1 - a.1));
-                    }
-                    k += 1;
-                }
-            }
-        }
-    }
+    let (cuts, under) = (scan(bare, angle, low, step, count), scan(ground, angle, low, step, count));
     let (mut all, mut held, mut longest) = (0.0, 0.0, 0.0f64);
     for k in 0..count {
-        cuts[k].sort_unstable_by(|a, b| a.total_cmp(b));
-        under[k].sort_unstable_by(|a, b| a.total_cmp(b));
         let on = |u: f64| under[k].partition_point(|&v| v < u) % 2 == 1;
         for i in 0..cuts[k].len() / 2 {
             let (from, to) = (cuts[k][2 * i], cuts[k][2 * i + 1]);

@@ -837,6 +837,7 @@ impl Printer {
                     // Without an angle it counts how much of a wall lies on the layer below.
                     reach: if angle > 0.0 { height as f64 / angle.max(1.0).to_radians().tan() } else { set.widths.outer as f64 * (1.0 - if c.first("support_threshold_overlap").is_empty() { 0.5 } else { (c.part("support_threshold_overlap", nozzle_width)? / if c.first("support_threshold_overlap").ends_with('%') { nozzle_width } else { set.widths.outer as f64 / 1000.0 }).max(0.0).min(0.95) }) },
                     spare: c.first("support_remove_small_overhang") != "0",
+                    angle: set.bridge,
                     bridge: match c.or("max_bridge_length", 0.0, 1000.0, 0.0)? {
                         most if most > 0.0 && (c.on("bridge_no_support") || kind.starts_with("tree")) => most * 1000.0,
                         _ if c.on("bridge_no_support") => f64::MAX,
